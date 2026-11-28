@@ -3,6 +3,20 @@
 All notable changes to httpkt. Versions follow [semantic versioning](https://semver.org/): a
 patch release (the last number) never changes a public signature.
 
+## 1.1.1 (not released yet)
+
+### Fixed
+
+- **A Kotlin 1.9 project can use the library.** Versions 1.0.0 to 1.1.0 carried Kotlin 2.1
+  metadata, so a project compiling with Kotlin 1.9, which is what Spring Boot 3 sets up, failed
+  with "Module was compiled with an incompatible version of Kotlin". The library is now built
+  with language version 1.9. Nothing changes for projects on Kotlin 2.0 or newer.
+
+### Documentation
+
+- Debug logging through the SLF4J bridge is checked, and so is that the log lines carry your MDC
+  fields, such as a trace id.
+
 ## 1.1.0 (2026-11-28)
 
 Additions only. Code written against 1.0.x compiles and runs unchanged.

@@ -167,9 +167,12 @@
             </executions>
             <configuration>
                <jvmTarget>${java.version}</jvmTarget>
-               <!-- A build that manages Kotlin, such as Spring Boot 3, can put an older kotlin-stdlib
-                    on the classpath. This makes the compiler reject any stdlib API newer than 1.9. -->
+               <!-- A build that manages Kotlin, such as Spring Boot 3, compiles with Kotlin 1.9 and puts
+                    kotlin-stdlib 1.9 on the classpath. apiVersion makes the compiler reject any stdlib
+                    API newer than that. languageVersion makes it write Kotlin 1.9 metadata into the
+                    jar: a Kotlin 1.9 compiler refuses to read classes marked 2.1. -->
                <apiVersion>${kotlin.api.version}</apiVersion>
+               <languageVersion>${kotlin.api.version}</languageVersion>
                <args>
                   <arg>-Xjdk-release=${java.version}</arg>
                </args>

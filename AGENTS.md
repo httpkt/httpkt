@@ -199,7 +199,7 @@ WireMock on dynamic local ports; they require no external API credentials or Doc
 `DslTest` has 50 tests, `DslUsageExamplesTest` has 11, `FooHttpClientTest` has 34,
 `FunctionsUsageExamplesTest` has 10, and `RequestConfigTest` has 13. Each module also has an
 `examples` test package with `ShopExampleTest` (7 in the DSL module, 8 in the functions module)
-and `MaskinportenExampleTest` (2 each): 70 + 67 = 137 tests. The code between the `// README:`
+and `MaskinportenExampleTest` (2 each), and `KotlinMetadataTest` (1 each): 71 + 68 = 139 tests. The code between the `// README:`
 markers in the `examples` packages is what the README's web shop and Maskinporten sections show,
 and the two `*UsageExamplesTest` classes are the source of its smaller reference examples. When
 one changes, change the other in the same commit. The examples live in their own package so they
@@ -272,8 +272,13 @@ The `release` profile in the root POM adds what Maven Central requires: a source
 jar generated from the KDoc by `dokka-maven-plugin` (so every public declaration needs KDoc that
 reads well on its own), GPG signatures and `central-publishing-maven-plugin`. Each module jar
 carries an `Automatic-Module-Name` equal to its package; changing it is a breaking change.
-The Kotlin compiler runs with `apiVersion` 1.9 (`kotlin.api.version`), because a consumer's build
-can put an older `kotlin-stdlib` on the classpath; do not raise it just to use a newer stdlib API.
+The Kotlin compiler runs with `apiVersion` and `languageVersion` 1.9 (`kotlin.api.version`),
+because a consumer's build, such as Spring Boot 3, may compile with Kotlin 1.9 and put
+`kotlin-stdlib` 1.9 on the classpath. `apiVersion` keeps newer stdlib API out; `languageVersion`
+makes the jars carry Kotlin 1.9 metadata, which a Kotlin 1.9 compiler requires (1.0.0 to 1.1.0
+carried 2.1 metadata and could not be compiled against from Kotlin 1.9). `KotlinMetadataTest` in
+each module guards this. Do not raise either just to use a newer language feature or stdlib API.
+A compatibility check written in Java does not catch this: Java ignores Kotlin metadata.
 `mvn -Prelease -Dgpg.skip verify` builds everything except the signatures and is the way to
 check the profile without credentials.
 `mvn -Prelease deploy` uploads, and needs the owner's GPG key and a Central Portal token under

@@ -104,7 +104,7 @@ Both modules share the exact same runtime dependency tree (`mvn dependency:tree 
 | `jackson-module-kotlin` (with `kotlin-reflect`) | Kotlin data classes |
 | `jackson-datatype-jsr310` | `java.time` types as ISO strings |
 
-If your build already manages Jackson or Kotlin versions (for example via Spring Boot's BOM), your versions win; `httpkt` is built against Jackson 2.18 and Kotlin 2.1. From 1.0.1 it only uses Kotlin 1.9 standard-library API, so an older `kotlin-stdlib` down to 1.9 (as Spring Boot 3 manages it) works.
+If your build already manages Jackson or Kotlin versions (for example via Spring Boot's BOM), your versions win; `httpkt` is built against Jackson 2.18 and Kotlin 2.1. From 1.1.1 it is built as a Kotlin 1.9 library, so a project that compiles with Kotlin 1.9 and has `kotlin-stdlib` 1.9, as Spring Boot 3 sets it up, can use it. Versions up to 1.1.0 need a Kotlin 2.0 or newer compiler in your project.
 
 JSON is the only built-in format. Other formats (such as XML) go through as text so no XML library is pulled onto your classpath unless you add one yourself.
 
@@ -505,12 +505,14 @@ Logger names are `io.github.httpkt.dsl` and `io.github.httpkt.functions`, so the
 
 | Your logging setup | What to do |
 | --- | --- |
-| **SLF4J 2 + Logback** | Add `org.slf4j:slf4j-jdk-platform-logging`, then set `io.github.httpkt` to `DEBUG` |
+| **SLF4J 2 + Logback** | Add `org.slf4j:slf4j-jdk-platform-logging`, then set `io.github.httpkt` to `DEBUG` *(checked with Logback 1.5)* |
 | **Log4j 2** | Add `org.apache.logging.log4j:log4j-jpl`, then set `io.github.httpkt` to `DEBUG` |
 | **Spring Boot** | Set `logging.level.io.github.httpkt=DEBUG`. Nothing to add: Boot bridges `java.util.logging` to Logback *(checked with the default starter on Boot 3.5 and 4.2)* |
 | **Plain JDK (`java.util.logging`)** | Set both `io.github.httpkt.level = FINE` and `java.util.logging.ConsoleHandler.level = FINE` |
 
 Without a bridge, `<logger name="io.github.httpkt" level="DEBUG"/>` in `logback.xml` will not show output because `System.Logger` defaults to `java.util.logging`.
+
+A request is logged on the thread that makes the call, so the lines carry your MDC fields, such as a trace or correlation id, like any other log line from that thread *(checked under Spring Boot 3.5 and 4.2, and with the SLF4J bridge)*.
 
 For low-level wire diagnostics from the JDK itself, pass `-Djdk.httpclient.HttpClient.log=requests,errors`.
 
