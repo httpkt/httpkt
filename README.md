@@ -60,7 +60,7 @@ Authentication works the same way in both.
 
 ## Installation
 
-Requires **Java 11** or newer. Current version: **`1.1.0`**, available on [Maven Central](https://central.sonatype.com/namespace/io.github.httpkt).
+Requires **Java 11** or newer. Current version: **`1.1.1`**, available on [Maven Central](https://central.sonatype.com/namespace/io.github.httpkt).
 
 ### Maven
 
@@ -71,7 +71,7 @@ Add **one** of the two modules:
 <dependency>
     <groupId>io.github.httpkt</groupId>
     <artifactId>httpkt-dsl</artifactId>
-    <version>1.1.0</version>
+    <version>1.1.1</version>
 </dependency>
 ```
 
@@ -80,7 +80,7 @@ Add **one** of the two modules:
 <dependency>
     <groupId>io.github.httpkt</groupId>
     <artifactId>httpkt-functions</artifactId>
-    <version>1.1.0</version>
+    <version>1.1.1</version>
 </dependency>
 ```
 
@@ -88,8 +88,8 @@ Add **one** of the two modules:
 
 ```kotlin
 // Pick one:
-implementation("io.github.httpkt:httpkt-dsl:1.1.0")
-// implementation("io.github.httpkt:httpkt-functions:1.1.0")
+implementation("io.github.httpkt:httpkt-dsl:1.1.1")
+// implementation("io.github.httpkt:httpkt-functions:1.1.1")
 ```
 
 <details>
