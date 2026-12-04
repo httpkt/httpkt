@@ -30,3 +30,6 @@ hs_err_pid*
 
 # local secrets and scratch files
 .env
+
+# Local review draft
+/HTTPKT-INDEPENDENT-TECHNICAL-REVIEW.md

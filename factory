@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run the local AI factory from the repository root: ./factory resume F001 --provider claude
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+exec "$root/scripts/factory" "$@"

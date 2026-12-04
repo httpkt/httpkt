@@ -1,0 +1,26 @@
+# Copy to factory.local.toml. Never store tokens or account identifiers here.
+# Attest manually that existing subscriptions permit the work and overages are off.
+[factory]
+subscription_confirmed = false
+interactive = true
+
+# Optional defaults for this machine
+# [quality.jdk_homes]
+# "11" = "/path/to/jdk-11"
+# "21" = "/path/to/jdk-21"
+# [providers.gemini]
+# executable = "agy"
+# [roles.test_writer]
+# model = "gemini-4-hydrogen-medium"
+#
+# Example for a smaller provider set: assign every role an available provider/model
+# and opt into separate sessions (not cross-provider independence) in every pipeline.
+# Claude + Gemini without Codex: move the Codex roles to Claude.
+# [roles.refiner]
+# provider = "claude"
+# model = "claude-opus-5-5"
+# effort = "high"
+# Repeat for planner and orchestrator (high) and developer and release_manager (medium).
+# [pipelines.standard]
+# independence = "session"
+# Repeat for fast, security, deep and medium-implementation.

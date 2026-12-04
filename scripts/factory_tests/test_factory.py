@@ -1,0 +1,536 @@
+import copy
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from threading import Barrier, Event, Timer
+import time
+import unittest
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+ROOT = SCRIPTS.parent
+sys.path.insert(0, str(SCRIPTS))
+
+from httpkt_factory.core import (Blocked, State, identity, load_config, profile, sha)
+from httpkt_factory.providers import (AgentResult, AntigravityProvider, ClaudeProvider, CodexProvider,
+                                     ProcessFailure, ProcessResult, Providers, SCHEMA, environment,
+                                     failure_kind, redact, run_process)
+from httpkt_factory.quality import Quality, expected_red, passed, surefire
+from httpkt_factory.workflow import Workflow, phase1, validate_result
+
+
+CFG = load_config(ROOT / ".ai-factory/factory.toml", include_local=False)
+TEST_PATH = "httpkt-dsl/src/test/kotlin/T.kt"
+PROD_PATH = "httpkt-dsl/src/main/kotlin/P.kt"
+OLD_TEST = "class T {\n    companion object {\n    }\n}\n"
+NEW_TEST = OLD_TEST.replace("    companion", '    @Test\n    fun redaction() = assertEquals("expected", value, "[case]")\n\n    companion')
+TASK = {"id": "T-1", "directory": ".ai-factory/runs/test", "red_marker": "[case]", "red_suite": "pkg.T",
+        "test_anchor": "    companion object {", "test_files": [TEST_PATH], "implementation_files": [PROD_PATH]}
+BASE_ID = {"task_id": "T-1", "stage": "rereview", "baseline_commit": "commit",
+           "source_fingerprint": "fingerprint", "plan_hash": "plan", "diff_hash": None}
+
+
+def sample_result(binding, verdict="APPROVED", changes=None):
+    return {**binding, "verdict": verdict, "report": "## Evidence\nSynthetic report.\n",
+            "changes": changes or []}
+
+
+class FakeProviders:
+    def __init__(self):
+        self.cancel = Event()
+        self.calls = []
+        self.barrier = None
+        self.outcomes = {}
+        self.write_snapshot = False
+        self.observed_model = None
+
+    def invoke(self, role, model, prompt, cwd, schema):
+        binding = json.loads(re.search(r"Echo these exact JSON identity fields: (.+)", prompt).group(1))
+        stage = binding["stage"]
+        self.calls.append((stage, role, cwd))
+        if self.barrier and stage == "rereview":
+            self.barrier.wait(timeout=3)
+        if self.write_snapshot:
+            (cwd / "AGENTS.md").write_text("unexpected mutation")
+        verdict = "APPROVED" if stage in {"review", "rereview", "final-review"} else "DELIVERED"
+        changes = None
+        if stage == "tests":
+            assert (cwd / TEST_PATH).read_text() == OLD_TEST
+            assert (cwd / PROD_PATH).read_text() == "dirty original\n"
+            changes = [{"path": TEST_PATH, "content": NEW_TEST}]
+        elif stage in {"implement", "correct"}:
+            assert (cwd / TEST_PATH).read_text() == NEW_TEST
+            changes = [{"path": PROD_PATH, "content": stage + "\n"}]
+        tag = (stage, role)
+        status = self.outcomes.get(tag)
+        if isinstance(status, Exception):
+            raise status
+        result = sample_result(binding, status or verdict, changes)
+        return AgentResult(ProcessResult(["fake"], 0, 0.01, "", ""), result,
+                           self.observed_model or model["model"], {}, "fake-session")
+
+
+class FakeQuality:
+    def __init__(self):
+        self.red_pass = True
+        self.green_queue = [True]
+        self.green_missing = False
+        self.calls = []
+
+    def red(self, task, workspace, evidence):
+        assert (workspace / TEST_PATH).read_text() == NEW_TEST
+        assert (workspace / PROD_PATH).read_text() == "dirty original\n"
+        self.calls.append("red")
+        return [{"gate": "RED", "passed": self.red_pass, "tests": 2}]
+
+    def green(self, task, workspace, evidence, before, edited):
+        assert (workspace / TEST_PATH).read_text() == NEW_TEST
+        assert (before / PROD_PATH).read_text() == "dirty original\n"
+        self.calls.append("green")
+        result = self.green_queue.pop(0) if self.green_queue else False
+        gate = "MAVEN-JAVA-11" if self.green_missing else "GREEN"
+        return [{"gate": gate, "passed": result, "missing": self.green_missing, "tests": 2}]
+
+
+class ConfigAndAdaptersTest(unittest.TestCase):
+    def test_toml_and_role_override(self):
+        self.assertEqual(profile(CFG, "standard", "developer")["effort"], "medium")
+        self.assertEqual(profile(CFG, "medium-implementation", "developer")["effort"], "medium")
+        self.assertEqual(profile(CFG, "standard", "architect")["provider"], "claude")
+        self.assertEqual(profile(CFG, "standard", "tester")["model"], "gemini-4-carbon-medium")
+
+    def test_invalid_configuration(self):
+        original = (ROOT / ".ai-factory/factory.toml").read_text()
+        for old, new in [("additional_api_budget = 0", "additional_api_budget = 1"),
+                         ("max_correction_iterations = 2", "max_correction_iterations = -1"),
+                         ('arguments = ["exec"]', 'arguments = ["exec", "--oss"]'),
+                         ('permissions = "read-only"', 'permissions = "full"'),
+                         ('workflow = "tdd"', 'workflow = "nonsense"')]:
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as folder:
+                file = Path(folder) / "factory.toml"
+                file.write_text(original.replace(old, new, 1))
+                with self.assertRaises(Blocked):
+                    load_config(file)
+
+    def test_model_arguments_and_permissions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            schema = Path(folder) / "schema.json"
+            schema.write_text(json.dumps(SCHEMA))
+            a = CodexProvider().command("codex", ["exec"], profile(CFG, "standard", "planner"), schema)
+            b = ClaudeProvider().command("claude", ["-p"], profile(CFG, "standard", "architect"), schema)
+            c = AntigravityProvider().command("agy", [], profile(CFG, "standard", "tester"), schema)
+            for argv in (a, b, c):
+                self.assertTrue(all(isinstance(arg, str) for arg in argv))
+                self.assertFalse(any("skip-permission" in arg or "fallback-model" in arg for arg in argv))
+                self.assertIn("--model", argv)
+            self.assertIn('forced_login_method="chatgpt"', a)
+            self.assertIn("--ignore-user-config", a)
+            self.assertIn('model_reasoning_effort="high"', a)
+            self.assertIn("--restricted", b)
+            self.assertIn("Read,Grep,Glob", b)
+            self.assertFalse(json.loads(c[c.index("--settings") + 1])["useG1Credits"])
+            self.assertIn("--sandbox", c)
+            self.assertNotIn("--effort", c)
+            payload = json.loads(AntigravityProvider().prompt("under `$(echo foo)`"))
+            self.assertEqual(payload["message"]["content"], "under `$(echo foo)`")
+
+    def test_process_environment_excludes_paid_options(self):
+        keys = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY",
+                "GOOGLE_API_KEY", "OPENAI_BASE_URL", "CLAUDE_CODE_USE_VERTEX", "GOOGLE_APPLICATION_CREDENTIALS",
+                "AGY_ADC_AUTH", "HTTP_PROXY", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "SSH_AUTH_SOCK", "MAVEN_ARGS")
+        self.assertEqual(environment({**{key: "hidden" for key in keys}, "PATH": "/bin"}), {"PATH": "/bin"})
+
+    def test_live_dispatch_requires_both_authorizations_for_claude(self):
+        with self.assertRaisesRegex(Blocked, "subscription-only"):
+            Providers(CFG).invoke("architect", {"provider": "claude"}, "", ROOT, ROOT / "schema.json")
+        with self.assertRaisesRegex(Blocked, "authorize-claude"):
+            Providers(CFG, subscription=True).invoke("architect", {"provider": "claude"}, "", ROOT, ROOT / "schema.json")
+
+    def test_unavailable_models_and_invalid_login_fail_closed(self):
+        result = ProcessResult([], 0, 0.01, "Logged in using ChatGPT", "")
+        with patch("httpkt_factory.providers.metadata", return_value=result), \
+                patch.object(CodexProvider, "catalog", return_value={}):
+            with self.assertRaisesRegex(Blocked, "unavailable"):
+                CodexProvider().check("codex", ROOT, {"model": "missing"})
+        with patch.object(AntigravityProvider, "catalog", return_value={"gemini-other"}):
+            with self.assertRaisesRegex(Blocked, "unavailable"):
+                AntigravityProvider().check("agy", ROOT, {"model": "gemini-4-carbon-high"})
+        result.stdout = '{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty","subscriptionType":"team"}'
+        with patch("httpkt_factory.providers.metadata", return_value=result):
+            with self.assertRaisesRegex(Blocked, "first-party"):
+                ClaudeProvider().check("claude", ROOT, {"model": "claude-fable-5-2"})
+
+    def test_result_parsing(self):
+        agent_data = sample_result(BASE_ID)
+        codex_json = [
+            {"type": "thread.started", "thread_id": "thread"},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(agent_data)}},
+            {"type": "turn.completed", "usage": {"input_tokens": 3}},
+        ]
+        claude_json = [{"type": "result", "is_error": False, "structured_output": agent_data,
+                        "modelUsage": {"claude-fable-5-2": {}}, "session_id": "review"}]
+        gemini_json = [{"event": "init", "init": {"model": "gemini-4-carbon-high"}},
+                       {"event": "result", "status": "SUCCESS", "structured_output": agent_data}]
+        for adapter, events, model in [(CodexProvider(), codex_json, "gpt-6.2-sol"),
+                                       (ClaudeProvider(), claude_json, "claude-fable-5-2"),
+                                       (AntigravityProvider(), gemini_json, "gemini-4-carbon-high")]:
+            raw = "\n".join(map(json.dumps, events))
+            self.assertEqual(adapter.parse(ProcessResult([], 0, 0, raw, ""), model).data, agent_data)
+        self.assertIsNotNone(AntigravityProvider().parse(ProcessResult([], 0, 0, "", ""), "model").error)
+
+    def test_failure_and_redaction(self):
+        for message, wanted in (("Authentication required", "authentication"), ("Subscription quota reached", "quota"),
+                                ("ERROR: unknown model", "model_unavailable"), ("permission denied", "permission")):
+            self.assertEqual(failure_kind(message), wanted)
+        self.assertNotIn("sk-" + "1" * 20, redact("key sk-" + "1" * 20))
+
+    def test_cancel_and_timeout_subprocess(self):
+        argv = [sys.executable, "-c", "import time; time.sleep(30)"]
+        with self.assertRaisesRegex(ProcessFailure, "timeout"):
+            run_process(argv, ROOT, label="fake-subprocess", timeout=0.2, progress=False)
+        cancel = Event()
+        timer = Timer(0.1, cancel.set)
+        timer.start()
+        started = time.monotonic()
+        try:
+            with self.assertRaisesRegex(ProcessFailure, "cancelled"):
+                run_process(argv, ROOT, label="fake-subprocess", timeout=10, cancel=cancel, progress=False)
+        finally:
+            timer.cancel()
+        self.assertLess(time.monotonic() - started, 4)
+
+
+class VerificationTest(unittest.TestCase):
+    def test_valid_expected_red_from_surefire(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "TEST-pkg.T.xml"
+            path.write_text('<testsuite name="pkg.T" tests="2" failures="1" errors="0" skipped="0">'
+                            '<testcase name="existing"/><testcase name="new"><failure '
+                            'type="org.opentest4j.AssertionFailedError" message="[case] expected"/></testcase></testsuite>')
+            counts, failures = surefire([path])
+        process = ProcessResult([], 1, 0, "There are test failures\nBUILD FAILURE", "")
+        self.assertTrue(expected_red(process, counts, failures, TASK))
+        self.assertFalse(expected_red(ProcessResult([], 1, 0, "Compilation failure", ""), counts, failures, TASK))
+        self.assertFalse(expected_red(process, {**counts, "errors": 1}, failures, TASK))
+        self.assertFalse(expected_red(process, counts, [{**failures[0], "message": "unrelated"}], TASK))
+        self.assertFalse(expected_red(ProcessResult([], 0, 0, process.stdout, ""), counts, failures, TASK))
+        self.assertFalse(passed(ProcessResult([], 0, 0, "", ""), dict(tests=0, failures=0, errors=0, skipped=0)))
+
+    def test_green_gate_packs_before_consumers_and_reports_missing_java(self):
+        config = copy.deepcopy(CFG)
+        quality = Quality(config)
+        calls = []
+        xml = '<testsuite name="T" tests="3" failures="0" errors="0" skipped="0"/>'
+
+        def reports(path):
+            path.mkdir(parents=True, exist_ok=True)
+            (path / "TEST-T.xml").write_text(xml)
+
+        def fake_process(argv, cwd, evidence, name, runtime=None):
+            calls.append(name)
+            message = ""
+            if name == "MAVEN-JAVA-21":
+                for module in config["quality"]["modules"]:
+                    reports(cwd / module / "target/surefire-reports")
+            if name == "CONSUMERS":
+                for mode in ("kotlin19", "kotlin21", "legacy-abi"):
+                    reports(cwd / "target/consumer-tests" / mode / "surefire-reports")
+                message = "Kotlin 1.9.25 rejected the published 1.1.0 Kotlin metadata as expected."
+            return ProcessResult(argv, 0, 0, message, ""), {"gate": name, "exit_code": 0}
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("httpkt_factory.quality.java_runtimes", return_value={21: (Path("/fake"), "JDK21")}), \
+                patch.object(quality, "process", side_effect=fake_process):
+            path = Path(folder)
+            findings = quality.green({"consumer_required": True}, path / "candidate", path / "evidence",
+                                     path / "before", {PROD_PATH: "edited"})
+        self.assertEqual(calls, ["DIFF-1", "MAVEN-JAVA-21", "CONSUMERS"])
+        self.assertEqual([(gate["gate"], gate["passed"]) for gate in findings],
+                         [("DIFF-1", True), ("MAVEN-JAVA-21", True), ("CONSUMERS", True), ("MAVEN-JAVA-11", False)])
+        self.assertEqual(findings[2]["modes"]["legacy-abi"]["tests"], 3)
+
+    def test_real_git_whitespace_check_is_read_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "old").write_text("unchanged\n")
+            (path / "good").write_text("change\n")
+            (path / "bad").write_text("change \n")
+            quality = Quality(CFG)
+            arguments = ["git", "diff", "--check", "--no-index", "--no-ext-diff", "--", "old"]
+            clean, _ = quality.process([*arguments, "good"], path, path / "evidence", "good")
+            bad, _ = quality.process([*arguments, "bad"], path, path / "evidence", "bad")
+            self.assertIn(clean.code, [0, 1])
+            self.assertFalse(clean.stdout or clean.stderr)
+            self.assertIn("trailing whitespace", bad.stdout)
+            self.assertEqual((path / "old").read_text(), "unchanged\n")
+
+    def test_invalid_verdict_missing_report_stale_hash_and_reviewer_changes(self):
+        for mapping in (None, {}, sample_result(BASE_ID, "LGTM"), sample_result({**BASE_ID, "plan_hash": "old"}),
+                        sample_result({**BASE_ID, "diff_hash": "old"}),
+                        sample_result(BASE_ID, changes=[{"path": PROD_PATH, "content": "bad"}])):
+            with self.subTest(mapping=mapping), self.assertRaises(Blocked):
+                validate_result(mapping, BASE_ID, "rereview", ())
+
+
+class WorkflowTest(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.root = Path(self.scratch.name)
+        for path in (PROD_PATH, TEST_PATH):
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / PROD_PATH).write_text("committed\n")
+        (self.root / TEST_PATH).write_text(OLD_TEST)
+        (self.root / "AGENTS.md").write_text("fixture\n")
+        self.git("init", "--quiet")
+        self.git("add", ".")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
+        (self.root / PROD_PATH).write_text("dirty original\n")
+        (self.root / "consumer-tests/src").mkdir(parents=True)
+        (self.root / "consumer-tests/src/fixture.kt").write_text("untracked original\n")
+        # Only the public factory files, so the suite behaves the same in a clean checkout.
+        shutil.copytree(ROOT / ".ai-factory", self.root / ".ai-factory",
+                        ignore=shutil.ignore_patterns("local", "runs", "factory.local.toml"))
+        (self.root / TASK["directory"]).mkdir(parents=True)
+        (self.root / TASK["directory"] / "TASK.md").write_text("# Synthetic task\n")
+        self.providers = FakeProviders()
+        self.quality = FakeQuality()
+        self.cfg = copy.deepcopy(CFG)
+        self.state_path = self.root / ".ai-factory/local/T-1"
+        self.flow = self.load()
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root)
+
+    def load(self):
+        state = State(self.state_path, TASK)
+        return Workflow(self.root, self.cfg, TASK, state, self.providers, self.quality)
+
+    def confirm(self, kind, binding):
+        return True
+
+    def reviewed(self):
+        self.flow.prepare()
+        self.flow.approve("baseline", self.confirm)
+        self.flow.advance()
+        self.assertEqual(self.flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
+
+    def test_complete_parallel_tdd_preserves_source_and_requires_final_approval(self):
+        before = identity(self.root, self.cfg)
+        self.providers.barrier = Barrier(2)
+        self.reviewed()
+        roles = [(role, cwd) for stage, role, cwd in self.providers.calls if stage == "rereview"]
+        self.assertEqual({r[0] for r in roles}, {"tester", "architect"})
+        self.assertNotEqual(roles[0][1], roles[1][1])
+        self.assertFalse(self.flow.approve("plan", lambda *_: False))
+        self.assertEqual(self.quality.calls, [])
+        self.flow.approve("plan", self.confirm)
+        self.flow.advance()
+        self.assertEqual(self.flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
+        self.assertEqual(self.quality.calls, ["red", "green"])
+        self.assertEqual(self.flow.data["approvals"]["plan"]["binding"]["plan_hash"],
+                         self.flow.data["plan"]["sha256"])
+        self.flow.approve("final", self.confirm)
+        self.assertEqual(self.flow.data["stage"], "COMPLETED")
+        self.assertEqual(identity(self.root, self.cfg), before)
+        self.assertEqual((self.root / TEST_PATH).read_text(), OLD_TEST)
+        self.assertEqual((self.root / PROD_PATH).read_text(), "dirty original\n")
+        self.assertIn("consumer-tests/src/fixture.kt", self.flow.data["baseline"]["untracked"])
+        self.assertIn("+implement", (self.state_path / "candidate.diff").read_text())
+
+    def test_requires_approval_and_valid_state_transition(self):
+        self.flow.prepare()
+        with self.assertRaises(Blocked):
+            self.flow.approve("plan", self.confirm)
+        with self.assertRaisesRegex(Blocked, "Invalid transition"):
+            self.flow.state.move("IMPLEMENTATION", "skip approvals")
+        with self.assertRaisesRegex(Blocked, "Approve the baseline"):
+            self.flow.advance()
+        self.assertEqual(self.providers.calls, [])
+
+    def test_failed_red_does_not_invoke_implementation(self):
+        self.reviewed()
+        self.flow.approve("plan", self.confirm)
+        self.quality.red_pass = False
+        with self.assertRaisesRegex(Blocked, "RED"):
+            self.flow.advance()
+        self.assertEqual(self.flow.data["stage"], "RED_VERIFICATION")
+        self.assertFalse(any(stage == "implement" for stage, _, _ in self.providers.calls))
+
+    def test_bounded_corrections(self):
+        self.reviewed()
+        self.flow.approve("plan", self.confirm)
+        old_invoke = self.providers.invoke
+        corrections = 0
+
+        def different_correction(role, model, prompt, cwd, schema):
+            nonlocal corrections
+            result = old_invoke(role, model, prompt, cwd, schema)
+            if result.data["stage"] == "correct":
+                corrections += 1
+                result.data["changes"][0]["content"] = f"correct-{corrections}\n"
+            return result
+
+        self.providers.invoke = different_correction
+        self.quality.green_queue = [False, False, False]
+        with self.assertRaisesRegex(Blocked, "Correction limit"):
+            self.flow.advance()
+        self.assertEqual(corrections, 2)
+        self.assertEqual(self.flow.data["edits"][TEST_PATH], NEW_TEST)
+
+    def test_final_review_requires_correction_and_retest(self):
+        self.reviewed()
+        self.flow.approve("plan", self.confirm)
+        self.quality.green_queue = [True, True]
+        original = self.providers.invoke
+
+        def request_correction_once(role, model, prompt, cwd, schema):
+            result = original(role, model, prompt, cwd, schema)
+            if result.data["stage"] == "final-review" and self.flow.data["corrections"] == 0:
+                result.data["verdict"] = "CHANGES_REQUIRED"
+            return result
+
+        self.providers.invoke = request_correction_once
+        self.flow.advance()
+        self.assertEqual(self.quality.calls, ["red", "green", "green"])
+        self.assertEqual(self.flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
+
+    def test_missing_runtime_blocks_without_ai_corrections(self):
+        self.reviewed()
+        self.flow.approve("plan", self.confirm)
+        self.quality.green_queue = [False]
+        self.quality.green_missing = True
+        with self.assertRaisesRegex(Blocked, "runtime"):
+            self.flow.advance()
+        self.assertEqual(self.flow.data["corrections"], 0)
+
+    def test_changed_source_invalidates_review_and_approvals(self):
+        self.reviewed()
+        self.flow.approve("plan", self.confirm)
+        (self.root / "consumer-tests/src/fixture.kt").write_text("new untracked contents")
+        with self.assertRaisesRegex(Blocked, "drifted"):
+            self.flow.prepare()
+        self.assertEqual(self.flow.data["approvals"], {})
+        self.assertEqual(self.flow.data["reviews"], {})
+        self.assertEqual(self.flow.data["stage"], "BLOCKED")
+        self.assertTrue(self.flow.approve("baseline", self.confirm))
+        self.assertEqual(self.flow.data["stage"], "BACKLOG")
+        self.assertTrue(self.flow.has_approval("baseline"))
+
+    def test_tampered_plan_and_final_diff_block_approval(self):
+        self.reviewed()
+        plan = self.state_path / self.flow.data["plan"]["path"]
+        text = plan.read_text()
+        plan.write_text("tampered")
+        with self.assertRaisesRegex(Blocked, "Stale"):
+            self.flow.prepare(write=False)
+        plan.write_text(text)
+        self.flow.approve("plan", self.confirm)
+        self.flow.advance()
+        (self.state_path / "candidate.diff").write_text("altered export")
+        with self.assertRaisesRegex(Blocked, "Stale"):
+            self.flow.approve("final", self.confirm)
+
+    def test_snapshot_modification_detected_and_original_untouched(self):
+        self.flow.prepare()
+        self.flow.approve("baseline", self.confirm)
+        self.providers.write_snapshot = True
+        with self.assertRaisesRegex(Blocked, "Agent wrote"):
+            self.flow.advance()
+        self.assertEqual((self.root / "AGENTS.md").read_text(), "fixture\n")
+
+    def test_model_mismatch_stops_without_fallback(self):
+        self.flow.prepare()
+        self.flow.approve("baseline", self.confirm)
+        self.providers.observed_model = "unapproved-alternative"
+        with self.assertRaisesRegex(Blocked, "different model"):
+            self.flow.advance()
+        self.assertEqual(len(self.providers.calls), 1)
+
+    def test_resume_keeps_successful_independent_review(self):
+        self.cfg["factory"]["parallel_reviews"] = False
+        self.flow.prepare()
+        self.flow.approve("baseline", self.confirm)
+        self.providers.outcomes[("rereview", "tester")] = ProcessFailure("quota", "fake")
+        with self.assertRaisesRegex(ProcessFailure, "quota"):
+            self.flow.advance()
+        self.flow.state.move("BLOCKED", "quota")
+        resumed = self.load()
+        resumed.state.move(resumed.data["resume_stage"], "resume")
+        del self.providers.outcomes[("rereview", "tester")]
+        resumed.advance()
+        self.assertEqual(resumed.data["stage"], "PLAN_APPROVAL_REQUIRED")
+        self.assertEqual(sum((stage, role) == ("rereview", "architect")
+                             for stage, role, _ in self.providers.calls), 1)
+
+    def test_lock_excludes_other_controller(self):
+        self.flow.prepare()
+        with self.flow.state.lock():
+            with self.assertRaisesRegex(Blocked, "Another controller"):
+                with self.load().state.lock():
+                    self.fail("double writer")
+
+    def test_preserves_existing_tests_and_rejects_writer_scope(self):
+        self.reviewed()
+        self.flow.approve("plan", self.confirm)
+        broken = {"changes": [{"path": TEST_PATH, "content": NEW_TEST.replace("class T", "class Changed")}]}
+        with self.assertRaisesRegex(Blocked, "preserved"):
+            self.flow.apply(broken, tests=True)
+        from_test = sample_result({**BASE_ID, "stage": "tests"}, "DELIVERED",
+                                  [{"path": PROD_PATH, "content": "bad"}])
+        with self.assertRaisesRegex(Blocked, "scope"):
+            validate_result(from_test, {**BASE_ID, "stage": "tests"}, "tests", [TEST_PATH])
+
+    def synthetic_pilot(self):
+        baseline = identity(self.root, self.cfg)
+        directory = self.root / TASK["directory"]
+        task = copy.deepcopy(TASK)
+        pin = {"commit": baseline["commit"], "fingerprint": baseline["fingerprint"]}
+        (directory / "PLAN.md").write_text("Synthetic original plan")
+        for key, file in (("task", "TASK.md"), ("plan", "PLAN.md")):
+            pin[key] = sha((directory / file).read_bytes())
+        provenance = " ".join(pin[k] for k in ("commit", "fingerprint", "task", "plan"))
+        for key, file, text in (
+            ("handover", "HANDOVER.md", provenance),
+            ("architecture_review", "ARCHITECTURE-REVIEW.md", provenance + "\n## Verdict\n**CHANGES_REQUIRED**"),
+            ("test_plan", "TEST-PLAN.md", provenance + "\n### Verdict\n**APPROVED**"),
+        ):
+            (directory / file).write_text(text)
+            pin[key] = sha(text.encode())
+        revised = " ".join((provenance, pin["architecture_review"], pin["test_plan"]))
+        (directory / "CONSOLIDATED-PLAN.md").write_text(revised)
+        pin["consolidated"] = sha(revised.encode())
+        (directory / "IMPLEMENTATION-HANDOVER.md").write_text(pin["consolidated"])
+        pin["implementation_handover"] = sha(pin["consolidated"].encode())
+        task["phase1"] = pin
+        return task, baseline
+
+    def test_phase1_artifacts_verified_without_dispatch(self):
+        task, baseline = self.synthetic_pilot()
+        texts = phase1(self.root, task, baseline)
+        self.assertEqual(sha(texts["consolidated"].encode()), task["phase1"]["consolidated"])
+        state = State(self.state_path, task)
+        flow = Workflow(self.root, self.cfg, task, state, self.providers, self.quality)
+        flow.prepare()
+        self.assertEqual(flow.data["stage"], "PLAN_REVIEW")
+        self.assertEqual(flow.data["review_round"], "rereview")
+        self.assertEqual(flow.data["reviews"], {})
+        self.assertEqual(flow.data["approvals"], {})
+        self.assertFalse(self.providers.calls)
+        flow.advance()
+        self.assertEqual([call[0] for call in self.providers.calls], ["rereview", "rereview"])
+        self.assertEqual(flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
+
+    def test_pilot_invalid_hash_refused(self):
+        task, baseline = self.synthetic_pilot()
+        task["phase1"]["test_plan"] = "wrong"
+        with self.assertRaisesRegex(Blocked, "hash mismatch"):
+            phase1(self.root, task, baseline)
+
+
+if __name__ == "__main__":
+    unittest.main()

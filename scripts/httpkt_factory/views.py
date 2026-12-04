@@ -1,0 +1,632 @@
+"""Human-readable views of a task: status, next step, approval summaries, change overviews, the report.
+
+Read-only. Every view is built from the task state the controller itself uses, and an approval summary
+is built from the exact binding that is stored when the owner approves. The text and the --json form
+come from the same dictionary. Outside the policy hash: wording never touches an approval.
+"""
+import json
+import re
+
+from .core import Blocked, INTERRUPTED, State, identity
+
+
+# The owner's view of the pipeline: one step per thing that happens, in order.
+STEPS = (
+    ("Refine", {"BACKLOG", "REFINING"}),
+    ("Scope approval", {"REFINED"}),
+    ("Plan", {"PLANNING"}),
+    ("Plan review", {"PLAN_READY", "PLAN_REVIEW", "CHANGES_REQUIRED"}),
+    ("Plan approval", {"PLAN_APPROVAL_REQUIRED"}),
+    ("Tests", {"TEST_IMPLEMENTATION"}),
+    ("RED check", {"RED_VERIFICATION"}),
+    ("Implementation", {"IMPLEMENTATION"}),
+    ("GREEN check", {"GREEN_VERIFICATION"}),
+    ("Final review", {"FINAL_REVIEW"}),
+    ("Final approval", {"FINAL_APPROVAL_REQUIRED"}),
+)
+WORKING = {
+    "REFINING": "Refining the request against the repository",
+    "PLANNING": "Drafting the plan",
+    "PLAN_READY": "Plan drafted, independent review is next",
+    "PLAN_REVIEW": "Independent plan review",
+    "CHANGES_REQUIRED": "Reviewers asked for changes to the plan",
+    "PLAN_APPROVAL_REQUIRED": "Plan reviewed, waiting for your approval",
+    "TEST_IMPLEMENTATION": "Writing the regression tests",
+    "RED_VERIFICATION": "Checking that the new tests fail before the fix",
+    "IMPLEMENTATION": "Writing the change",
+    "GREEN_VERIFICATION": "Running the full build checks",
+    "FINAL_REVIEW": "Independent review of the verified candidate",
+    "FINAL_APPROVAL_REQUIRED": "Candidate verified and reviewed, waiting for your approval",
+    "COMPLETED": "Completed, the candidate diff is ready for you to apply",
+}
+INTERRUPTION = {"BLOCKED": "Blocked", "FAILED": "Failed", "PAUSED": "Paused", "CANCELLED": "Cancelled"}
+APPROVAL_NAMES = {"baseline": "scope", "plan": "plan", "final": "final"}
+DRIFT = "The source, the specification or the factory rules changed after your approval"
+
+
+def effective_stage(data):
+    """The stage the task is at, looking through an interruption to the checkpoint it will resume."""
+    if data["stage"] in INTERRUPTED:
+        return data.get("resume_stage", "BACKLOG")
+    return data["stage"]
+
+
+def task_title(root, task):
+    if task.get("title"):
+        return task["title"]
+    spec = root / task["directory"] / task.get("spec", "TASK.md")
+    if spec.is_file():
+        for line in spec.read_text(errors="replace").splitlines():
+            if line.startswith("# "):
+                return line[2:].strip().removeprefix(task["id"]).lstrip(" ·:-")
+    return ""
+
+
+def when(stamp):
+    return stamp[:16].replace("T", " ") + " UTC" if stamp else ""
+
+
+def headline(data, registered, attention=None):
+    """One sentence saying where the task is."""
+    if data.get("stale") or attention:
+        return "Needs a new baseline approval" if is_drift(data, attention) else "Needs attention"
+    stage = data["stage"]
+    if stage in INTERRUPTED:
+        return f"{INTERRUPTION[stage]} at: {current_step(data, registered) or 'the start'}"
+    if stage == "BACKLOG":
+        return "Registered, not refined yet" if registered else "Waiting for your baseline approval"
+    if stage == "REFINED":
+        outcome = data.get("refinement", {}).get("outcome", "ready")
+        if outcome != "ready":
+            return f"Refinement ended as {outcome.replace('_', ' ')}, needs your decision"
+        return ("Specification approved, ready to plan" if "baseline" in data["approvals"]
+                else "Specification refined, waiting for your approval")
+    return WORKING[stage]
+
+
+def is_drift(data, attention):
+    return bool(data.get("stale") or (attention and ("drifted" in attention or "--baseline" in attention)))
+
+
+def steps_for(registered):
+    return [name for name, _ in STEPS if registered or name != "Refine"]
+
+
+def current_step(data, registered):
+    stage = effective_stage(data)
+    if stage == "COMPLETED":
+        return None
+    name = next(name for name, stages in STEPS if stage in stages)
+    if stage == "BACKLOG" and not registered:
+        name = "Scope approval"
+    if stage == "REFINED":
+        if data.get("refinement", {}).get("outcome", "ready") != "ready":
+            name = "Refine"
+        elif "baseline" in data["approvals"]:
+            name = "Plan"
+    return name
+
+
+def progress(data, registered):
+    steps = steps_for(registered)
+    current = current_step(data, registered)
+    if current is None:
+        return steps, None, []
+    index = steps.index(current)
+    return steps[:index], current, steps[index + 1:]
+
+
+def roles_for(flow, stage):
+    """The roles that make the next model call, empty when the next step is a build check or the owner's."""
+    if stage in {"BACKLOG", "REFINING"}:
+        return ["refiner"] if flow.registered else ["planner"]
+    if stage in {"REFINED", "PLANNING"}:
+        return ["planner"]
+    if stage in {"PLAN_READY", "PLAN_REVIEW"}:
+        return flow.review_roles()
+    if stage == "CHANGES_REQUIRED":
+        return ["orchestrator"]
+    if stage == "TEST_IMPLEMENTATION":
+        return ["test_writer" if flow.registered else "tester"]
+    if stage == "IMPLEMENTATION":
+        return ["developer"]
+    if stage == "FINAL_REVIEW":
+        return ["code_reviewer"]
+    return []
+
+
+def models(flow, roles):
+    found = []
+    for role in roles:
+        try:
+            model = flow.model_for(role)
+        except (Blocked, KeyError):
+            continue
+        found.append({"role": role, "provider": model["provider"], "model": model["model"]})
+    return found
+
+
+def live_flags(flow, provider=None):
+    """The flags a live command needs on this machine, so the printed command can be pasted as it is.
+
+    With `provider`, the command itself names the provider for the remaining stages (--provider), which
+    for Claude is also its authorization.
+    """
+    flags = []
+    if not flow.cfg["factory"].get("subscription_confirmed", False):
+        flags.append("--subscription-only")
+    if provider:
+        return flags
+    stage = effective_stage(flow.data)
+    roles = ["planner", "orchestrator", "developer", "architect", "tester", "test_writer", "code_reviewer"]
+    if flow.cfg["pipelines"][flow.pipeline].get("extra_security_review"):
+        roles.append("security_reviewer")
+    if stage in {"BACKLOG", "REFINING"} and flow.registered:
+        roles = ["refiner"]
+    chosen = (flow.data.get("provider_override") or {}).get("provider")
+    if chosen != "claude" and any(item["provider"] == "claude" for item in models(flow, roles)):
+        flags.append("--authorize-claude")
+    return flags
+
+
+def command(flow, verb, *extra, live=False):
+    return " ".join(["./factory", verb, flow.task["id"], *extra, *(live_flags(flow) if live else [])])
+
+
+def stopped_reason(data, attention=None):
+    if attention:
+        return DRIFT if is_drift(data, attention) else attention
+    if data.get("stale"):
+        return DRIFT
+    if data["stage"] in INTERRUPTED and data["events"]:
+        note = next((e["note"] for e in reversed(data["events"])
+                     if e["to"] == data["stage"] and e["from"] != e["to"]), data["events"][-1]["note"])
+        return note
+    return None
+
+
+def next_step(flow, attention=None):
+    """What the owner does next: one sentence and the exact commands, most useful first."""
+    data = flow.data
+    stage = data["stage"]
+    if is_drift(data, attention):
+        return {"text": "See what changed and approve the new baseline. No model is called.",
+                "commands": [command(flow, "approve", "--baseline")]}
+    if attention:
+        return {"text": "Resolve this, then look at the task again.", "commands": [command(flow, "status")]}
+    if stage in INTERRUPTED:
+        # The saved runs are ordered by directory name, so the blocking event says what stopped the task.
+        if stage == "BLOCKED" and (stopped_reason(data) or "").endswith(": quota"):
+            spent = max((run for run in data.get("runs", []) if run.get("failure_kind") == "quota"),
+                        key=lambda run: run.get("finished_at", ""), default={})
+            others = [name for name in sorted(flow.cfg["providers"]) if name != spent.get("provider")]
+            return {"text": "The provider ran out of quota. Continue on another signed-in provider.",
+                    "commands": [" ".join(["./factory resume", flow.task["id"], "--provider", name,
+                                           *live_flags(flow, name)]) for name in others]}
+        text = ("Continue from the saved checkpoint." if stage in {"PAUSED", "CANCELLED"}
+                else "Fix what stopped it, then continue from the saved checkpoint.")
+        return {"text": text, "commands": [command(flow, "resume", live=True)]}
+    if stage == "BACKLOG" and flow.registered:
+        return {"text": "Refine the request against the repository (one model call).",
+                "commands": [command(flow, "refine", live=True)]}
+    if stage == "BACKLOG":
+        return {"text": "Approve the source baseline. The plan is drafted after that.",
+                "commands": [command(flow, "approve")]}
+    if stage == "REFINED":
+        if data.get("refinement", {}).get("outcome", "ready") != "ready":
+            return {"text": "Read the outcome and its open questions, then decide whether to refine again.",
+                    "commands": [command(flow, "show"), command(flow, "refine", live=True)]}
+        if "baseline" not in data["approvals"]:
+            return {"text": "Read the specification, then approve its scope.",
+                    "commands": [command(flow, "show"), command(flow, "approve")]}
+        return {"text": "Plan the change and have the plan reviewed.",
+                "commands": [command(flow, "run", live=True)]}
+    if stage == "PLAN_APPROVAL_REQUIRED":
+        return {"text": "Read the reviewed plan, then approve it.",
+                "commands": [command(flow, "show", "--plan"), command(flow, "approve")]}
+    if stage == "FINAL_APPROVAL_REQUIRED":
+        return {"text": "Look at the verified candidate, then approve it.",
+                "commands": [command(flow, "diff"), command(flow, "approve")]}
+    if stage == "COMPLETED":
+        path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
+        return {"text": "Look at the candidate and apply it yourself when you want it. The factory never does.",
+                "commands": [command(flow, "diff"), f"git apply --check {path}"]}
+    return {"text": "Continue the pipeline from here.", "commands": [command(flow, "resume", live=True)]}
+
+
+def pending_approval(data, registered, attention=None):
+    if is_drift(data, attention):
+        return "new baseline"
+    stage = data["stage"]
+    if stage == "PLAN_APPROVAL_REQUIRED":
+        return "plan"
+    if stage == "FINAL_APPROVAL_REQUIRED":
+        return "final"
+    if "baseline" not in data["approvals"] and (
+            (stage == "BACKLOG" and not registered)
+            or (stage == "REFINED" and data.get("refinement", {}).get("outcome", "ready") == "ready")):
+        return "scope"
+    return None
+
+
+def status(flow, attention=None):
+    """Everything the status view says, as data. The text view and --json both come from this."""
+    data = flow.data
+    done, current, left = progress(data, flow.registered)
+    calls = {}
+    for run in data.get("runs", []):
+        calls[run["stage"]] = calls.get(run["stage"], 0) + 1
+    reused = data.get("reused", [])
+    pipeline = flow.cfg["pipelines"][flow.pipeline]
+    stage = effective_stage(data)
+    return {
+        "id": flow.task["id"],
+        "title": task_title(flow.root, flow.task),
+        "kind": flow.task.get("kind"),
+        "priority": flow.task.get("priority"),
+        "stage": data["stage"],
+        "resume_stage": data.get("resume_stage") if data["stage"] in INTERRUPTED else None,
+        "status": headline(data, flow.registered, attention),
+        "pipeline": flow.pipeline,
+        "review_independence": pipeline.get("independence", "provider"),
+        "models": [] if data["stage"] == "COMPLETED" else models(flow, roles_for(flow, stage)),
+        "scope": ({key: data["refinement"][key] for key in
+                   ("outcome", "risk", "verification", "test_files", "implementation_files")}
+                  if "refinement" in data else None),
+        "done": done, "now": current, "left": left,
+        "model_calls": {"total": len(data.get("runs", [])), "by_stage": calls,
+                        "reused_results": sum(not item.startswith("check:") for item in reused),
+                        "reused_checks": sum(item.startswith("check:") for item in reused)},
+        "stopped": stopped_reason(data, attention),
+        "approvals": {APPROVAL_NAMES.get(kind, kind): item.get("at") for kind, item in data["approvals"].items()},
+        "needs_approval": pending_approval(data, flow.registered, attention),
+        "next": next_step(flow, attention),
+    }
+
+
+def technical(flow):
+    """Identities and paths for --verbose and --json: the detail the normal view leaves out."""
+    data, baseline = flow.data, flow.data.get("baseline", {})
+    durations = {}
+    for run in data.get("runs", []):
+        durations[run["stage"]] = round(durations.get(run["stage"], 0) + (run.get("seconds") or 0), 1)
+    for gate in data.get("gates", []):
+        durations[gate["gate"]] = round(durations.get(gate["gate"], 0) + (gate.get("seconds") or 0), 1)
+    return {
+        "commit": baseline.get("commit"), "source_fingerprint": baseline.get("fingerprint"),
+        "untracked_inputs": baseline.get("untracked", []),
+        "task_hash": data.get("task_hash"), "policy_hash": data.get("policy_hash"),
+        "plan_hash": data.get("plan", {}).get("sha256"),
+        "specification": flow.spec_path.relative_to(flow.root).as_posix(),
+        "evidence_directory": flow.state.directory.relative_to(flow.root).as_posix(),
+        "seconds_by_stage": durations,
+    }
+
+
+def rows(pairs, minimum=0):
+    """Label and value lines with the values aligned; continuation values go under the first."""
+    width = max(minimum, *(len(label) for label, _ in pairs))
+    lines = []
+    for label, value in pairs:
+        first, *rest = value if isinstance(value, list) else [value]
+        lines.append(f"  {label.ljust(width)}  {first}")
+        lines += [f"  {' ' * width}  {item}" for item in rest]
+    return lines
+
+
+def status_text(info, detail=None, *, full=False):
+    """The status block. `full` adds the approved scope, `detail` the identities behind --verbose."""
+    pairs = [("Status", info["status"])]
+    facts = [info["pipeline"], *(value for value in (info["kind"], info["priority"]) if value),
+             "reviews by separate providers" if info["review_independence"] == "provider"
+             else "reviews in separate sessions"]
+    pairs.append(("Pipeline", " · ".join(facts)))
+    if full and info["scope"]:
+        scope = info["scope"]
+        pairs.append(("Scope", [f"tests: {', '.join(scope['test_files']) or 'none'}",
+                                f"implementation: {', '.join(scope['implementation_files']) or 'none'}",
+                                f"risk {scope['risk']} · verification {scope['verification']}"]))
+    if info["models"]:
+        pairs.append(("Next model", [f"{m['role']}: {m['provider']} / {m['model']}" for m in info["models"]]))
+    if info["now"] is None:
+        pairs.append(("Done", f"all {len(info['done'])} steps"))
+    else:
+        if info["done"]:
+            pairs.append(("Done", ", ".join(info["done"])))
+        pairs.append(("Now", info["now"]))
+        if info["left"]:
+            pairs.append(("Left", ", ".join(info["left"])))
+    usage = info["model_calls"]
+    if usage["total"] or usage["reused_results"] or usage["reused_checks"]:
+        split = ", ".join(f"{stage} {count}" for stage, count in usage["by_stage"].items())
+        text = f"{usage['total']} call{'s' * (usage['total'] != 1)} so far" + (f" ({split})" if split else "")
+        if usage["reused_results"]:
+            text += f" · {usage['reused_results']} avoided by reusing saved results"
+        if usage["reused_checks"]:
+            text += f" · {usage['reused_checks']} build check{'s' * (usage['reused_checks'] != 1)} reused"
+        pairs.append(("Model use", text))
+    if info["approvals"]:
+        pairs.append(("Approved", ", ".join(f"{kind} {when(at)}" for kind, at in info["approvals"].items())))
+    if info["stopped"]:
+        pairs.append(("Stopped", info["stopped"]))
+    if info["needs_approval"]:
+        pairs.append(("Approve", f"the {info['needs_approval']}"
+                      + ("" if info["needs_approval"] == "new baseline" else " is waiting for you")))
+    pairs.append(("Next", [info["next"]["text"], *info["next"]["commands"]]))
+    if detail:
+        pairs.append(("Stage", info["stage"] + (f" (resumes {info['resume_stage']})" if info["resume_stage"] else "")))
+        pairs.append(("Source", f"{detail['commit'] or 'pending'} / {detail['source_fingerprint'] or 'pending'}"))
+        pairs.append(("Plan", detail["plan_hash"] or "pending"))
+        pairs.append(("Spec file", detail["specification"]))
+        pairs.append(("Evidence", detail["evidence_directory"]))
+        if detail["untracked_inputs"]:
+            pairs.append(("Untracked", detail["untracked_inputs"]))
+        if detail["seconds_by_stage"]:
+            pairs.append(("Seconds", ", ".join(f"{k} {v}" for k, v in detail["seconds_by_stage"].items())))
+    title = f"{info['id']} · {info['title']}" if info["title"] else info["id"]
+    return "\n".join([title, *rows(pairs, 10)])  # one width for every task, so a list of them lines up
+
+
+def task_list(root, cfg, local):
+    """One entry per known task, from the task registrations and the saved state. No Git, no model."""
+    entries = []
+    for key, task in cfg["tasks"].items():
+        data = State(local / task["id"], task).data
+        registered = task.get("registered", False)
+        entries.append({"id": task["id"], "status": headline(data, registered), "stage": data["stage"],
+                        "now": current_step(data, registered), "priority": task.get("priority"),
+                        "kind": task.get("kind"), "title": task_title(root, task)})
+    return sorted(entries, key=lambda e: (e["stage"] == "COMPLETED", e["priority"] or "P9", e["id"]))
+
+
+def list_text(entries):
+    if not entries:
+        return 'No tasks yet. Add one: ./factory new feature "What you want"'
+    table = [("ID", "STATUS", "PRI", "KIND", "TITLE")]
+    table += [(e["id"], e["status"], e["priority"] or "-", e["kind"] or "-", e["title"]) for e in entries]
+    widths = [max(len(row[i]) for row in table) for i in range(4)]
+    return "\n".join("  ".join([*(cell.ljust(widths[i]) for i, cell in enumerate(row[:4])), row[4]]).rstrip()
+                     for row in table)
+
+
+def changes(diff_text):
+    """Files and line counts of a unified diff, read from its hunk headers: language-agnostic and exact."""
+    files, current, old_left, new_left, previous = [], None, 0, 0, ""
+    for line in diff_text.splitlines():
+        if old_left or new_left:
+            if line.startswith("\\"):
+                continue
+            if line.startswith("+"):
+                current["added"] += 1
+                new_left -= 1
+            elif line.startswith("-"):
+                current["removed"] += 1
+                old_left -= 1
+            else:
+                old_left, new_left = old_left - 1, new_left - 1
+        elif line.startswith("+++ ") and previous.startswith("--- "):
+            new = previous[4:] == "/dev/null"
+            name = (line[4:] if line[4:] != "/dev/null" else previous[4:]).split("\t")[0]
+            current = {"path": re.sub(r"^[ab]/", "", name), "added": 0, "removed": 0, "new": new}
+            files.append(current)
+        elif current and (match := re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)):
+            old_left = int(match.group(1) or 1)
+            new_left = int(match.group(2) or 1)
+        previous = line
+    return files
+
+
+def changes_text(files):
+    if not files:
+        return ["no file changes"]
+    total = f"{len(files)} file{'s' * (len(files) != 1)}, +{sum(f['added'] for f in files)} -{sum(f['removed'] for f in files)}"
+    width = max(len(f["path"]) for f in files)
+    return [total, *(f"{f['path'].ljust(width)}  +{f['added']} -{f['removed']}" + ("  (new file)" if f["new"] else "")
+                     for f in files)]
+
+
+def candidate(flow):
+    """The candidate diff and whether it is the verified one. None when nothing has been proposed yet."""
+    data = flow.data
+    if "exported_diff" in data and data.get("verified_candidate") == flow.candidate_hash():
+        return {"verified": True, "diff": flow.read_artifact(data["exported_diff"])}
+    if data.get("edits"):
+        return {"verified": False, "diff": flow.diff_text()}
+    return None
+
+
+def source_changes(before, after):
+    """What differs between two source manifests, as (letter, path) in path order."""
+    result = []
+    for name in sorted(set(before) | set(after)):
+        if name not in before:
+            result.append(("A", name))
+        elif name not in after or after[name]["kind"] == "M":
+            if before[name]["kind"] != "M":
+                result.append(("D", name))
+        elif before[name] != after[name]:
+            result.append(("M", name))
+    return result
+
+
+def latest_gates(data, candidate_hash):
+    latest = {}
+    for gate in data.get("gates", []):
+        if gate.get("candidate") == candidate_hash:
+            latest[gate["gate"]] = gate
+    return latest
+
+
+def gate_lines(gates):
+    """One line per build check, with the per-file whitespace checks counted as one."""
+    lines, whitespace = [], []
+    for gate in gates:
+        if gate["gate"].startswith("DIFF-"):
+            whitespace.append(gate["passed"])
+            continue
+        tests = f" ({gate['tests']} tests)" if type(gate.get("tests")) is int else ""
+        lines.append(f"{gate['gate']} {'passed' if gate['passed'] else 'failed'}{tests}")
+    if whitespace:
+        lines.insert(0, f"whitespace {'passed' if all(whitespace) else 'failed'} ({len(whitespace)} files)")
+    return lines
+
+
+def approval_summary(flow, kind, binding, *, verbose=False):
+    """What the owner is about to approve, in words, built from the binding that will be stored.
+
+    Returns None when the summary cannot be made to match the binding; the caller then declines.
+    """
+    data, task = flow.data, flow.task
+    name = f"{task['id']} · {task_title(flow.root, task)}".rstrip(" ·")
+    show = command(flow, "show")
+    if kind == "new source baseline":
+        current = identity(flow.root, flow.cfg)
+        if current["fingerprint"] != binding["source_fingerprint"] or current["commit"] != binding["baseline_commit"]:
+            return None
+        old = data.get("baseline", {})
+        reasons = []
+        if binding["policy_hash"] != data.get("policy_hash"):
+            reasons.append("Factory rules changed: a controller module that enforces approvals, a policy or "
+                           "instruction file, or the gate and scope configuration.")
+        if binding["task_hash"] != data.get("task_hash"):
+            reasons.append("The specification changed.")
+        if binding["baseline_commit"] != old.get("commit"):
+            reasons.append(f"Git moved from commit {str(old.get('commit'))[:10]} to {binding['baseline_commit'][:10]}.")
+        differing = source_changes(old.get("manifest", {}), current["manifest"])
+        if differing:
+            reasons.append(f"Source files in scope changed ({len(differing)}):")
+            reasons += [f"  {letter} {path}" for letter, path in differing[:20]]
+            if len(differing) > 20:
+                reasons.append(f"  and {len(differing) - 20} more")
+        if not reasons:
+            reasons.append("The saved state no longer matched its recorded evidence.")
+        kept = (["The refined specification and its scope, so no new refine call.",
+                 "Saved agent results are reused where their inputs are unchanged."] if flow.registered
+                else ["The task specification.", "Saved build evidence is reused for an identical candidate."])
+        pairs = [("Why", ["An approval is tied to the exact source, specification and factory rules it was given for.",
+                          *reasons]),
+                 ("You approve", [f"The working tree as it is now as the new starting point: commit "
+                                  f"{binding['baseline_commit'][:10]}, {len(current['manifest'])} files in scope.",
+                                  f"Specification: {show}"]),
+                 ("Kept", kept),
+                 ("Reset", "Earlier scope, plan and final approvals, plan reviews and candidate edits of this task."),
+                 ("Then", "Planning starts from this baseline." if flow.registered else "The plan is drafted.")]
+        heading = "New baseline approval"
+    elif kind == "baseline":
+        scope = binding.get("scope")
+        pairs = [("Why", "Nothing is planned or written before you accept what the task is and which files it may touch.")]
+        subject = [f"Specification: {flow.spec_path.relative_to(flow.root).as_posix()}  (read it: {show})"]
+        if scope:
+            subject += [f"Test files: {', '.join(scope['test_files']) or 'none'}",
+                        f"Implementation files: {', '.join(scope['implementation_files'])}",
+                        "Verification: " + ("new tests must fail before the fix (RED), then everything passes (GREEN)"
+                                            if scope["verification"] == "red" else "the full build passes (GREEN)"),
+                        f"Risk {binding['risk']} · pipeline {binding['pipeline']} · "
+                        + ("reviews by separate providers" if binding["review_independence"] == "provider"
+                           else "reviews in separate sessions, not separate providers")]
+        subject.append(f"Source: commit {binding['baseline_commit'][:10]} plus the working tree as it is now "
+                       f"({len(data['baseline']['manifest'])} files in scope)")
+        pairs += [("You approve", subject), ("Kept", "No earlier approval is affected."),
+                  ("Then", ["The plan is drafted and reviewed independently.",
+                            "You approve the plan before any code is written."])]
+        heading = "Scope approval"
+    elif kind == "plan":
+        plan = flow.read_artifact(data["plan"])
+        reviews = data["reviews"].get(data.get("plan_review_round", "rereview"), {})
+        verdicts = [f"{role} {reviews[role]['verdict']}" for role in sorted(binding["re_reviews"])]
+        pairs = [("Why", ["Tests and code are written only from a plan you have accepted.",
+                          "The independent reviews approved exactly this plan."]),
+                 ("You approve", [f"The plan, {len(plan.splitlines())} lines  (read it: {command(flow, 'show', '--plan')})",
+                                  "Reviews: " + " · ".join(verdicts)]),
+                 ("Kept", f"Your scope approval of {when(data['approvals']['baseline']['at'])}."),
+                 ("Then", ["Tests, RED check, implementation, GREEN check and final review run.",
+                           "You approve the result before the task completes."])]
+        heading = "Plan approval"
+    else:
+        diff = flow.read_artifact(data["exported_diff"])
+        if data["exported_diff"]["sha256"] != binding["exported_diff"]:
+            return None
+        checks = gate_lines(latest_gates(data, binding["diff_hash"]).values())
+        # RED ran on the tests alone, before the fix existed, so it belongs to an earlier candidate.
+        if any("RED" in gate["gate"] and gate["passed"] for gate in data.get("gates", [])):
+            checks.insert(0, "new tests failed before the fix (RED)")
+        review = data["final_review"]["verdict"]
+        path = (flow.state.directory / data["exported_diff"]["path"]).relative_to(flow.root).as_posix()
+        pairs = [("Why", ["The candidate passed the build checks and an independent review.",
+                          "Approving completes the task. It does not apply anything to your working tree."]),
+                 ("You approve", ["The verified candidate: " + changes_text(changes(diff))[0],
+                                  *("  " + line for line in changes_text(changes(diff))[1:]),
+                                  "Checks:", *("  " + line for line in checks or ["see the report"]),
+                                  f"Final review: {review}" + (" · security review APPROVED"
+                                                               if "security_review" in binding else ""),
+                                  f"See the diff: {command(flow, 'diff')}"]),
+                 ("Kept", "Your scope and plan approvals."),
+                 ("Then", f"The task is completed. Apply {path} yourself when you want it.")]
+        heading = "Final approval"
+    lines = [f"{heading} · {name}", *rows(pairs)]
+    if verbose:
+        lines += ["", "Exact identity stored with the approval:", json.dumps(binding, indent=2)]
+    return "\n".join(lines)
+
+
+def approved_text(flow, kind):
+    """The confirmation printed after an approval was stored."""
+    record = flow.data["approvals"].get("baseline" if kind in {"baseline", "new source baseline"} else kind)
+    label = {"baseline": "scope", "new source baseline": "new baseline", "plan": "plan",
+             "final": "final candidate"}[kind]
+    kept = [name for key, name in (("baseline", "scope"), ("plan", "plan"))
+            if key in flow.data["approvals"] and name != label and kind != "new source baseline"]
+    return (f"Approved: {label} for {flow.task['id']} at {when(record['at'])}."
+            + (f" Still valid: {' and '.join(kept)} approval." if kept else ""))
+
+
+def report_markdown(flow, info, *, verbose=False):
+    data = flow.data
+    lines = [f"# {info['id']} · {info['title']}".rstrip(" ·"), "",
+             f"- **Status:** {info['status']}",
+             f"- **Pipeline:** {info['pipeline']} ({info['review_independence']} review independence)"]
+    if info["stopped"]:
+        lines.append(f"- **Stopped:** {info['stopped']}")
+    lines.append(f"- **Next:** {info['next']['text']}")
+    lines += [f"  - `{item}`" for item in info["next"]["commands"]]
+    lines += ["", "## Progress", ""]
+    if info["now"] is None:
+        lines.append(f"All {len(info['done'])} steps are done.")
+    else:
+        lines += [f"- Done: {', '.join(info['done']) or 'nothing yet'}", f"- Now: {info['now']}",
+                  f"- Left: {', '.join(info['left']) or 'nothing'}"]
+    found = candidate(flow)
+    if found:
+        lines += ["", "## Candidate changes" + ("" if found["verified"] else " (not verified yet)"), "",
+                  "| File | Added | Removed |", "| --- | ---: | ---: |"]
+        lines += [f"| `{f['path']}` | {f['added']} | {f['removed']} |" for f in changes(found["diff"])]
+        lines += ["", f"See them: `{command(flow, 'diff')}`"]
+    usage = info["model_calls"]
+    lines += ["", "## Model calls", "",
+              f"{usage['total']} made, {usage['reused_results']} avoided by reusing saved results.", ""]
+    if data.get("runs"):
+        lines += ["| Stage | Role | Provider / model | Seconds | Result |", "| --- | --- | --- | ---: | --- |"]
+        lines += [f"| {r['stage']} | {r['role']} | {r['provider']} / {r.get('model') or r['requested_model']} | "
+                  f"{r.get('seconds') or 0:.0f} | {r.get('failure_kind') or r.get('failure') or r.get('verdict', '')} |"
+                  for r in data["runs"]]
+    lines += ["", "## Build checks", ""]
+    if data.get("gates"):
+        lines += ["| Check | Result | Tests | Evidence |", "| --- | --- | ---: | --- |"]
+        lines += [f"| {g['gate']} | {'passed' if g['passed'] else 'failed'} | "
+                  f"{g['tests'] if type(g.get('tests')) is int else ''} | {g.get('evidence', '')} |"
+                  for g in data["gates"]]
+    else:
+        lines.append("None run yet.")
+    lines += ["", "## Approvals", ""]
+    if data["approvals"]:
+        lines += [f"- {APPROVAL_NAMES.get(kind, kind)} · {when(item['at'])} · {item.get('actor', '')}"
+                  for kind, item in data["approvals"].items()]
+    else:
+        lines.append("None yet.")
+    lines += ["", "## History", ""]
+    lines += [f"- {when(e['at'])} · {e['to']} · {e['note']}" for e in data["events"]]
+    if verbose:
+        lines += ["", "## Technical details", "", "```json",
+                  json.dumps({**technical(flow), "approvals": {k: v["binding"] for k, v in data["approvals"].items()}},
+                             indent=2), "```"]
+    return "\n".join(lines) + "\n"

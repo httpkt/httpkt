@@ -1,0 +1,177 @@
+schema_version = 2
+project = "httpkt"
+default_pipeline = "standard"
+
+[budget]
+currency = "USD"
+additional_api_budget = 0
+allow_api_keys = false
+allow_paid_apis = false
+allow_overages = false
+allow_new_subscriptions = false
+
+[factory]
+parallel_reviews = true
+timeout_seconds = 1800
+heartbeat_seconds = 15
+max_correction_iterations = 2
+resume = "checkpoint"
+local_directory = ".ai-factory/local"
+require_human_approval = true
+interactive = true
+context_budget_bytes = 10240
+
+[factory.context_budgets]
+refine = 12288
+implement = 10240
+tests = 8192
+
+[providers.codex]
+executable = "codex"
+arguments = ["exec"]
+permissions = "read-only"
+authentication = "chatgpt"
+# Used when --provider moves a role here without --model.
+default_model = "gpt-6.2-sol"
+
+[providers.claude]
+executable = "claude"
+arguments = ["-p"]
+permissions = "read-only"
+authentication = "claude.ai"
+default_model = "claude-fable-5-2"
+requires_explicit_authorization = true
+
+[providers.gemini]
+executable = "agy"
+arguments = []
+permissions = "isolated-plan"
+authentication = "google-subscription"
+default_model = "gemini-4-carbon-medium"
+
+[roles.refiner]
+provider = "codex"
+model = "gpt-6.2-sol"
+effort = "high"
+instructions = "agents/refiner.md"
+
+[roles.test_writer]
+provider = "gemini"
+model = "gemini-4-hydrogen-medium"
+instructions = "agents/tester.md"
+
+[roles.documentation]
+provider = "gemini"
+model = "gemini-4-hydrogen-medium"
+instructions = "agents/developer.md"
+
+[roles.orchestrator]
+provider = "codex"
+model = "gpt-6.2-sol"
+effort = "high"
+instructions = "agents/orchestrator.md"
+
+[roles.planner]
+provider = "codex"
+model = "gpt-6.2-sol"
+effort = "high"
+instructions = "agents/orchestrator.md"
+
+[roles.developer]
+provider = "codex"
+model = "gpt-6.2-sol"
+effort = "medium"
+instructions = "agents/developer.md"
+
+[roles.architect]
+provider = "claude"
+model = "claude-fable-5-2"
+effort = "high"
+instructions = "agents/architect.md"
+
+[roles.security_reviewer]
+provider = "claude"
+model = "claude-fable-5-2"
+effort = "high"
+instructions = "agents/security-reviewer.md"
+
+[roles.tester]
+provider = "gemini"
+model = "gemini-4-carbon-medium"
+instructions = "agents/tester.md"
+
+[roles.code_reviewer]
+provider = "claude"
+model = "claude-fable-5-2"
+effort = "high"
+instructions = "agents/reviewer.md"
+
+[roles.release_manager]
+provider = "codex"
+model = "gpt-6.2-sol"
+effort = "medium"
+instructions = "agents/orchestrator.md"
+
+[pipelines.standard]
+workflow = "tdd"
+independence = "provider"
+
+[pipelines.fast]
+workflow = "tdd"
+independence = "provider"
+[pipelines.fast.overrides.planner]
+effort = "medium"
+[pipelines.fast.overrides.tester]
+model = "gemini-4-hydrogen-medium"
+
+[pipelines.security]
+workflow = "tdd"
+independence = "provider"
+extra_security_review = true
+[pipelines.security.overrides.developer]
+effort = "high"
+[pipelines.security.overrides.tester]
+model = "gemini-4-carbon-high"
+
+[pipelines.deep]
+workflow = "tdd"
+independence = "provider"
+extra_security_review = true
+consolidate = true
+[pipelines.deep.overrides.developer]
+effort = "high"
+[pipelines.deep.overrides.tester]
+model = "gemini-4-carbon-high"
+
+[pipelines.medium-implementation]
+workflow = "tdd"
+[pipelines.medium-implementation.overrides.developer]
+effort = "medium"
+
+# How output looks on an interactive terminal. Nothing here affects a task or an approval.
+# Glow, Delta and Bat are optional: without them, and whenever output is redirected, text is plain.
+# "auto" leaves theme and width to the tool and the terminal. Use theme = "light" or "dark" when the
+# automatic choice gives poor contrast, or FACTORY_THEME=light for one shell.
+[display]
+markdown = "auto"             # auto | glow | plain
+diff = "auto"                 # auto | delta | plain
+syntax_highlighting = "auto"  # auto | never
+theme = "auto"                # auto | light | dark
+width = "auto"                # auto | number of columns
+
+[quality]
+reactor = ["mvn", "-B", "-ntp", "clean", "verify"]
+diff = ["git", "diff", "--check"]
+consumer = ["scripts/test-consumers.sh"]
+modules = ["httpkt-dsl", "httpkt-functions"]
+java_versions = [21, 11]
+consumer_java = 21
+# Discover installed Java runtimes automatically. Missing required runtimes block completion.
+require_all_java_versions = true
+
+# The workspace allowlist also reproduces the Phase 1 fingerprint algorithm.
+[workspace]
+files = ["AGENTS.md", "README.md", "CHANGELOG.md", "LICENSE", "pom.xml", ".gitignore", "qodana.yaml", ".github/dependabot.yml", "scripts/release.sh", "scripts/test-consumers.sh", "httpkt-dsl/pom.xml", "httpkt-functions/pom.xml", "consumer-tests/pom.xml"]
+prefixes = ["docs/", ".github/workflows/", "httpkt-dsl/src/", "httpkt-functions/src/", "consumer-tests/src/"]
+
+[tasks]
