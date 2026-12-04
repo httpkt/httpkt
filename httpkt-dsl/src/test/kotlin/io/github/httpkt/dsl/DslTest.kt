@@ -1080,6 +1080,228 @@ class DslTest {
         }
     }
 
+    @Test
+    internal fun `response toString redacts query and fragment while keeping method, host, port, rawPath and error status`() {
+        val port = wiremock.port()
+        val rawPath = "/v1/r10/users/user%201/orders/order%2F2"
+        val pathAndQueryPattern = "^${Regex.escape(rawPath)}\\?.+"
+        val errorBody = """{"error":"s3cret-error-body"}"""
+        wiremock.stubFor(
+            post(urlMatching(pathAndQueryPattern))
+                .willReturn(
+                    aResponse()
+                        .withStatus(422)
+                        .withHeader("Content-Type", "application/json")
+                        .withHeader("X-Error-Detail", "s3cret-response-header")
+                        .withBody(errorBody),
+                ),
+        )
+        val http = HttpKt("http://localhost:$port/v1?tenant_key=s3cret-base#base-frag")
+
+        val response = http.post("/r10/users/{userId}/orders/{orderId}?inline_token=s3cret-inline#item-frag", "user 1", "order/2") {
+            bearerToken("s3cret-bearer")
+            header("X-Client-Trace", "s3cret-request-header")
+            queryParam("filter", "s3cret filter")
+            json(PersonDto("Alice", "s3cret-body-field"))
+        }
+
+        assertEquals(422, response.statusCode())
+        wiremock.verify(
+            1,
+            postRequestedFor(urlMatching(pathAndQueryPattern))
+                .withHeader("Authorization", equalTo("Bearer s3cret-bearer"))
+                .withHeader("X-Client-Trace", equalTo("s3cret-request-header"))
+                .withHeader("Content-Type", equalTo("application/json"))
+                .withRequestBody(equalTo("""{"firstname":"Alice","lastname":"s3cret-body-field"}""")),
+        )
+        val recorded = wiremock.findAll(postRequestedFor(urlMatching(pathAndQueryPattern))).single()
+        val recordedUri = java.net.URI.create(recorded.url)
+        assertEquals(rawPath, recordedUri.rawPath)
+        assertEquals(
+            setOf("tenant_key=s3cret-base", "inline_token=s3cret-inline", "filter=s3cret%20filter"),
+            recordedUri.rawQuery.orEmpty().split("&").toSet(),
+        )
+        assertEquals(rawPath, response.uri().rawPath)
+        assertTrue("s3cret-base" in response.uri().rawQuery.orEmpty())
+        assertEquals(
+            setOf("tenant_key=s3cret-base", "inline_token=s3cret-inline", "filter=s3cret%20filter"),
+            response.request().uri().rawQuery.orEmpty().split("&").toSet(),
+        )
+        assertEquals("item-frag", response.request().uri().rawFragment)
+        assertEquals("Bearer s3cret-bearer", response.request().headers().firstValue("Authorization").orElse(null))
+        assertEquals("s3cret-response-header", response.header("X-Error-Detail"))
+        assertEquals(errorBody, response.body())
+
+        assertEquals(
+            "(POST http://localhost:$port$rawPath) 422",
+            "$response",
+            "[HTTPKT-P1-R10 redaction] response string interpolation must keep method, host, port, rawPath and status while omitting query, fragment, headers and body",
+        )
+    }
+
+    @Test
+    internal fun `followed 303 redirect formats the final GET request method and path without target query or fragment`() {
+        val port = wiremock.port()
+        val submitPath = "/r10/redirect-submit"
+        val targetRawPath = "/r10/orders/order%207"
+        val redirectLocation = "http://localhost:$port$targetRawPath?view_token=s3cret-target#receipt"
+        wiremock.stubFor(
+            post(urlEqualTo("$submitPath?submit_token=s3cret-submit"))
+                .willReturn(
+                    aResponse()
+                        .withStatus(303)
+                        .withHeader("Location", redirectLocation),
+                ),
+        )
+        wiremock.stubFor(
+            get(urlEqualTo("$targetRawPath?view_token=s3cret-target"))
+                .willReturn(
+                    aResponse()
+                        .withStatus(200)
+                        .withBody("order-ready"),
+                ),
+        )
+        val http = HttpKt("http://localhost:$port")
+
+        val response = http.post(submitPath) {
+            queryParam("submit_token", "s3cret-submit")
+            json(PersonDto("Alice", "Smith"))
+        }
+
+        assertEquals(200, response.statusCode())
+        assertEquals("order-ready", response.body())
+        wiremock.verify(1, postRequestedFor(urlEqualTo("$submitPath?submit_token=s3cret-submit")))
+        wiremock.verify(1, getRequestedFor(urlEqualTo("$targetRawPath?view_token=s3cret-target")))
+        assertEquals("GET", response.request().method())
+        assertEquals(targetRawPath, response.request().uri().rawPath)
+        assertEquals("view_token=s3cret-target", response.request().uri().rawQuery)
+        assertTrue(response.previousResponse().isPresent)
+        val previous = response.previousResponse().get()
+        assertEquals(303, previous.statusCode())
+        assertEquals("POST", previous.request().method())
+        assertTrue("s3cret-submit" in previous.request().uri().rawQuery.orEmpty())
+
+        assertEquals(
+            "(GET http://localhost:$port$targetRawPath) 200",
+            "$response",
+            "[HTTPKT-P1-R10 redaction] followed 303 response string must show final GET method and target rawPath while omitting target query and fragment",
+        )
+    }
+
+    @Test
+    internal fun `MappedHttpResponse uses single request metadata, redacts userInfo and renders empty fields for null metadata`() {
+        val mapper = defaultObjectMapper()
+        val requestUri = java.net.URI("https", "fixture-user:fixture-password", "api.example.com", 8443, "/v1/items 1", "token=s3cret-query", "section-2")
+        val responseUri = java.net.URI("https://other.example.com:9443/fallback?other=s3cret-other#other-frag")
+        var countCalls = false
+        var requestCalls = 0
+        val primaryRequest = fakeRequest("PUT", requestUri)
+        val secondCallRequest = fakeRequest("DELETE", java.net.URI("https://second-call.example.com/mismatch"))
+        val rawDelegate = fakeResponse(
+            status = 200,
+            request = primaryRequest,
+            responseUri = responseUri,
+            bodyValue = "raw-body-s3cret",
+            delegateToString = "(PUT $requestUri) 200",
+            requestProvider = { if (!countCalls || ++requestCalls == 1) primaryRequest else secondCallRequest },
+        )
+        val divergent = MappedHttpResponse(rawDelegate, mapper)
+
+        assertEquals(200, divergent.statusCode())
+        assertEquals("raw-body-s3cret", divergent.body())
+        assertEquals(responseUri, divergent.uri())
+        assertEquals(requestUri, divergent.request().uri())
+        assertSame(mapper, divergent.objectMapper)
+        assertEquals(divergent, MappedHttpResponse(rawDelegate, mapper))
+        assertEquals(rawDelegate.hashCode(), divergent.hashCode())
+
+        val defaultPortUri = java.net.URI("https", "fixture-user:fixture-password", "api.example.com", -1, "/v1/items", "token=s3cret-query", "frag")
+        val defaultPort = MappedHttpResponse(
+            fakeResponse(
+                status = 200,
+                request = fakeRequest("GET", defaultPortUri),
+                delegateToString = "(GET $defaultPortUri) 200",
+            ),
+            mapper,
+        )
+        val nullRequest = MappedHttpResponse(
+            fakeResponse(
+                status = 200,
+                request = null,
+                responseUri = responseUri,
+            ),
+            mapper,
+        )
+        val nullRequestUri = MappedHttpResponse(
+            fakeResponse(
+                status = 200,
+                request = fakeRequest("GET", null),
+                responseUri = responseUri,
+            ),
+            mapper,
+        )
+        val nullMethod = MappedHttpResponse(
+            fakeResponse(
+                status = 204,
+                request = fakeRequest(null, defaultPortUri),
+            ),
+            mapper,
+        )
+
+        countCalls = true
+        assertEquals(
+            listOf(
+                "divergentWithPort" to "(PUT https://api.example.com:8443/v1/items%201) 200",
+                "defaultPort" to "(GET https://api.example.com/v1/items) 200",
+                "nullRequest" to "( ) 200",
+                "nullRequestUri" to "(GET ) 200",
+                "nullMethod" to "( https://api.example.com/v1/items) 204",
+            ),
+            listOf(
+                "divergentWithPort" to "$divergent",
+                "defaultPort" to "$defaultPort",
+                "nullRequest" to "$nullRequest",
+                "nullRequestUri" to "$nullRequestUri",
+                "nullMethod" to "$nullMethod",
+            ),
+            "[HTTPKT-P1-R10 redaction] wrapper must use single request() reference, redact userInfo/query/fragment, and render empty fields for missing Java metadata",
+        )
+    }
+
+    private fun fakeRequest(
+        methodValue: String?,
+        uriValue: java.net.URI?,
+    ): java.net.http.HttpRequest = object : java.net.http.HttpRequest() {
+        override fun bodyPublisher(): Optional<java.net.http.HttpRequest.BodyPublisher> = Optional.empty()
+        override fun method(): String? = methodValue
+        override fun timeout(): Optional<java.time.Duration> = Optional.empty()
+        override fun expectContinue(): Boolean = false
+        override fun uri(): java.net.URI? = uriValue
+        override fun version(): Optional<HttpClient.Version> = Optional.empty()
+        override fun headers(): java.net.http.HttpHeaders =
+            java.net.http.HttpHeaders.of(emptyMap<String, List<String>>()) { _, _ -> true }
+    }
+
+    private fun fakeResponse(
+        status: Int,
+        request: java.net.http.HttpRequest?,
+        responseUri: java.net.URI? = request?.uri(),
+        bodyValue: String = "",
+        delegateToString: String = "delegate-s3cret-leak",
+        requestProvider: () -> java.net.http.HttpRequest? = { request },
+    ): java.net.http.HttpResponse<String> = object : java.net.http.HttpResponse<String> {
+        override fun statusCode(): Int = status
+        override fun request(): java.net.http.HttpRequest? = requestProvider()
+        override fun previousResponse(): Optional<java.net.http.HttpResponse<String>> = Optional.empty()
+        override fun headers(): java.net.http.HttpHeaders =
+            java.net.http.HttpHeaders.of(emptyMap<String, List<String>>()) { _, _ -> true }
+        override fun body(): String = bodyValue
+        override fun sslSession(): Optional<javax.net.ssl.SSLSession> = Optional.empty()
+        override fun uri(): java.net.URI? = responseUri
+        override fun version(): HttpClient.Version = HttpClient.Version.HTTP_1_1
+        override fun toString(): String = delegateToString
+    }
+
     companion object {
         private val wiremock = WireMockServer(WireMockConfiguration()
             .dynamicPort()

@@ -13,6 +13,9 @@ patch release (the last number) never changes a public signature.
 - Both modules throw `IllegalStateException` if a success or error body deserializes to JSON
   `null` for a non-nullable result type. Nullable types still accept `null`. Recompile Kotlin
   callers to pick up the updated inline conversion.
+- **`httpkt-dsl`: redact URI components in response strings.** `toString()` and string
+  interpolation now omit the query, user info and fragment. The method, endpoint (including the
+  raw path) and status are still shown.
 
 ### Dependencies
 

@@ -82,7 +82,12 @@ independent of each other.
   JSON with the `bodyAs<T>()` extension. The object actually returned is the internal
   `MappedHttpResponse`, which delegates to the JDK response and carries the client's
   `ObjectMapper`; `bodyAs` falls back to `dslObjectMapper` for any other `HttpResponse<String>`.
-  It delegates `toString` and `hashCode`, and equals only another wrapper of the same response.
+  Its `toString()` shows the method and URI from `request()` (the final request after a followed
+  redirect) and the response status. It uses `withoutSecrets()` for the URI's scheme, host,
+  explicit port and raw path, and omits the query, user info, fragment, headers and bodies.
+  Missing request metadata appears as empty fields. The raw path can contain application data.
+  The wrapper delegates `uri()`, `request()` and `previousResponse()`, which can expose raw data.
+  It delegates `hashCode` and equals only another wrapper of the same response.
 - `HttpClientDsl.objectMapper` defaults to `defaultObjectMapper()`, a fresh copy per client. The
   shared `dslObjectMapper` must never be reachable through a public property.
 - `baseUrl` is parsed once; `joinUrl` joins it with the expanded path structurally (paths with one
@@ -199,10 +204,10 @@ scripts/test-consumers.sh
 
 The tests are JUnit Jupiter tests executed by Surefire. Both HTTP modules start
 WireMock on dynamic local ports; they require no external API credentials or Docker.
-`DslTest` has 53 tests, `DslUsageExamplesTest` has 11, `FooHttpClientTest` has 36,
+`DslTest` has 56 tests, `DslUsageExamplesTest` has 11, `FooHttpClientTest` has 36,
 `FunctionsUsageExamplesTest` has 10, and `RequestConfigTest` has 13. Each module also has an
 `examples` test package with `ShopExampleTest` (7 in the DSL module, 8 in the functions module)
-and `MaskinportenExampleTest` (2 each), and `KotlinMetadataTest` (1 each): 74 + 70 = 144 tests. The code between the `// README:`
+and `MaskinportenExampleTest` (2 each), and `KotlinMetadataTest` (1 each): 77 + 70 = 147 tests. The code between the `// README:`
 markers in the `examples` packages is what the README's web shop and Maskinporten sections show,
 and the two `*UsageExamplesTest` classes are the source of its smaller reference examples. When
 one changes, change the other in the same commit. The examples live in their own package so they

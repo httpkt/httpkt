@@ -207,10 +207,16 @@ internal class MappedHttpResponse(
     private val delegate: HttpResponse<String>,
     val objectMapper: ObjectMapper,
 ) : HttpResponse<String> by delegate {
-    // Interface delegation does not cover these three, and the JDK's toString is the useful one.
+    // Keep the JDK response format while omitting the query, user info and fragment.
+    override fun toString(): String {
+        val request = delegate.request()
+        val method = request?.method().orEmpty()
+        val uri = request?.uri()?.withoutSecrets().orEmpty()
+        return "($method $uri) ${statusCode()}"
+    }
+
     // Equal only to another wrapper of the same response: claiming equality with the raw JDK
     // response could not be symmetric.
-    override fun toString(): String = delegate.toString()
     override fun equals(other: Any?): Boolean = other is MappedHttpResponse && delegate == other.delegate
     override fun hashCode(): Int = delegate.hashCode()
 }

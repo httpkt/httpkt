@@ -500,6 +500,12 @@ try {
 }
 ```
 
+String interpolation and `toString()` show the HTTP status together with the request's method,
+scheme, host, explicit port and raw path. After a followed redirect, they describe the final
+request. The string omits the query, user info, fragment, headers and bodies. Path segments
+can still contain application data, and `uri()`, `request()` and `previousResponse()` can expose
+raw data.
+
 ### httpkt-functions: status, headers and raw content
 
 ```kotlin
