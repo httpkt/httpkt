@@ -10,6 +10,8 @@ Call HTTP APIs from Kotlin with typed results, on the JDK's own `java.net.http.H
 - **Typed in, typed out.** You send and receive your own `data class`es. The return type of your function decides how the response is read.
 - **Made for other people's APIs.** Tokens that expire, error bodies, unknown JSON fields and timeouts are handled in a line each.
 
+Working on httpkt itself? The repository includes an [AI Software Factory (preview)](#ai-software-factory-preview) for preparing changes with AI agents.
+
 ## Get started
 
 ```kotlin

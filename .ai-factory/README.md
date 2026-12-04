@@ -1,20 +1,49 @@
-# Local AI Factory
+# AI Software Factory (preview)
 
-Run a subscription-backed development pipeline from a terminal. The Python controller owns the state, approvals and build checks. Agents work on read-only snapshots and return scoped edits. Candidates stay local until you decide how to integrate them.
+Describe a change in one sentence. AI agents on your own subscriptions write the tests and the code, Maven proves that it works, and you approve each step at the terminal. Nothing touches your code until you apply the result yourself.
+
+The factory is a development tool for this repository. It is not part of the published httpkt jars, and you do not need it to use the library.
 
 ## Quick start
 
+Run these from the repository root.
+
+**1. Check your machine**
+
 ```sh
-./factory setup                                  # checks this machine, offers personal settings
-./factory new feature "Support HTTP HEAD requests"
-./factory refine F001                            # one model call: request -> specification
-./factory show F001                              # read the specification
-./factory approve F001                           # explains what you approve, then asks
-./factory run F001                               # plan, review, tests, code, checks; asks at each approval
-./factory diff F001                              # the candidate's changes; nothing is applied
+./factory setup
 ```
 
-Every command ends with a `Next` line holding the exact command to run, including the flags this machine needs. When in doubt: `./factory status`.
+It tells you what is installed and what is missing, and offers to write your personal settings. Nothing is installed or written without a yes.
+
+**2. Describe what you want**
+
+```sh
+./factory new feature "Support HTTP HEAD requests"
+```
+
+This registers a task and prints its ID, `F001` in a fresh clone. No model is called yet.
+
+**3. Follow the `Next` line**
+
+```sh
+./factory status
+```
+
+Every command ends with a `Next` line holding the exact command to run next, including the flags this machine needs. Keep following it. The factory stops and asks whenever something needs your approval, and only the word `APPROVE` typed by you approves.
+
+### The whole flow
+
+This is what the `Next` lines take you through:
+
+```sh
+./factory refine F001     # one model call: your sentence becomes a specification
+./factory show F001       # read the specification
+./factory approve F001    # explains what you approve, then asks
+./factory run F001        # plan, review, tests, code, build checks; asks at each approval
+./factory diff F001       # the finished change, for you to read
+git apply .ai-factory/local/F001/candidate.diff   # only when you want it
+```
 
 **Required:** Python 3.11+, Git, Maven, JDK 11 and 21, and at least one signed-in official CLI (`codex`, `claude` or `agy`). macOS and Linux terminals work directly; Windows contributors can use WSL.
 
