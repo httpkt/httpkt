@@ -3,7 +3,7 @@
 All notable changes to httpkt. Versions follow [semantic versioning](https://semver.org/): a
 patch release (the last number) never changes a public signature.
 
-## 1.1.2 (not released yet)
+## 1.1.2 (2026-12-04)
 
 ### Fixed
 
