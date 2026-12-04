@@ -28,6 +28,7 @@ open class HttpException(
      * The error [body] as [T], with the same rules as a normal result: `String` is the raw text,
      * an empty body is `null` when [T] is nullable, and anything else is deserialized from JSON,
      * for example into the API's error type.
+     * A JSON value deserialized to `null` throws [IllegalStateException] when [T] is non-nullable.
      */
     inline fun <reified T> bodyAs(): T = body.asType(objectMapper)
 }

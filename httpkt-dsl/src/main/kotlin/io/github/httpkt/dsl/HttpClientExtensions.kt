@@ -190,6 +190,7 @@ class HttpStatusException @PublishedApi internal constructor(
      * The error [body] as [T], with the same rules as [HttpResponse.bodyAs]: `String` is the raw
      * text, an empty body is `null` when [T] is nullable, anything else is deserialized from JSON,
      * for example into the API's error type.
+     * A JSON value deserialized to `null` throws [IllegalStateException] when [T] is non-nullable.
      */
     inline fun <reified T> bodyAs(): T = convertBody(body, status, objectMapper)
 }
@@ -221,8 +222,9 @@ internal fun HttpResponse<String>.objectMapper(): ObjectMapper =
 /**
  * Returns the body of a `2xx` response as [T]: `Unit` ignores the body, `String` returns the raw
  * text unparsed (also when it is empty or blank), and any other type is deserialized from JSON.
- * An empty body gives `null` when [T] is nullable. Throws [HttpStatusException] for any status
- * outside `200..299`.
+ * An empty body or a JSON value deserialized to `null` gives `null` when [T] is nullable and
+ * throws [IllegalStateException] for other JSON result types. Throws [HttpStatusException] for
+ * any status outside `200..299`.
  */
 inline fun <reified T> HttpResponse<String>.bodyAs(): T {
     val status = statusCode()
@@ -246,7 +248,11 @@ internal inline fun <reified T> convertBody(content: String, status: Int, object
         if (null is T) return null as T
         throw IllegalStateException("Cannot deserialize empty response body (HTTP $status) to ${T::class.simpleName}")
     }
-    return objectMapper.readValue(content)
+    val decoded = objectMapper.readValue<T>(content)
+    check(decoded != null || null is T) {
+        "Response body deserialized to null (HTTP $status) for non-nullable ${T::class.simpleName}"
+    }
+    return decoded
 }
 
 /**

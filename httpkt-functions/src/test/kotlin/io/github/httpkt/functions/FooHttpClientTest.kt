@@ -351,10 +351,11 @@ internal class FooHttpClientTest {
 
     @Test
     internal fun `3xx responses throw HttpException when not followed`() {
+        val location = "/api/redirect-target"
         wiremock.stubFor(get(urlEqualTo("/api/not-modified"))
             .willReturn(aResponse().withStatus(304)))
         wiremock.stubFor(get(urlEqualTo("/api/redirect"))
-            .willReturn(aResponse().withStatus(302).withHeader("Location", "/api/foo?name=bar")))
+            .willReturn(aResponse().withStatus(302).withHeader("Location", location)))
 
         val noRedirectClient = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NEVER)
@@ -373,6 +374,8 @@ internal class FooHttpClientTest {
             config.get<Foo>("/api/redirect")
         }
         assertEquals(302, ex302.status)
+        wiremock.verify(1, getRequestedFor(urlEqualTo("/api/redirect")))
+        wiremock.verify(0, anyRequestedFor(urlEqualTo(location)))
     }
 
     @Test
@@ -391,6 +394,30 @@ internal class FooHttpClientTest {
 
         val unitAgain: Unit = config.delete("/api/foo/2")
         assertEquals(Unit, unitAgain)
+    }
+
+    @Test
+    internal fun `JSON null is rejected for a non-nullable response type`() {
+        wiremock.stubFor(get(urlEqualTo("/api/null-foo")).willReturn(okJson("null")))
+        val config = RequestConfig(url = "http://localhost:${wiremock.port()}")
+
+        assertThrows(IllegalStateException::class.java) { config.get<Foo>("/api/null-foo") }
+        assertNull(config.get<Foo?>("/api/null-foo"))
+        assertNull(config.getOrNull<Foo>("/api/null-foo"))
+        assertEquals("null", config.get<String?>("/api/null-foo"))
+        assertEquals(Unit, config.get<Unit>("/api/null-foo"))
+    }
+
+    @Test
+    internal fun `JSON null is rejected for a non-nullable error type`() {
+        wiremock.stubFor(get(urlEqualTo("/api/null-error")).willReturn(okJson("null").withStatus(422)))
+        val config = RequestConfig(url = "http://localhost:${wiremock.port()}")
+
+        val error = assertThrows(HttpClientException::class.java) { config.get<Foo>("/api/null-error") }
+        assertEquals(422, error.status)
+        assertThrows(IllegalStateException::class.java) { error.bodyAs<Foo>() }
+        assertNull(error.bodyAs<Foo?>())
+        assertEquals("null", error.bodyAs<String>())
     }
 
     @Test
@@ -558,18 +585,22 @@ internal class FooHttpClientTest {
     }
 
     @Test
-    internal fun `bearer with a lambda sends a fresh token per request and does not resend after a 401`() {
-        wiremock.stubFor(get(urlEqualTo("/api/rejected-dynamic")).willReturn(aResponse().withStatus(401)))
+    internal fun `dynamic bearer returns 401 for a write without resending`() {
+        val path = "/api/rejected-dynamic-write"
+        wiremock.stubFor(post(urlEqualTo(path)).willReturn(aResponse().withStatus(401)))
         val issued = AtomicInteger(0)
         val config = RequestConfig(
             url = "http://localhost:${wiremock.port()}",
             authorization = Authorization.bearer { "token-${issued.incrementAndGet()}" },
         )
 
-        assertThrows(HttpClientException::class.java) { config.get<Foo>("/api/rejected-dynamic") }
+        val error = assertThrows(HttpClientException::class.java) { config.post<Foo>(path, body = Foo("payload")) }
 
+        assertEquals(401, error.status)
         assertEquals(1, issued.get())
-        wiremock.verify(1, getRequestedFor(urlEqualTo("/api/rejected-dynamic")))
+        wiremock.verify(1, postRequestedFor(urlEqualTo(path))
+            .withHeader("Authorization", equalTo("Bearer token-1"))
+            .withRequestBody(equalToJson("""{"name":"payload"}""")))
     }
 
     @Test

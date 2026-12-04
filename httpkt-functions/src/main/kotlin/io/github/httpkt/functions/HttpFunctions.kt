@@ -40,7 +40,8 @@ data class HttpResult<T>(
 /**
  * Sends a GET and returns the response body as [T]: `Unit` ignores it, `String` is the raw text,
  * `ByteArray` the raw bytes, and any other type is deserialized from JSON. An empty body gives
- * `null` when [T] is nullable.
+ * `null` when [T] is nullable. A JSON value deserialized to `null` throws [IllegalStateException]
+ * for non-nullable JSON result types.
  *
  * ```
  * val api = RequestConfig("https://api.example.com/v1")
@@ -353,7 +354,11 @@ internal inline fun <reified T> String.asType(objectMapper: ObjectMapper = mappe
         if (null is T) return null as T
         throw IllegalStateException("Cannot deserialize empty response body to ${T::class.simpleName}")
     }
-    return objectMapper.readValue(this)
+    val decoded = objectMapper.readValue<T>(this)
+    check(decoded != null || null is T) {
+        "Response body deserialized to null for non-nullable ${T::class.simpleName}"
+    }
+    return decoded
 }
 
 internal fun <T> T.asJson(objectMapper: ObjectMapper = mapper): String =

@@ -32,9 +32,13 @@ cd "$(git rev-parse --show-toplevel)"
 
 tag="v$version"
 next="${version%.*}.$(( ${version##*.} + 1 ))-SNAPSHOT"
-previous="$(git describe --tags --abbrev=0 --match 'v*' | sed 's/^v//')"
 step() { printf '\n==> %s\n' "$*"; }
 fail() { echo "ERROR: $*" >&2; exit 1; }
+
+# The README records the installable version. A newer local tag may still be unpublished.
+readme_version() {
+    perl -ne 'print "$1\n" if /Current version: \*\*`([0-9]+\.[0-9]+\.[0-9]+)`\*\*/'
+}
 
 # The section of CHANGELOG.md for this version, as the GitHub release notes.
 write_release_notes() {
@@ -44,12 +48,16 @@ write_release_notes() {
     printf '\n**Full changelog**: https://github.com/httpkt/httpkt/compare/v%s...%s\n' "$previous" "$tag" >> "$notes"
 }
 
+central_has() {
+    local artifact="$1" extension="$2"
+    [[ "$(curl -sI --max-time 15 -o /dev/null -w '%{http_code}' \
+        "https://repo.maven.apache.org/maven2/io/github/httpkt/$artifact/$version/$artifact-$version.$extension")" == "200" ]]
+}
+
 on_central() {
-    local module
-    for module in httpkt-dsl httpkt-functions; do
-        [[ "$(curl -s -o /dev/null -w '%{http_code}' \
-            "https://repo1.maven.org/maven2/io/github/httpkt/$module/$version/$module-$version.pom")" == "200" ]] || return 1
-    done
+    central_has httpkt-parent pom &&
+        central_has httpkt-dsl pom && central_has httpkt-dsl jar &&
+        central_has httpkt-functions pom && central_has httpkt-functions jar
 }
 
 # Waits for the version on Maven Central, then makes the release visible on GitHub.
@@ -83,7 +91,8 @@ if [[ "$mode" == "--finish" ]]; then
     [[ -z "$(git status --porcelain)" ]] || fail "the working tree has uncommitted changes"
     git merge-base --is-ancestor "$tag" HEAD || fail "$tag is not part of master"
     gh auth status >/dev/null 2>&1 || fail "gh is not logged in"
-    previous="$(git describe --tags --abbrev=0 --match 'v*' "$tag^" | sed 's/^v//')"
+    previous="$(git show "$tag^:README.md" | readme_version)"
+    [[ -n "$previous" ]] || fail "no current version in README.md before $tag"
     write_release_notes
     wait_and_push
     exit 0
@@ -95,6 +104,8 @@ step "Checking the starting point"
 git fetch --quiet origin master --tags
 [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/master)" ]] || fail "master differs from origin/master; push or pull first"
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && fail "tag $tag already exists"
+previous="$(readme_version < README.md)"
+[[ -n "$previous" ]] || fail "no current version in README.md"
 if [[ -z "$dry_run" ]]; then
     grep -q '<id>central</id>' "$HOME/.m2/settings.xml" 2>/dev/null || fail "no server 'central' in ~/.m2/settings.xml"
     gh auth status >/dev/null 2>&1 || fail "gh is not logged in"
@@ -134,12 +145,21 @@ if [[ -n "$dry_run" ]]; then
     grep -m3 -v '^$' "$notes" | sed 's/^/    /'
     step "Dry run: building, testing and packaging without signing or upload"
     mvn -B -ntp -Prelease -Dgpg.skip clean verify
+    step "Dry run: checking packaged jars from separate Kotlin consumers"
+    scripts/test-consumers.sh
     step "Dry run OK. Nothing was committed, tagged or uploaded; the files are restored."
     exit 0
 fi
 
-step "Building, testing, signing and uploading to Maven Central"
-mvn -B -ntp -Prelease clean deploy
+# Package and run the same consumer checks as CI before any signing or upload, so a bad jar
+# never reaches Central. deploy below reuses the reactor without clean.
+step "Building, testing and packaging"
+mvn -B -ntp -Prelease -Dgpg.skip clean verify
+step "Checking packaged jars from separate Kotlin consumers"
+scripts/test-consumers.sh
+
+step "Signing and uploading to Maven Central"
+mvn -B -ntp -Prelease deploy
 
 step "Committing and tagging $tag"
 git commit -q -am "Release $version"

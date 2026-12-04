@@ -192,21 +192,24 @@ mvn -pl httpkt-functions -am test
 
 # Full Maven lifecycle verification
 mvn clean verify
+
+# Check packaged jars with separate Kotlin consumers after verify
+scripts/test-consumers.sh
 ```
 
 The tests are JUnit Jupiter tests executed by Surefire. Both HTTP modules start
 WireMock on dynamic local ports; they require no external API credentials or Docker.
-`DslTest` has 50 tests, `DslUsageExamplesTest` has 11, `FooHttpClientTest` has 34,
+`DslTest` has 53 tests, `DslUsageExamplesTest` has 11, `FooHttpClientTest` has 36,
 `FunctionsUsageExamplesTest` has 10, and `RequestConfigTest` has 13. Each module also has an
 `examples` test package with `ShopExampleTest` (7 in the DSL module, 8 in the functions module)
-and `MaskinportenExampleTest` (2 each), and `KotlinMetadataTest` (1 each): 71 + 68 = 139 tests. The code between the `// README:`
+and `MaskinportenExampleTest` (2 each), and `KotlinMetadataTest` (1 each): 74 + 70 = 144 tests. The code between the `// README:`
 markers in the `examples` packages is what the README's web shop and Maskinporten sections show,
 and the two `*UsageExamplesTest` classes are the source of its smaller reference examples. When
 one changes, change the other in the same commit. The examples live in their own package so they
 only see the public API, as a user's code does.
 There is no separate Failsafe integration-test setup.
 
-The root POM targets Java 11 with Kotlin `2.1.10` and Jackson `2.18.2`. Keep `failIfNoTests=true`
+The root POM targets Java 11 with Kotlin `2.1.10` and Jackson `2.18.11`. Keep `failIfNoTests=true`
 so an empty test run cannot pass silently.
 
 Read Surefire reports under each module's `target/surefire-reports`. A successful
@@ -256,9 +259,9 @@ All of it is additive; nothing published in 1.0.x changed signature.
 - `defaultObjectMapper(ignoreUnknownProperties = false)` in both modules, with `@JvmOverloads` so
   the no-argument JVM method that 1.0 callers use still exists.
 
-Until `scripts/release.sh 1.1.0` has run, the README's Installation section carries a callout that
-it describes the unreleased 1.1.0, and the changelog heading says "(not released yet)". The
-release script removes the callout and dates the heading.
+While preparing a release, the README installation coordinates describe the version available
+from Maven Central. The callout and the "(not released yet)" changelog heading identify the
+upcoming release. The release script updates the coordinates, removes the callout and dates the heading.
 
 ## Releases
 
@@ -277,7 +280,10 @@ because a consumer's build, such as Spring Boot 3, may compile with Kotlin 1.9 a
 `kotlin-stdlib` 1.9 on the classpath. `apiVersion` keeps newer stdlib API out; `languageVersion`
 makes the jars carry Kotlin 1.9 metadata, which a Kotlin 1.9 compiler requires (1.0.0 to 1.1.0
 carried 2.1 metadata and could not be compiled against from Kotlin 1.9). `KotlinMetadataTest` in
-each module guards this. Do not raise either just to use a newer language feature or stdlib API.
+each module guards this. `scripts/test-consumers.sh` also checks packaged jars in Kotlin 1.9.25
+and 2.1.10 consumers, verifies the expected 1.1.0 metadata failure, and runs a consumer compiled
+against 1.0.0 with the new jars. Do not raise either compiler setting just to use a newer
+language feature or stdlib API.
 A compatibility check written in Java does not catch this: Java ignores Kotlin metadata.
 `mvn -Prelease -Dgpg.skip verify` builds everything except the signatures and is the way to
 check the profile without credentials.
@@ -286,23 +292,26 @@ the server id `central` in `~/.m2/settings.xml`. Never create, store or print th
 
 A release is made with `scripts/release.sh <version>`: it checks that `master` is clean and equal
 to `origin/master`, sets the version in the POMs and in the README's install coordinates, runs
-`mvn -Prelease clean deploy`, commits and tags `v<version>`, moves `master` to the next
-`-SNAPSHOT`, pushes and creates the GitHub release. It requires a `## <version> (not released
-yet)` section in `CHANGELOG.md`, gives it today's date and uses it as the release notes, so write
-the changelog entry in the same commit as the change. A README line starting `> **This README
-describes <version>, which is not released yet.**` is removed. `scripts/release.sh <version> --dry-run`
-builds and tests the same thing without signing, uploading, committing or tagging. The script
-uploads but never publishes: the owner clicks Publish in the Central Portal. After the upload it
-waits, up to an hour, until Maven Central serves the version, and only then pushes `master` and
-the tag and creates the GitHub release; if the wait is interrupted or times out,
-`scripts/release.sh <version> --finish` does that last part. An agent whose shell has a time
-limit should start the release in the background, or run it and then `--finish`. An agent may run
-the dry run freely, and the real release only when the owner asked for that version.
+`mvn -Prelease -Dgpg.skip clean verify`, then `scripts/test-consumers.sh` on the packaged jars,
+then `mvn -Prelease deploy` (no clean, so the same reactor is signed and uploaded), commits and
+tags `v<version>`, moves `master` to the next `-SNAPSHOT`, pushes and creates the GitHub release.
+It requires a `## <version> (not released yet)` section in `CHANGELOG.md`, gives it today's date
+and uses it as the release notes, so write the changelog entry in the same commit as the change.
+A README line starting `> **This README describes <version>, which is not released yet.**` is
+removed. `scripts/release.sh <version> --dry-run` builds, tests and runs the consumer checks
+without signing, uploading, committing or tagging. The script uploads but never publishes: the
+owner clicks Publish in the Central Portal. After the upload it waits, up to an hour, until Maven
+Central serves the version, and only then pushes `master` and the tag and creates the GitHub
+release; if the wait is interrupted or times out, `scripts/release.sh <version> --finish` does
+that last part. An agent whose shell has a time limit should start the release in the background,
+or run it and then `--finish`. An agent may run the dry run freely, and the real release only
+when the owner asked for that version.
 
 ## CI and configuration caveats
 
-`.github/workflows/maven-test.yml` runs `mvn -B -ntp clean test` on Java 11 and 21 for pushes to
-`master`, `main` and `releases/*` and for pull requests. Local runs are usually on a newer JDK,
+`.github/workflows/maven-test.yml` runs `mvn -B -ntp clean verify` on Java 11 and 21 for pushes to
+`master`, `main` and `releases/*` and for pull requests. The Java 21 job also runs
+`scripts/test-consumers.sh` against the packaged jars. Local runs are usually on a newer JDK,
 and the Kotlin compiler runs with `-Xjdk-release=11`, so a JDK 12+ API (`Stream.toList()` is a
 typical slip) fails to compile in main and test code alike; the workflow then verifies the run. The Qodana workflow only triggers on `main` and
 `releases/*`. `.github/dependabot.yml` covers Maven and GitHub Actions weekly. Keep CI repairs separate from

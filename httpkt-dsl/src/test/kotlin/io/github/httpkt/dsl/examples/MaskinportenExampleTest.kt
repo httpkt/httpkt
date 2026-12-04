@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.net.URLDecoder
+import java.net.http.HttpClient
 import java.nio.charset.StandardCharsets
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
@@ -51,7 +52,10 @@ class Maskinporten(
     private val privateKey: PrivateKey,
 ) {
     // No authorization on this client: the signed grant is what identifies us.
-    private val http = HttpKt(baseUrl)
+    private val http = HttpKt(
+        baseUrl = baseUrl,
+        httpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
+    )
 
     fun fetchToken(): ExpiringToken {
         val response = http.post("/token") {
@@ -114,6 +118,7 @@ class MaskinportenExampleTest {
         // README: maskinporten usage
         val spk = HttpKt(
             baseUrl = baseUrl(),               // "https://api.spk.example"
+            httpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
             authorization = Authorization.expiringBearer { maskinporten.fetchToken() },
         )
 

@@ -286,6 +286,25 @@ class DslTest {
     }
 
     @Test
+    internal fun `dynamic bearer returns 401 for a write without resending`() {
+        val path = "/rejected-dynamic-write"
+        wiremock.stubFor(post(urlEqualTo(path)).willReturn(aResponse().withStatus(401)))
+        var issued = 0
+        val http = HttpKt(
+            baseUrl = "http://localhost:${wiremock.port()}",
+            authorization = Authorization.bearer { "token-${++issued}" },
+        )
+
+        val response = http.post(path) { json(PersonDto("Bill", "Anderson")) }
+
+        assertEquals(401, response.statusCode())
+        assertEquals(1, issued)
+        wiremock.verify(1, postRequestedFor(urlEqualTo(path))
+            .withHeader("Authorization", equalTo("Bearer token-1"))
+            .withRequestBody(equalToJson("""{"firstname":"Bill","lastname":"Anderson"}""")))
+    }
+
+    @Test
     internal fun `withoutAuthorization lets the token request use the same client`() {
         wiremock.stubFor(post(urlEqualTo("/token")).willReturn(aResponse().withStatus(200).withBody("issued-token")))
         wiremock.stubFor(get(urlEqualTo("/protected")).willReturn(aResponse().withStatus(200)))
@@ -500,10 +519,11 @@ class DslTest {
 
     @Test
     internal fun `a custom HttpClient passed to HttpClientDsl is the one that is used`() {
+        val location = "/redirect-target"
         wiremock.stubFor(get(urlEqualTo("/redirect-source"))
             .willReturn(aResponse()
                 .withStatus(302)
-                .withHeader("Location", "http://localhost:${wiremock.port()}/admin/ping")))
+                .withHeader("Location", location)))
 
         val customClient = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NEVER)
@@ -516,7 +536,9 @@ class DslTest {
         assertSame(customClient, http.httpClient)
         val response = http.get("/redirect-source")
         assertEquals(302, response.statusCode())
+        assertEquals(location, response.header("Location"))
         wiremock.verify(1, getRequestedFor(urlEqualTo("/redirect-source")))
+        wiremock.verify(0, anyRequestedFor(urlEqualTo(location)))
     }
 
     @Test
@@ -649,6 +671,31 @@ class DslTest {
         val badGateway = assertFailsWith<HttpStatusException> { http.get("/bad-gateway").bodyAs<PersonDto>() }
         assertNull(badGateway.bodyAs<PersonDto?>())
         assertFailsWith<IllegalStateException> { badGateway.bodyAs<PersonDto>() }
+    }
+
+    @Test
+    internal fun `JSON null is rejected for a non-nullable response type`() {
+        wiremock.stubFor(get(urlEqualTo("/null-person")).willReturn(okJson("null")))
+        val http = HttpKt("http://localhost:${wiremock.port()}")
+        val response = http.get("/null-person")
+
+        assertFailsWith<IllegalStateException> { response.bodyAs<PersonDto>() }
+        assertNull(response.bodyAs<PersonDto?>())
+        assertNull(response.bodyAsOrNull<PersonDto>())
+        assertEquals("null", response.bodyAs<String?>())
+        assertEquals(Unit, response.bodyAs<Unit>())
+    }
+
+    @Test
+    internal fun `JSON null is rejected for a non-nullable error type`() {
+        wiremock.stubFor(get(urlEqualTo("/null-error")).willReturn(okJson("null").withStatus(422)))
+        val http = HttpKt("http://localhost:${wiremock.port()}")
+
+        val error = assertFailsWith<HttpStatusException> { http.get("/null-error").bodyAs<PersonDto>() }
+        assertEquals(422, error.status)
+        assertFailsWith<IllegalStateException> { error.bodyAs<LineDto>() }
+        assertNull(error.bodyAs<LineDto?>())
+        assertEquals("null", error.bodyAs<String>())
     }
 
     @Test

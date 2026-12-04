@@ -3,7 +3,33 @@
 All notable changes to httpkt. Versions follow [semantic versioning](https://semver.org/): a
 patch release (the last number) never changes a public signature.
 
-## 1.1.1 (2026-11-28)
+## 1.1.2 (not released yet)
+
+### Fixed
+
+- A Kotlin 1.9 consumer can compile against both jars. The metadata fix from the local 1.1.1
+  tag is verified against packaged artifacts with Kotlin 1.9.25 and 2.1.10. A consumer compiled
+  against 1.0.0 also runs against the new jars.
+- Both modules throw `IllegalStateException` if a success or error body deserializes to JSON
+  `null` for a non-nullable result type. Nullable types still accept `null`. Recompile Kotlin
+  callers to pick up the updated inline conversion.
+
+### Dependencies
+
+- Update Jackson from 2.18.2 to 2.18.11.
+
+### Documentation
+
+- Align installation coordinates with Maven Central. Document how to disable redirects for
+  authenticated calls, avoid automatic 401 replay on writes, and interpret request timeouts
+  on different JDK versions.
+
+### Internal
+
+- `scripts/release.sh` runs `scripts/test-consumers.sh` after packaging and before signing or
+  upload, matching the Java 21 CI job.
+
+## 1.1.1 (2026-11-28, local tag)
 
 ### Fixed
 

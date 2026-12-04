@@ -60,7 +60,9 @@ Authentication works the same way in both.
 
 ## Installation
 
-Requires **Java 11** or newer. Current version: **`1.1.1`**, available on [Maven Central](https://central.sonatype.com/namespace/io.github.httpkt).
+> **This README describes 1.1.2, which is not released yet.** The examples below use the published coordinates.
+
+Requires **Java 11** or newer. Current version: **`1.1.0`**, available on [Maven Central](https://central.sonatype.com/namespace/io.github.httpkt).
 
 ### Maven
 
@@ -71,7 +73,7 @@ Add **one** of the two modules:
 <dependency>
     <groupId>io.github.httpkt</groupId>
     <artifactId>httpkt-dsl</artifactId>
-    <version>1.1.1</version>
+    <version>1.1.0</version>
 </dependency>
 ```
 
@@ -80,7 +82,7 @@ Add **one** of the two modules:
 <dependency>
     <groupId>io.github.httpkt</groupId>
     <artifactId>httpkt-functions</artifactId>
-    <version>1.1.1</version>
+    <version>1.1.0</version>
 </dependency>
 ```
 
@@ -88,8 +90,8 @@ Add **one** of the two modules:
 
 ```kotlin
 // Pick one:
-implementation("io.github.httpkt:httpkt-dsl:1.1.1")
-// implementation("io.github.httpkt:httpkt-functions:1.1.1")
+implementation("io.github.httpkt:httpkt-dsl:1.1.0")
+// implementation("io.github.httpkt:httpkt-functions:1.1.0")
 ```
 
 <details>
@@ -104,7 +106,11 @@ Both modules share the exact same runtime dependency tree (`mvn dependency:tree 
 | `jackson-module-kotlin` (with `kotlin-reflect`) | Kotlin data classes |
 | `jackson-datatype-jsr310` | `java.time` types as ISO strings |
 
-If your build already manages Jackson or Kotlin versions (for example via Spring Boot's BOM), your versions win; `httpkt` is built against Jackson 2.18 and Kotlin 2.1. From 1.1.1 it is built as a Kotlin 1.9 library, so a project that compiles with Kotlin 1.9 and has `kotlin-stdlib` 1.9, as Spring Boot 3 sets it up, can use it. Versions up to 1.1.0 need a Kotlin 2.0 or newer compiler in your project.
+If your build manages Jackson or Kotlin versions (for example through Spring Boot's BOM), check
+the versions resolved by your application. The 1.1.2 build uses Jackson 2.18.11 and Kotlin compiler
+2.1.10 with Kotlin 1.9 metadata. The packaged jars are tested with separate Kotlin 1.9.25 and
+2.1.10 consumers. Published versions through 1.1.0 carry Kotlin 2.1 metadata and fail to compile
+in a Kotlin 1.9 project.
 
 JSON is the only built-in format. Other formats (such as XML) go through as text so no XML library is pulled onto your classpath unless you add one yourself.
 
@@ -253,24 +259,32 @@ This is runnable too: [`ShopExampleTest.kt`](httpkt-functions/src/test/kotlin/io
 
 ## Calling someone else's API
 
-An API you do not own changes without asking you. Four settings make a client that survives that, shown here for both modules:
+For an external API, set the base URL, transport, JSON mapper, request timeout and token provider
+once. Here are the two module variants for a payments API:
 
 ```kotlin
+val transport = HttpClient.newBuilder()
+    .connectTimeout(Duration.ofSeconds(5))
+    .followRedirects(HttpClient.Redirect.NEVER)
+    .build()
+
 // httpkt-dsl
 val payments = HttpKt(
     baseUrl = "https://api.payments.example/v2",                          // the path prefix is kept on every call
+    httpClient = transport,
     objectMapper = defaultObjectMapper(ignoreUnknownProperties = true),   // they may add JSON fields at any time
-    requestTimeout = Duration.ofSeconds(5),                               // do not wait 30 s for someone else
+    requestTimeout = Duration.ofSeconds(5),
     defaultHeaders = mapOf("Accept" to "application/json"),
-    authorization = Authorization.expiringBearer { tokens.fetch() },      // see Authentication below
+    authorization = Authorization.bearer { tokens.accessToken() },
 )
 
 // httpkt-functions
 val payments = RequestConfig(
     url = "https://api.payments.example/v2",
+    httpClient = transport,
     objectMapper = defaultObjectMapper(ignoreUnknownProperties = true),
     requestTimeout = Duration.ofSeconds(5),
-    authorization = Authorization.expiringBearer { tokens.fetch() },
+    authorization = Authorization.bearer { tokens.accessToken() },
 )
 ```
 
@@ -284,7 +298,8 @@ Keep one small client class per remote API, as `ShopClient` and `CustomerClient`
 
 ## Authentication
 
-Give the client an `Authorization` once. It is asked for the header value on every request, so the token is never stale by construction. The same four steps exist in both modules.
+Give the client an `Authorization` once. The provider supplies the header value for each send.
+Choose how it obtains and refreshes credentials.
 
 ```kotlin
 // 1. A fixed credential
@@ -299,7 +314,27 @@ authorization = Authorization.cachedBearer { fetchToken() }
 authorization = Authorization.expiringBearer { fetchToken() }    // returns ExpiringToken(token, expiresIn)
 ```
 
-With `cachedBearer` and `expiringBearer`, a request that gets a `401` is sent once more with a fresh token, and concurrent requests share one token fetch.
+With `cachedBearer` and `expiringBearer`, a request that gets a `401` is sent once more. This also
+applies to write requests. For operations where a duplicate would be unsafe, use
+`Authorization.bearer { tokenProvider() }`. This obtains a token before each call and returns
+the `401` to your application without an authentication replay. Use your application's token
+provider to manage expiry and cache the token as needed.
+
+For authenticated integrations, supply a JDK client that disables automatic redirects. The
+library's built-in clients use `Redirect.NORMAL`, which can follow redirects across origins.
+Header forwarding depends on the JDK build and header name, and some redirects preserve the
+request body. `Redirect.NEVER` lets the application handle the redirect response.
+
+```kotlin
+val transport = HttpClient.newBuilder()
+    .connectTimeout(Duration.ofSeconds(10))
+    .followRedirects(HttpClient.Redirect.NEVER)
+    .build()
+
+// Choose the constructor and Authorization type from the module you use.
+val api = HttpKt(baseUrl, httpClient = transport, authorization = Authorization.bearer { tokenProvider() })
+// val api = RequestConfig(baseUrl, httpClient = transport, authorization = Authorization.bearer { tokenProvider() })
+```
 
 In the DSL module a single request can also step outside the client's setting:
 
@@ -315,6 +350,7 @@ http.get("/public") { withoutAuthorization() }            // no Authorization he
 ```kotlin
 val spk = HttpKt(
     baseUrl = "https://api.spk.example",
+    httpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
     authorization = Authorization.expiringBearer { maskinporten.fetchToken() },
 )
 
@@ -339,7 +375,10 @@ class Maskinporten(
     private val privateKey: PrivateKey,
 ) {
     // No authorization on this client: the signed grant is what identifies us.
-    private val http = HttpKt(baseUrl)
+    private val http = HttpKt(
+        baseUrl = baseUrl,
+        httpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
+    )
 
     fun fetchToken(): ExpiringToken {
         val response = http.post("/token") {
@@ -380,7 +419,10 @@ class Maskinporten(
 In `httpkt-functions` only the token call differs:
 
 ```kotlin
-private val maskinporten = RequestConfig(url = baseUrl)
+private val maskinporten = RequestConfig(
+    url = baseUrl,
+    httpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
+)
 
 val response: TokenResponse = maskinporten.post(
     "/token",
@@ -443,7 +485,7 @@ http.get("/orders") { tenant("acme") }
 | --- | --- | --- |
 | `response.body()` | Raw response text | Raw response text (never throws) |
 | `response.bodyAs<Order>()` | Deserializes JSON | Throws `HttpStatusException` |
-| `response.bodyAsOrNull<Order>()` | Deserializes JSON (`null` if empty) | `null` on `404`, otherwise throws |
+| `response.bodyAsOrNull<Order>()` | Deserializes JSON (`null` for an empty body or JSON `null`) | `null` on `404`, otherwise throws |
 | `response.bodyAs<String>()` | Raw text unparsed (empty/blank included) | Throws `HttpStatusException` |
 | `response.requireSuccess()` | Returns the response, for headers or chaining | Throws `HttpStatusException` |
 | `response.bodyAs<Unit>()` | Ignores body, returns `Unit` | Throws `HttpStatusException` |
@@ -537,9 +579,10 @@ For low-level wire diagnostics from the JDK itself, pass `-Djdk.httpclient.HttpC
 
 **Both modules**
 - Request paths must be relative to `baseUrl` / `url`: `scheme://...`, `//host...`, and `http:`/`https:` are rejected. A leading `/` is optional (`orders:cancel` and `/orders:cancel` resolve identically).
+- JSON `null` is accepted for nullable JSON result and error types. For a non-nullable JSON type it throws `IllegalStateException`. Raw `String` results still return the text `"null"`, and `Unit` ignores the body. Recompile existing Kotlin callers to pick up the updated inline conversion.
 - Inside `Authorization.cachedBearer` and `expiringBearer`, the token fetch runs while holding a lock so concurrent requests share one refresh — do not dispatch the fetch to another thread that uses the same `Authorization`.
 - Each client or config gets its own copy of the default `ObjectMapper`, so reconfiguring it never affects other clients.
-- `requestTimeout` must be positive; zero or a negative duration is rejected when the client or config is created.
+- `requestTimeout` must be positive and applies to each send. Token acquisition and an authentication replay can extend the total call duration. With the tested JDK 17, 21 and 25 builds, a body could continue arriving after the timeout if headers arrived in time. JDK 26's built-in client applies the timeout through body consumption. Apply an application-level deadline when the whole operation must finish within a fixed time.
 - On the Java module path the modules are named `io.github.httpkt.dsl` and `io.github.httpkt.functions` (`Automatic-Module-Name`, from 1.0.1).
 - The API documentation (KDoc) ships in the `-javadoc` jar from 1.0.1, and your IDE shows it from the `-sources` jar.
 
