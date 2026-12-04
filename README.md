@@ -594,6 +594,21 @@ For low-level wire diagnostics from the JDK itself, pass `-Djdk.httpclient.HttpC
 
 ---
 
+## AI Software Factory (preview)
+
+From 1.1.2 this repository also contains the development tool used to prepare changes to httpkt. Agents on your own signed-in Codex, Claude or Gemini subscription propose scoped edits, Maven verifies them on Java 11 and 21, and you approve each step at the terminal. The response redaction fix in 1.1.2 was prepared this way.
+
+You do not need it to use the library. It is not part of the published jars and has no version of its own.
+
+```sh
+./factory setup     # checks this machine and offers personal settings
+./factory status    # where each task is, and the exact next command
+```
+
+It needs Python 3.11+, Git, Maven, JDK 11 and 21. [Glow](https://github.com/charmbracelet/glow), [Delta](https://github.com/dandavison/delta) and [Bat](https://github.com/sharkdp/bat) are optional and only improve how output looks. See the [Quick Start](.ai-factory/README.md), the [architecture](docs/architecture/AI-FACTORY-ARCHITECTURE.md) and the [known limitations](docs/assessments/AI-FACTORY-IMPLEMENTATION-REPORT.md#known-limitations).
+
+---
+
 ## License
 
 [Apache License 2.0](LICENSE). Changes between versions are in the [changelog](CHANGELOG.md).

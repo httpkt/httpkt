@@ -31,6 +31,10 @@ patch release (the last number) never changes a public signature.
 
 - `scripts/release.sh` runs `scripts/test-consumers.sh` after packaging and before signing or
   upload, matching the Java 21 CI job.
+- **AI Software Factory (preview).** The repository now contains the local development tool
+  used to prepare reviewed and verified changes: `./factory`, `scripts/` and `.ai-factory/`. It
+  follows the library's version, has no release of its own and is not part of the published
+  jars. The Quick Start is in `.ai-factory/README.md`.
 
 ## 1.1.1 (2026-11-28, local tag)
 
