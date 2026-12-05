@@ -142,7 +142,8 @@ def validate_refinement(root, cfg, task, detail, spec):
                                  task.get("title", ""), re.I)
     risk = "security" if task["kind"] == "security" or detail["risk"] == "security" or security_subject else detail["risk"]
     pipeline = detail["pipeline"]
-    require(pipeline in cfg["pipelines"] and (risk == "low" or pipeline != "fast")
+    # Without a plan and its two independent reviews, only low-risk work is accepted.
+    require(pipeline in cfg["pipelines"] and (risk == "low" or cfg["pipelines"][pipeline].get("plan", True))
             and (risk not in {"security", "deep"} or cfg["pipelines"][pipeline].get("extra_security_review")),
             "Selected pipeline does not satisfy the task risk")
     for key in ("paths", "test_files", "implementation_files", "findings"):
@@ -203,8 +204,10 @@ def apply_edit_contract(root, edits, changes, allowed):
                 "Use exactly path, before and after for edits")
         path, before, after = (change[key] for key in ("path", "before", "after"))
         require(isinstance(path, str) and path in allowed and isinstance(before, str) and isinstance(after, str)
-                and before != after and "\0" not in before + after and len(before) + len(after) <= 16000,
+                and "\0" not in before + after and len(before) + len(after) <= 16000,
                 "Invalid, oversized or out-of-scope edit hunk")
+        if before == after:
+            continue  # Valid and without effect: nothing to apply, and nothing worth a new model call.
         grouped.setdefault(path, []).append((before, after))
     files = []
     for name, hunks in grouped.items():

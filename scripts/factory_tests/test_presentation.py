@@ -7,18 +7,25 @@ from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from io import StringIO
 import json
+import os
+from pathlib import Path
+import pty
 import re
+import select
+import shutil
 import subprocess
+import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
 import test_factory as legacy
 import test_resilience as resilience
 import factory
-from httpkt_factory import onboarding, rules, views
-from httpkt_factory.core import Blocked, State, identity, load_config
+from httpkt_factory import onboarding, rules, views, worktree
+from httpkt_factory.core import Blocked, FactoryError, State, identity, load_config
 from httpkt_factory.intake import load_tasks
-from httpkt_factory.display import Display, find_tool, install_hint, settings
+from httpkt_factory.display import Display, find_tool, install_hint, project_commands, settings, viewer_commands
 from httpkt_factory.workflow import Workflow
 
 HASH = re.compile(r"\b[0-9a-f]{64}\b")
@@ -77,7 +84,7 @@ class DisplayTest(unittest.TestCase):
 
     def test_theme_can_be_overridden_for_one_shell(self):
         tools = Tools("glow", "delta")
-        screen = tools.display({"theme": "dark"}, env={"FACTORY_THEME": "light"})
+        screen = tools.display({"theme": "dark"}, env={"FACTORY_THEME": "light"}, columns=100)
         captured(lambda: (screen.markdown(MARKDOWN), screen.diff(PATCH)))
         self.assertEqual(tools.commands, [["/tools/glow", "--width", "100", "--style", "light", "-"],
                                           ["/tools/delta", "--paging=never", "--light"]])
@@ -142,7 +149,8 @@ class DisplayTest(unittest.TestCase):
     def test_wrong_display_settings_fall_back_to_auto_and_are_reported(self):
         options, problems = settings({"theme": "solarized", "width": 5, "markdown": "plain", "colour": "yes"}, {})
         self.assertEqual(options, {"markdown": "plain", "diff": "auto", "syntax_highlighting": "auto",
-                                   "theme": "auto", "width": "auto"})
+                                   "theme": "auto", "width": "auto", "diff_viewer": "terminal",
+                                   "diff_viewer_command": [], "worktree": "off"})
         self.assertEqual(len(problems), 3)
         self.assertEqual(settings(None, {}), (options | {"markdown": "auto"}, []))
         tools = Tools("glow")
@@ -160,8 +168,40 @@ class DisplayTest(unittest.TestCase):
     def test_the_shared_configuration_has_a_display_section_with_automatic_defaults(self):
         self.assertEqual(settings(legacy.CFG.get("display"), {}),
                          ({"markdown": "auto", "diff": "auto", "syntax_highlighting": "auto",
-                           "theme": "auto", "width": "auto"}, []))
+                           "theme": "auto", "width": "auto", "diff_viewer": "terminal",
+                           "diff_viewer_command": [], "worktree": "off"}, []))
         self.assertIn("display", legacy.CFG)
+
+    def test_the_diff_viewer_is_optional_and_a_wrong_value_falls_back_to_the_terminal(self):
+        self.assertEqual(settings({}, {})[0]["diff_viewer"], "terminal")
+        options, problems = settings({"diff_viewer": "emacs", "diff_viewer_command": "meld"}, {})
+        self.assertEqual((options["diff_viewer"], options["diff_viewer_command"]), ("terminal", []))
+        self.assertEqual(len(problems), 2)
+        options, problems = settings({"diff_viewer": "custom", "diff_viewer_command": ["meld"]}, {})
+        self.assertEqual((options["diff_viewer"], options["diff_viewer_command"], problems), ("custom", ["meld"], []))
+
+    def test_each_viewer_gets_the_two_folders_in_its_own_way_and_nothing_is_rendered_here(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            before, after = Path(temporary) / "before", Path(temporary) / "after"
+            for folder in (before, after):
+                folder.mkdir()
+                (folder / "a.kt").write_text("x")
+            (after / "new.kt").write_text("y")
+            names, b, a = ["a.kt", "new.kt"], str(before), str(after)
+            self.assertEqual(viewer_commands("intellij", before, after, names, which=Tools("idea").which),
+                             [["/tools/idea", "diff", b, a]], "IntelliJ compares the two folders itself")
+            self.assertEqual(viewer_commands("intellij", before, after, names, which=Tools().which, platform="darwin"),
+                             [["open", "-na", "IntelliJ IDEA.app", "--args", "diff", b, a]])
+            self.assertEqual(viewer_commands("intellij", before, after, names, which=Tools().which, platform="linux"), [])
+            self.assertEqual(viewer_commands("vscode", before, after, names, which=Tools("code").which),
+                             [["/tools/code", "--diff", b + "/a.kt", a + "/a.kt"], ["/tools/code", a + "/new.kt"]])
+            self.assertEqual(viewer_commands("vscode", before, after, names, which=Tools().which), [])
+            self.assertEqual(viewer_commands("custom", before, after, names, ["meld"]), [["meld", b, a]])
+            self.assertEqual(viewer_commands("custom", before, after, names,
+                                             ["git", "difftool", "--no-index", "--dir-diff", "{before}", "{after}"]),
+                             [["git", "difftool", "--no-index", "--dir-diff", b, a]])
+            for choice in ("terminal", "manual", "custom"):
+                self.assertEqual(viewer_commands(choice, before, after, names), [])
 
 
 class Presentation(resilience.Fixture):
@@ -171,6 +211,8 @@ class Presentation(resilience.Fixture):
         super().setUp()
         self.asked = []
         self.answer = True
+        self.questions = []  # what the owner was asked besides the approvals, with everything asked in order
+        self.look = "\n"     # the owner's answer to the offer to look at the candidate first: Enter
 
     def cli(self, *argv, screen=None):
         self.providers.subscription = True
@@ -178,14 +220,20 @@ class Presentation(resilience.Fixture):
 
         def confirm(kind, binding, summary=None):
             self.asked.append((kind, binding, summary))
+            self.questions.append(kind)
             return self.answer
+
+        def answer(question, tty=None):
+            self.questions.append(question)
+            return self.look
 
         self.err = StringIO()
         out = StringIO()
         patches = [patch("factory.flow_for", side_effect=build), patch("factory.terminal_confirm", side_effect=confirm)]
         if screen:
             patches.append(patch("factory.Display", return_value=screen))
-        with patches[0], patches[1], redirect_stdout(out), redirect_stderr(self.err):
+        with patches[0], patches[1], patch("factory.terminal_answer", side_effect=answer), \
+                redirect_stdout(out), redirect_stderr(self.err):
             if screen:
                 with patches[2]:
                     code = factory.main(list(argv), self.root)
@@ -294,6 +342,49 @@ class ApprovalTest(Presentation):
         self.assertEqual(self.state()["approvals"], {})
         self.assertEqual(self.state()["stage"], "REFINED")
 
+    def test_y_yes_and_approve_in_any_case_approve_and_everything_else_declines(self):
+        for answer in ("y\n", "Y\n", "yes\n", "YES\n", " Yes \n", "approve\n", "APPROVE\n", "Approve"):
+            self.assertTrue(factory.affirmative(answer), answer)
+        for answer in ("", "\n", "n\n", "N\n", "no\n", "yy\n", "ok\n", "approved\n", "y es\n"):
+            self.assertFalse(factory.affirmative(answer), answer)
+        asked = []
+        with patch("factory.terminal_answer", side_effect=lambda question: asked.append(question) or "Yes\n"):
+            self.assertTrue(factory.terminal_confirm("final", {}, "Final approval · F001"))
+        with patch("factory.terminal_answer", return_value="\n"):
+            self.assertFalse(factory.terminal_confirm("final", {}, "Final approval · F001"))
+        self.assertIn("Final approval · F001", asked[0])
+        self.assertTrue(asked[0].endswith("Approve? y or yes approves, Enter or n declines: "))
+
+    def test_an_answer_typed_before_the_question_appeared_is_discarded(self):
+        # A long run leaves time to press keys by habit: a y typed then must never approve what comes later.
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        os.write(master, b"y\n")
+        result = {}
+
+        def ask():
+            try:
+                result["answer"] = factory.terminal_answer("Approve? ", os.ttyname(slave))
+            except Exception as error:  # reported by the test below instead of dying silently in the thread
+                result["error"] = error
+
+        owner = threading.Thread(daemon=True, target=ask)
+        owner.start()
+        shown = b""
+        while b"Approve? " not in shown:
+            # A terminal that never shows the question fails the test within ten seconds instead of hanging the suite.
+            ready = select.select([master], [], [], 10)[0]
+            self.assertNotIn("error", result, f"the question could not be asked: {result.get('error')!r}")
+            self.assertTrue(ready, "the question never reached the terminal")
+            shown += os.read(master, 1024)
+        os.write(master, b"n\n")
+        owner.join(10)
+        self.assertFalse(owner.is_alive())
+        self.assertNotIn("error", result)
+        self.assertEqual(result["answer"].strip(), "n")
+        self.assertFalse(factory.affirmative(result["answer"]))
+
     def test_only_the_owner_at_the_terminal_can_approve(self):
         self.refined()
         build = lambda root, cfg, task, state, args: Workflow(root, cfg, task, state, self.providers, self.gates)
@@ -353,6 +444,350 @@ class ApprovalTest(Presentation):
         stale = {"baseline_commit": current["commit"], "source_fingerprint": "0" * 64,
                  "task_hash": flow.data["task_hash"], "policy_hash": flow.data["policy_hash"]}
         self.assertIsNone(views.approval_summary(flow, "new source baseline", stale))
+
+
+class ReviewTest(Presentation):
+    """The candidate in the owner's own diff viewer: copies to look at, never a change to the candidate."""
+
+    def awaiting_final_approval(self):
+        self.refined()
+        self.ok("approve", "F001")
+        self.ok("run", "F001", "--non-interactive")
+        self.ok("approve", "F001")
+        self.ok("run", "F001", "--non-interactive")
+        self.assertEqual(self.state()["stage"], "FINAL_APPROVAL_REQUIRED")
+        self.questions.clear()
+
+    def copies(self):
+        review = self.root / ".ai-factory/local/F001/review"
+        return review / "before", review / "after"
+
+    def test_the_viewer_gets_read_only_before_and_after_copies_and_nothing_else_changes(self):
+        self.awaiting_final_approval()
+        tree, production = self.tree(), (self.root / legacy.PROD_PATH).read_text()
+        state = (self.root / ".ai-factory/local/F001/state.json").read_bytes()
+        tools = Tools("idea")
+        output = self.ok("diff", "F001", "--viewer", "intellij", screen=tools.display())
+        before, after = self.copies()
+        self.assertEqual(tools.commands, [["/tools/idea", "diff", str(before), str(after)]])
+        changed = sorted(path.relative_to(after).as_posix() for path in after.rglob("*") if path.is_file())
+        self.assertEqual(changed, [legacy.PROD_PATH, legacy.TEST_PATH], "only the files the candidate changes")
+        self.assertEqual((before / legacy.PROD_PATH).read_text(), production)
+        self.assertEqual((after / legacy.PROD_PATH).read_text(), "implemented\n")
+        self.assertEqual((after / legacy.PROD_PATH).stat().st_mode & 0o777, 0o400)
+        self.assertIn("Opened the candidate in IntelliJ IDEA:", output)
+        self.assertIn("  after   .ai-factory/local/F001/review/after", output)
+        self.assertIn("Editing them changes nothing", output)
+        self.assertEqual((self.tree(), (self.root / legacy.PROD_PATH).read_text()), (tree, production))
+        self.assertEqual((self.root / ".ai-factory/local/F001/state.json").read_bytes(), state)
+
+    def test_an_edited_copy_changes_neither_the_candidate_nor_what_is_approved(self):
+        self.awaiting_final_approval()
+        self.ok("diff", "F001", "--viewer", "manual")
+        flow = self.flow()
+        verified, exported = flow.candidate_hash(), flow.data["exported_diff"]["sha256"]
+        copy = self.copies()[1] / legacy.PROD_PATH
+        copy.chmod(0o600)
+        copy.write_text("something else\n")
+        self.ok("approve", "F001")
+        binding = self.state()["approvals"]["final"]["binding"]
+        self.assertEqual((binding["diff_hash"], binding["tested"], binding["exported_diff"]),
+                         (verified, verified, exported))
+        self.assertEqual(self.state()["edits"][legacy.PROD_PATH], "implemented\n")
+
+    def test_the_preferred_viewer_is_offered_once_before_the_final_approval_only(self):
+        tools = Tools("idea")
+        screen = tools.display({"diff_viewer": "intellij"})
+        self.refined()
+        self.look = "y\n"
+        self.ok("run", "F001", screen=screen)
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+        offers = [question for question in self.questions if question not in {"baseline", "plan", "final"}]
+        self.assertEqual(len(offers), 1)
+        self.assertIn("Look at the candidate's changes in IntelliJ IDEA before you decide?", offers[0])
+        self.assertTrue(offers[0].endswith("y or yes shows them, Enter or n skips: "))
+        self.assertEqual(self.questions.index(offers[0]) + 1, self.questions.index("final"),
+                         "the offer comes right before the final approval")
+        before, after = self.copies()
+        self.assertEqual(tools.commands, [["/tools/idea", "diff", str(before), str(after)]])
+        self.assertEqual(self.state()["approvals"]["final"]["binding"]["diff_hash"], self.flow().candidate_hash())
+
+    def test_declining_the_offer_opens_nothing_and_looking_is_not_approving(self):
+        tools = Tools("idea")
+        screen = tools.display({"diff_viewer": "intellij"})
+        self.awaiting_final_approval()
+        self.answer = False
+        self.assertEqual(self.cli("approve", "F001", screen=screen)[0], 1)
+        self.assertEqual(tools.commands, [])
+        self.assertFalse(self.copies()[0].exists())
+        self.look = "yes\n"
+        code, output = self.cli("approve", "F001", screen=screen)
+        self.assertEqual(code, 1, "the candidate was shown and the approval was still declined")
+        self.assertEqual(len(tools.commands), 1)
+        self.assertIn("Not approved. Nothing was changed.", output)
+        self.assertEqual(self.state()["stage"], "FINAL_APPROVAL_REQUIRED")
+        self.assertNotIn("final", self.state()["approvals"])
+
+    def test_the_terminal_stays_the_default_viewer_with_delta_and_a_plain_fallback(self):
+        self.awaiting_final_approval()
+        self.look = "y\n"
+        self.answer = False
+        saved = (self.root / ".ai-factory/local/F001/candidate.diff").read_text()
+        tools = Tools("delta")
+        self.cli("approve", "F001", screen=tools.display())
+        self.assertIn("Look at the candidate's changes here before you decide?", self.questions[0])
+        self.assertEqual(tools.commands, [["/tools/delta", "--paging=never"]])
+        self.assertEqual(tools.input, saved)
+        self.assertIn(saved, self.cli("approve", "F001", screen=Tools().display())[1], "without Delta: the plain patch")
+        self.assertFalse(self.copies()[0].exists(), "the terminal needs no copies")
+
+    def test_manual_names_the_folders_without_asking_and_a_missing_viewer_falls_back_to_them(self):
+        self.awaiting_final_approval()
+        self.answer = False
+        output = self.cli("approve", "F001", screen=Tools().display({"diff_viewer": "manual"}))[1]
+        self.assertEqual(self.questions, ["final"], "manual asks nothing before the approval")
+        self.assertIn("Compare these two folders in the tool you prefer:", output)
+        self.assertIn("  before  .ai-factory/local/F001/review/before", output)
+        failing = Tools("idea", code=1)
+        output = self.ok("diff", "F001", "--open", screen=failing.display({"diff_viewer": "intellij"}))
+        self.assertIn("Could not start IntelliJ IDEA. Compare these two folders yourself", output)
+        self.assertIn("./factory diff F001", output)
+        missing = Tools()
+        output = self.ok("diff", "F001", "--open", screen=missing.display({"diff_viewer": "vscode"}))
+        self.assertEqual(missing.commands, [])
+        self.assertIn("Could not start VS Code.", output)
+
+    def test_the_viewer_is_a_personal_setting_that_touches_no_approval(self):
+        local = self.root / onboarding.LOCAL_FILE
+        local.write_text(resilience.SESSION_MODE)
+        self.refined()
+        self.ok("approve", "F001")
+        self.assertIn("diff-viewer  terminal · this terminal", self.ok("config"))
+        output = self.ok("config", "diff-viewer", "intellij")
+        self.assertIn("Diff viewer: intellij · IntelliJ IDEA.", output)
+        self.assertTrue(local.read_text().startswith(resilience.SESSION_MODE), "every existing line is kept")
+        self.assertEqual(load_config(self.root / ".ai-factory/factory.toml")["display"]["diff_viewer"], "intellij")
+        self.ok("config", "diff-viewer", "custom", "git", "difftool", "--no-index", "--dir-diff", "{before}", "{after}")
+        display = load_config(self.root / ".ai-factory/factory.toml")["display"]
+        self.assertEqual((display["diff_viewer"], display["diff_viewer_command"]),
+                         ("custom", ["git", "difftool", "--no-index", "--dir-diff", "{before}", "{after}"]))
+        self.assertEqual(local.read_text().count("diff_viewer ="), 1, "changing the setting replaces its line")
+        self.assertIn("custom · your own diff tool · git difftool", self.ok("config"))
+        text = local.read_text()
+        for wrong in (("diff-viewer", "emacs"), ("diff-viewer", "custom"), ("diff-viewer", "intellij", "extra"),
+                      ("pipeline", "fast"), ("diff-viewer",)):
+            code, output = self.cli("config", *wrong)
+            self.assertEqual(code, 1, wrong)
+            self.assertIn("Nothing was changed.", output)
+        self.assertEqual(local.read_text(), text)
+        flow = self.flow()
+        flow.prepare()
+        self.assertTrue(flow.has_approval("baseline"), "a display setting never invalidates an approval")
+
+
+class WorktreeTest(Presentation):
+    """An optional Git worktree per task: the candidate as local changes in the owner's IDE, and only a view."""
+
+    def setUp(self):
+        super().setUp()
+        self.place = worktree.location(self.root, "F001")
+        self.addCleanup(shutil.rmtree, self.place.parent, ignore_errors=True)
+        self.tools = Tools("idea")
+        self.screen = self.tools.display({"diff_viewer": "intellij", "worktree": "on"})
+
+    def git(self, *args, cwd=None):
+        return subprocess.check_output(["git", *args], cwd=cwd or self.place).decode()
+
+    def local_changes(self):
+        """What an IDE lists as local changes in the task's worktree."""
+        return sorted(line[3:] for line in self.git("status", "--porcelain", "--untracked-files=all").splitlines())
+
+    def awaiting_final_approval(self):
+        self.refined()
+        self.ok("approve", "F001", screen=self.screen)
+        self.ok("run", "F001", "--non-interactive", screen=self.screen)
+        self.ok("approve", "F001", screen=self.screen)
+        output = self.ok("run", "F001", "--non-interactive", screen=self.screen)
+        self.assertEqual(self.state()["stage"], "FINAL_APPROVAL_REQUIRED")
+        self.questions.clear()
+        return output
+
+    def test_nothing_is_created_unless_the_owner_turned_it_on(self):
+        self.completed()
+        self.assertFalse(self.place.parent.exists())
+        self.assertEqual(len(self.git("worktree", "list", cwd=self.root).splitlines()), 1)
+        self.assertFalse((self.root / ".ai-factory/local/F001" / worktree.RECORD).exists())
+
+    def test_the_worktree_shows_exactly_the_candidate_and_the_owners_tree_is_untouched(self):
+        self.refined()
+        tree, branches = self.tree(), self.git("branch", "--all", cwd=self.root)
+        self.ok("approve", "F001", screen=self.screen)
+        output = self.ok("run", "F001", "--non-interactive", screen=self.screen)
+        self.assertEqual(output.count(f"[FACTORY] IDE worktree · {self.place}"), 1,
+                         "named once, when it is created at the start of the first run")
+        self.assertEqual(self.local_changes(), [], "it exists before anything is written")
+        self.ok("approve", "F001", screen=self.screen)
+        self.assertNotIn("IDE worktree", self.ok("run", "F001", "--non-interactive", screen=self.screen))
+        self.assertEqual(self.state()["stage"], "FINAL_APPROVAL_REQUIRED")
+        self.assertEqual(self.local_changes(), sorted([legacy.PROD_PATH, legacy.TEST_PATH]))
+        for name, content in self.state()["edits"].items():
+            self.assertEqual((self.place / name).read_text(), content)
+        # The owner's uncommitted and untracked source files are the starting point there, not a change.
+        self.assertEqual(self.git("show", f"HEAD:{legacy.PROD_PATH}"), "dirty original\n")
+        self.assertEqual(self.git("show", "HEAD:consumer-tests/src/fixture.kt"), "untracked original\n")
+        self.assertEqual((self.tree(), (self.root / legacy.PROD_PATH).read_text()), (tree, "dirty original\n"))
+        self.assertEqual(self.git("branch", "--all", cwd=self.root), branches, "the baseline commit is on no branch")
+        self.assertFalse((self.place / ".ai-factory").exists(), "no local factory state or settings in the view")
+        for prompt in self.providers.inputs:
+            self.assertNotIn(str(self.place.parent), prompt, "no provider is told about the worktree")
+        flow = self.flow()
+        flow.prepare()
+        verified = flow.candidate_hash()
+        approval = self.ok("approve", "F001", screen=self.screen)
+        self.assertIn(f"The IDE worktree shows exactly this candidate: {self.place}", approval)
+        binding = self.state()["approvals"]["final"]["binding"]
+        self.assertEqual((binding["diff_hash"], binding["tested"]), (verified, verified))
+
+    def test_the_candidate_appears_stage_by_stage_while_the_factory_works(self):
+        seen, real = [], worktree.sync
+
+        def watching(*args):
+            shown = real(*args)
+            seen.append((self.state()["stage"], self.local_changes()))
+            return shown
+
+        with patch.object(worktree, "sync", side_effect=watching):
+            self.awaiting_final_approval()
+        during = dict(seen)
+        self.assertEqual(during["TEST_IMPLEMENTATION"], [], "created before the first line is written")
+        self.assertEqual(during["RED_VERIFICATION"], [legacy.TEST_PATH], "the tests are visible while RED runs")
+        self.assertEqual(during["GREEN_VERIFICATION"], sorted([legacy.PROD_PATH, legacy.TEST_PATH]),
+                         "the change is visible while GREEN runs")
+
+    def test_a_file_changed_by_hand_there_is_kept_and_is_never_part_of_the_candidate(self):
+        self.awaiting_final_approval()
+        flow = self.flow()
+        flow.prepare()
+        verified = flow.candidate_hash()
+        (self.place / legacy.PROD_PATH).write_text("mine\n")
+        (self.place / "notes.txt").write_text("a note\n")
+        output = self.ok("approve", "F001", screen=self.screen)
+        self.assertIn(f"The IDE worktree differs from this candidate in: {legacy.PROD_PATH}, notes.txt.", output)
+        self.assertIn("You approve the candidate; those files are not part of it.", output)
+        self.assertEqual((self.place / legacy.PROD_PATH).read_text(), "mine\n", "never overwritten")
+        state = self.state()
+        self.assertEqual(state["edits"][legacy.PROD_PATH], "implemented\n")
+        self.assertEqual(state["approvals"]["final"]["binding"]["diff_hash"], verified)
+
+    def test_removal_keeps_a_worktree_that_holds_somebody_elses_work(self):
+        self.awaiting_final_approval()
+        state = (self.root / ".ai-factory/local/F001/state.json").read_bytes()
+        (self.place / legacy.PROD_PATH).write_text("mine\n")
+        code, output = self.cli("worktree", "F001", "--remove")
+        self.assertEqual(code, 1)
+        self.assertIn(f"Kept {self.place}.", output)
+        self.assertIn("  " + legacy.PROD_PATH, output)
+        self.assertEqual((self.place / legacy.PROD_PATH).read_text(), "mine\n")
+        (self.place / legacy.PROD_PATH).write_text("implemented\n")
+        self.assertIn("F001 has no IDE worktree now.", self.ok("worktree", "F001", "--remove"))
+        self.assertFalse(self.place.parent.exists())
+        self.assertEqual(len(self.git("worktree", "list", cwd=self.root).splitlines()), 1)
+        self.assertEqual((self.root / ".ai-factory/local/F001/state.json").read_bytes(), state)
+        self.assertIn("F001 has no IDE worktree now.", self.ok("worktree", "F001", "--remove"), "asking twice is fine")
+
+    def test_a_new_baseline_gives_a_new_worktree_unless_it_holds_somebody_elses_work(self):
+        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        directory = self.root / ".ai-factory/local/F001"
+        first = worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {legacy.TEST_PATH: "a test\n"})
+        self.assertEqual((first["created"], self.local_changes()), (True, [legacy.TEST_PATH]))
+        (self.root / legacy.PROD_PATH).write_text("the owner went on working\n")
+        (self.place / "notes.txt").write_text("a note\n")
+        kept = worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {})
+        self.assertEqual((kept["outdated"], kept["foreign"], kept["created"]), (True, ["notes.txt"], False))
+        self.assertEqual(self.git("show", f"HEAD:{legacy.PROD_PATH}"), "dirty original\n")
+        (self.place / "notes.txt").unlink()
+        again = worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {})
+        self.assertEqual((again["created"], again["outdated"], self.local_changes()), (True, False, []))
+        self.assertEqual(self.git("show", f"HEAD:{legacy.PROD_PATH}"), "the owner went on working\n")
+
+    def test_a_task_that_needs_a_new_baseline_gets_no_worktree_and_leaves_nothing_behind(self):
+        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        baseline = identity(self.root, cfg)
+        (self.root / legacy.PROD_PATH).write_text("the owner went on working\n")
+        with self.assertRaisesRegex(FactoryError, "changed after the baseline was approved"):
+            worktree.sync(self.root, self.root / ".ai-factory/local/F001", "F001", baseline, {})
+        self.assertFalse(self.place.parent.exists())
+        self.assertEqual(len(self.git("worktree", "list", cwd=self.root).splitlines()), 1)
+
+    def test_a_file_the_candidate_no_longer_changes_goes_back_to_the_baseline(self):
+        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        directory, baseline = self.root / ".ai-factory/local/F001", identity(self.root, cfg)
+        added = "httpkt-dsl/src/test/kotlin/Added.kt"
+        worktree.sync(self.root, directory, "F001", baseline, {legacy.PROD_PATH: "changed\n", added: "new\n"})
+        self.assertEqual(self.local_changes(), sorted([legacy.PROD_PATH, added]))
+        worktree.sync(self.root, directory, "F001", baseline, {})
+        self.assertEqual(self.local_changes(), [])
+        self.assertEqual((self.place / legacy.PROD_PATH).read_text(), "dirty original\n")
+
+    def test_a_problem_with_the_worktree_never_stops_the_task(self):
+        self.refined()
+        with patch.object(worktree, "sync", side_effect=OSError("no space left")):
+            output = self.ok("run", "F001", screen=self.screen)
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+        self.assertEqual(output.count("IDE worktree · not updated: no space left"), 1, "said once, not per stage")
+        self.assertEqual(self.gates.calls, ["red", "green"])
+
+    def test_the_owner_is_offered_the_worktree_in_the_editor_and_explicit_viewers_still_work(self):
+        self.refined()
+        self.look = "y\n"
+        output = self.ok("run", "F001", screen=self.screen)
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+        offers = [question for question in self.questions if question not in {"baseline", "plan", "final"}]
+        self.assertEqual(len(offers), 2)
+        self.assertIn("Open it in IntelliJ IDEA now?", offers[0])
+        self.assertIn("Look at the candidate's changes in IntelliJ IDEA before you decide?", offers[1])
+        self.assertEqual(self.tools.commands, [["/tools/idea", str(self.place)]] * 2)
+        self.assertIn("Opened the task's worktree in IntelliJ IDEA:", output)
+        self.assertFalse((self.root / ".ai-factory/local/F001/review").exists())
+        self.assertIn("The IDE worktree is still there. Remove it with ./factory worktree F001 --remove", output)
+        self.tools.commands.clear()
+        self.ok("diff", "F001", "--viewer", "intellij", screen=self.screen)
+        review = self.root / ".ai-factory/local/F001/review"
+        self.assertEqual(self.tools.commands, [["/tools/idea", "diff", str(review / "before"), str(review / "after")]])
+        shown = self.ok("worktree", "F001", "--open", screen=self.screen)
+        self.assertIn(f"F001 · IDE worktree\n  {self.place}", shown)
+        self.assertIn("Its local changes are the candidate: 2 file(s).", shown)
+        self.assertEqual(self.tools.commands[-1], ["/tools/idea", str(self.place)])
+
+    def test_the_setting_is_personal_and_touches_no_approval(self):
+        self.assertEqual(settings({"worktree": "on"})[0]["worktree"], "on")
+        self.assertEqual(settings({"worktree": True}), ({**settings()[0]}, ["display worktree must be one of: off, on"]))
+        self.assertEqual(project_commands("intellij", self.place, Tools("idea").which), [["/tools/idea", str(self.place)]])
+        self.assertEqual(project_commands("intellij", self.place, Tools().which, "darwin"),
+                         [["open", "-na", "IntelliJ IDEA.app", "--args", str(self.place)]])
+        self.assertEqual(project_commands("vscode", self.place, Tools("code").which), [["/tools/code", str(self.place)]])
+        for missing in (("intellij", Tools().which, "linux"), ("vscode", Tools().which, "linux"),
+                        ("terminal", Tools("idea").which, "linux")):
+            self.assertEqual(project_commands(missing[0], self.place, *missing[1:]), [])
+        local = self.root / onboarding.LOCAL_FILE
+        local.write_text(resilience.SESSION_MODE)
+        self.refined()
+        self.ok("approve", "F001")
+        self.assertIn("worktree     off", self.ok("config"))
+        self.assertIn("IDE worktree: on.", self.ok("config", "worktree", "on"))
+        self.assertTrue(local.read_text().startswith(resilience.SESSION_MODE), "every existing line is kept")
+        self.assertEqual(load_config(self.root / ".ai-factory/factory.toml")["display"]["worktree"], "on")
+        self.assertIn("worktree     on", self.ok("config"))
+        text = local.read_text()
+        for wrong in (("worktree", "maybe"), ("worktree",), ("worktree", "on", "extra")):
+            code, output = self.cli("config", *wrong)
+            self.assertEqual((code, local.read_text()), (1, text), wrong)
+            self.assertIn("Nothing was changed.", output)
+        self.ok("config", "worktree", "off")
+        self.assertEqual(local.read_text().count("worktree ="), 1, "changing the setting replaces its line")
+        flow = self.flow()
+        flow.prepare()
+        self.assertTrue(flow.has_approval("baseline"), "a display setting never invalidates an approval")
 
 
 class StatusTest(Presentation):
@@ -450,7 +885,7 @@ class StatusTest(Presentation):
     def test_markdown_is_handed_to_glow_on_a_terminal(self):
         self.refined()
         tools = Tools("glow")
-        self.ok("show", "F001", screen=tools.display())
+        self.ok("show", "F001", screen=tools.display(columns=100))
         self.assertEqual(tools.commands, [["/tools/glow", "--width", "100", "-"]])
         self.assertIn("# F001 · canonical", tools.input)
 
@@ -600,7 +1035,7 @@ class OnboardingTest(Presentation):
 
         def ask(question):
             said.append(question)
-            return answers.pop(0)
+            return answers.pop(0) if answers else ""  # an unanswered question is Enter
 
         def run(argv):
             ran.append(argv)
@@ -677,6 +1112,23 @@ class OnboardingTest(Presentation):
         code, said, _ = self.setup_with(machine(providers=("claude",)), ["codex"])
         self.assertEqual(code, 1)
         self.assertFalse((self.root / onboarding.LOCAL_FILE).exists())
+
+    def test_setup_asks_where_to_review_and_adds_only_that_line_to_existing_settings(self):
+        local = self.root / onboarding.LOCAL_FILE
+        local.write_text(resilience.SESSION_MODE)
+        _, said, _ = self.setup_with(machine(providers=("claude",), local=True), [""])
+        self.assertIn("Where do you want to review a candidate's changes? terminal, intellij, vscode, manual [terminal]",
+                      said)
+        self.assertEqual(local.read_text(), resilience.SESSION_MODE, "Enter keeps the terminal and writes nothing")
+        _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["emacs"])
+        self.assertIn("Kept the terminal.", said)
+        self.assertEqual(local.read_text(), resilience.SESSION_MODE)
+        _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["IntelliJ"])
+        self.assertIn("Diff viewer: intellij · IntelliJ IDEA.", said)
+        self.assertEqual(local.read_text(), resilience.SESSION_MODE + '\n[display]\ndiff_viewer = "intellij"\n')
+        self.assertEqual(load_config(self.root / ".ai-factory/factory.toml")["display"]["diff_viewer"], "intellij")
+        _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["vscode"])
+        self.assertNotIn("Where do you want to review", said, "a choice already made is not asked for again")
 
     def test_display_tools_are_installed_only_after_a_yes(self):
         found = machine(tools=("glow",), local=True)

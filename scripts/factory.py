@@ -10,14 +10,17 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import termios
 import tomllib
 
-from httpkt_factory import views
-from httpkt_factory.core import Blocked, FactoryError, INTERRUPTED, State, load_config, require, safe_path
-from httpkt_factory.display import Display
+from httpkt_factory import views, worktree
+from httpkt_factory.core import (Blocked, FactoryError, INTERRUPTED, State, atomic_write, load_config, require,
+                                 safe_path)
+from httpkt_factory.display import Display, VIEWERS
 from httpkt_factory.intake import KINDS, PRIORITIES, load_tasks, register
-from httpkt_factory.onboarding import doctor_text, healthy, setup, show_models, survey
+from httpkt_factory.onboarding import configure, doctor_text, healthy, setup, show_models, survey
 from httpkt_factory.providers import ADAPTERS, ProcessFailure, Providers
 from httpkt_factory.quality import Quality
 from httpkt_factory.workflow import Workflow
@@ -31,21 +34,145 @@ def emit(value):
     print(json.dumps(value, indent=2, ensure_ascii=False))
 
 
-def terminal_confirm(kind, binding, summary=None):
-    """Ask the owner at the terminal. Only the typed word APPROVE approves; nothing here can answer for them."""
-    text = summary or f"Approve {kind} for this exact identity?\n{json.dumps(binding, indent=2)}"
+def terminal_answer(question, tty="/dev/tty"):
+    """The line the owner types at the controlling terminal after the question is shown.
+
+    Nothing else can answer: not standard input, not an agent, not a script. Keys pressed before the
+    question appeared are discarded, so the answer is always a response to what is on the screen.
+    """
     try:
-        with open("/dev/tty", "r") as tty_input, open("/dev/tty", "w") as tty_output:
+        with open(tty, "r") as tty_input, open(tty, "w") as tty_output:
             if not tty_input.isatty():
                 raise Blocked("Approval requires a human terminal")
-            tty_output.write(f"\n{text}\n\nType APPROVE to approve, anything else to decline: ")
+            termios.tcflush(tty_input.fileno(), termios.TCIFLUSH)
+            tty_output.write(question)
             tty_output.flush()
-            return tty_input.readline().strip() == "APPROVE"
-    except OSError as error:
+            return tty_input.readline()
+    except (OSError, termios.error) as error:
         raise Blocked("Approval requires a human terminal; use approve from Terminal, Warp or IntelliJ") from error
 
 
-def approval_boundary(flow, kind=None, *, verbose=False):
+def affirmative(answer):
+    """y, yes or approve in any letter case. Enter, n and everything else mean no."""
+    return answer.strip().lower() in {"y", "yes", "approve"}
+
+
+def terminal_confirm(kind, binding, summary=None):
+    """Ask the owner to approve. An approval records a decision; it never applies a change to the working tree."""
+    text = summary or f"Approve {kind} for this exact identity?\n{json.dumps(binding, indent=2)}"
+    return affirmative(terminal_answer(f"\n{text}\n\nApprove? y or yes approves, Enter or n declines: "))
+
+
+def review_copies(flow):
+    """Before and after copies of the files the candidate changes, for any tool that compares two folders.
+
+    Read-only copies under the task's ignored local directory, rewritten on every call. The candidate is
+    the edit set in the task state and an approval is bound to its hash, so editing a copy changes neither.
+    """
+    review = safe_path(flow.state.directory, "review")
+    shutil.rmtree(review, ignore_errors=True)
+    before, after = review / "before", review / "after"
+    for folder in (before, after):
+        folder.mkdir(parents=True, mode=0o700)
+    for name, content in sorted(flow.data["edits"].items()):
+        source = safe_path(flow.root, name)
+        if source.is_file():
+            atomic_write(safe_path(before, name), source.read_bytes(), mode=0o400)
+        atomic_write(safe_path(after, name), content.encode(), mode=0o400)
+    return before, after
+
+
+def mirror(flow, screen, *, offer=False, always=False, announce=True):
+    """Write the candidate into the task's IDE worktree when the owner has asked for one.
+
+    A view for the owner's editor. It never stops a task: whatever goes wrong here is said once and the
+    run continues, because the candidate, its build checks and its approvals do not depend on it.
+    """
+    wanted = always or (screen is not None and screen.options["worktree"] == "on")
+    if not wanted or "baseline" not in flow.data or not (always or flow.has_approval("baseline")):
+        return None
+
+    def say(message):
+        if getattr(flow, "worktree_said", None) != message:
+            flow.worktree_said = message
+            print(f"[FACTORY] IDE worktree · {message}", flush=True)
+
+    try:
+        shown = worktree.sync(flow.root, flow.state.directory, flow.task["id"], flow.data["baseline"],
+                              flow.data["edits"])
+    except (FactoryError, OSError, subprocess.SubprocessError) as error:
+        detail = getattr(error, "stderr", None)
+        say("not updated: " + (detail.decode(errors="replace").strip() if detail else str(error)))
+        return None
+    if shown["outdated"]:
+        say(f"still shows the previous baseline, because these files were changed there: "
+            f"{', '.join(shown['foreign'])}. Restore or move them, or delete the folder, and it is written again.")
+    elif shown["foreign"]:
+        say(f"left as they were changed there, and not part of the candidate: {', '.join(shown['foreign'])}")
+    if shown["created"] and announce:
+        say(f"{shown['path']}\n  Open that folder in your IDE. Its local changes are the candidate, "
+            "updated after each stage.")
+        viewer = screen.options["diff_viewer"] if screen else None
+        if offer and viewer in {"intellij", "vscode"}:
+            try:
+                if affirmative(terminal_answer(f"\nOpen it in {VIEWERS[viewer]} now? y or yes opens it, "
+                                               "Enter or n skips: ")):
+                    screen.open_project(viewer, shown["path"])
+            except Blocked:
+                pass  # No terminal to ask at. The folder is named above.
+    return shown
+
+
+def review(flow, screen, found, viewer=None):
+    """Show the candidate where the owner prefers to read it. Nothing is applied anywhere."""
+    project = viewer is None and screen.options["worktree"] == "on"
+    viewer = viewer or screen.options["diff_viewer"]
+    if viewer == "terminal":
+        screen.diff(found["diff"])
+        return
+    shown = mirror(flow, screen) if project and viewer in {"intellij", "vscode"} else None
+    if shown and not shown["outdated"]:
+        print(f"Opened the task's worktree in {VIEWERS[viewer]}:" if screen.open_project(viewer, shown["path"])
+              else f"Could not start {VIEWERS[viewer]}. Open this folder yourself:")
+        print(f"  {shown['path']}\nIts local changes are the candidate. Editing there changes nothing: the "
+              "candidate, its checks and your working tree stay as they are.", flush=True)
+        return
+    before, after = review_copies(flow)
+    if viewer == "manual":
+        print("Compare these two folders in the tool you prefer:")
+    elif screen.open_viewer(viewer, before, after, sorted(flow.data["edits"])):
+        print(f"Opened the candidate in {VIEWERS[viewer]}:")
+    else:
+        print(f"Could not start {VIEWERS[viewer]}. Compare these two folders yourself, or read the diff here "
+              f"with {views.command(flow, 'diff')}:")
+    print(f"  before  {before.relative_to(flow.root).as_posix()}\n  after   {after.relative_to(flow.root).as_posix()}")
+    print("They are read-only copies of the changed files. Editing them changes nothing: the candidate, its "
+          "checks and your working tree stay as they are.", flush=True)
+
+
+def offer_review(flow, screen):
+    """Before the final approval: offer the verified candidate in the owner's preferred viewer."""
+    found = views.candidate(flow)
+    if not (screen and found and found["verified"]):
+        return
+    shown = mirror(flow, screen)
+    if shown:
+        print(f"\nThe IDE worktree shows exactly this candidate: {shown['path']}"
+              if not (shown["foreign"] or shown["outdated"]) else
+              f"\nThe IDE worktree differs from this candidate in: {', '.join(shown['foreign'])}. "
+              "You approve the candidate; those files are not part of it.", flush=True)
+    viewer = screen.options["diff_viewer"]
+    place = "here" if viewer == "terminal" else f"in {VIEWERS[viewer]}"
+    try:
+        if viewer == "manual" or affirmative(terminal_answer(
+                f"\nLook at the candidate's changes {place} before you decide? y or yes shows them, "
+                "Enter or n skips: ")):
+            review(flow, screen, found)
+    except Blocked:
+        return  # No terminal to ask at: the approval itself will say so.
+
+
+def approval_boundary(flow, kind=None, *, verbose=False, screen=None):
     """Explain the pending approval, ask for it, and confirm what was stored."""
     def approve(name):
         asked = []
@@ -78,6 +205,7 @@ def approval_boundary(flow, kind=None, *, verbose=False):
             return False
         return approve("plan")
     if stage == "FINAL_APPROVAL_REQUIRED":
+        offer_review(flow, screen)
         return approve("final")
     raise Blocked("This stage is not awaiting approval")
 
@@ -113,6 +241,10 @@ def build_parser():
     status.add_argument("--verbose", action="store_true", help=technical)
     status.add_argument("--json", action="store_true", help=machine)
     commands.add_parser("backlog", help="the historical findings and the task list")
+    commands.add_parser("config", help="show or change your personal settings").add_argument(
+        "words", nargs=argparse.REMAINDER, metavar="SETTING VALUE",
+        help="nothing to show them, or: diff-viewer terminal|intellij|vscode|manual|custom [command ...], "
+             "or: worktree on|off")
     models = commands.add_parser("models")
     models.add_argument("--pipeline")
     models.add_argument("--catalog", action="store_true", help="official non-inference catalog/auth probes")
@@ -126,8 +258,8 @@ def build_parser():
             sub.add_argument("--kind", choices=sorted(KINDS), default="feature")
         sub.add_argument("--priority", choices=sorted(PRIORITIES))
         sub.add_argument("--depends-on", action="append", default=[])
-    for name in ("show", "diff", "refine", "plan", "review-plan", "approve", "run", "resume", "run-all",
-                 "report", "pause", "cancel"):
+    for name in ("show", "diff", "worktree", "refine", "plan", "review-plan", "approve", "run", "resume",
+                 "run-all", "report", "pause", "cancel"):
         sub = commands.add_parser(name)
         if name != "run-all":
             sub.add_argument("task")
@@ -143,6 +275,13 @@ def build_parser():
         if name == "diff":
             sub.add_argument("--side-by-side", action="store_true", help="two columns; needs delta")
             sub.add_argument("--stat", action="store_true", help="only the changed files and line counts")
+            sub.add_argument("--open", action="store_true",
+                             help="show the changes in your preferred diff viewer (./factory config)")
+            sub.add_argument("--viewer", choices=sorted(VIEWERS), help="use this viewer for this one command")
+        if name == "worktree":
+            sub.add_argument("--open", action="store_true", help="open the worktree in your editor (./factory config)")
+            sub.add_argument("--remove", action="store_true",
+                             help="remove the worktree, unless it holds changes the factory did not write")
         if name in {"refine", "plan", "review-plan", "run", "resume", "run-all"}:
             sub.add_argument("--dry-run", action="store_true")
             sub.add_argument("--subscription-only", action="store_true",
@@ -223,6 +362,10 @@ def diff(flow, screen, args):
     if args.stat:
         print("\n".join(summary))
         return 0
+    if args.open or args.viewer:
+        print("\n".join(summary) + "\n", flush=True)
+        review(flow, screen, found, args.viewer)
+        return 0
     if not screen.rich():
         # Redirected or piped: exactly the patch, so it can go straight into a file or git apply --check.
         screen.write(found["diff"])
@@ -232,6 +375,46 @@ def diff(flow, screen, args):
     if attention:
         print(f"\nNote: {views.stopped_reason(flow.data, attention)}.")
     print("\nNothing was applied. Your working tree is unchanged.")
+    return 0
+
+
+def worktree_command(flow, screen, args):
+    """Show, update, open or remove the task's IDE worktree. The candidate and its approvals are not touched."""
+    key = flow.task["id"]
+    try:
+        if args.remove:
+            kept = worktree.remove(flow.root, flow.state.directory, key)
+            if kept:
+                print("\n".join([f"Kept {worktree.location(flow.root, key)}.",
+                                 "These files were changed there by someone other than the factory:",
+                                 *("  " + name for name in kept),
+                                 "Move or restore them, then run the command again."]))
+                return 1
+            print(f"{key} has no IDE worktree now. The candidate and its approvals are unchanged.")
+            return 0
+    except (FactoryError, OSError, subprocess.SubprocessError) as error:
+        print(f"[FACTORY] IDE worktree · not removed: {error}", file=sys.stderr)
+        return 1
+    if "baseline" not in flow.data:
+        print(f"{key} has no approved starting point yet, so there is nothing to show.")
+        return 1
+    shown = mirror(flow, screen, always=True, announce=False)
+    if not shown:
+        print(f"Nothing was created. {views.command(flow, 'status')} shows whether the task needs a new "
+              "baseline first.")
+        return 1
+    files = len(flow.data["edits"]) - len([name for name in shown["foreign"] if name in flow.data["edits"]])
+    print(f"{key} · IDE worktree" + (", created now" if shown["created"] else "") + f"\n  {shown['path']}")
+    if not shown["outdated"]:
+        print(f"  Its local changes are the candidate: {files} file(s). The candidate itself is in the task "
+              "state; nothing is read back from this folder.")
+    viewer = screen.options["diff_viewer"]
+    if args.open and viewer in {"intellij", "vscode"}:
+        print(f"Opened it in {VIEWERS[viewer]}." if screen.open_project(viewer, shown["path"])
+              else f"Could not start {VIEWERS[viewer]}. Open the folder yourself.")
+    elif args.open:
+        print("Open the folder in your editor, or choose one with ./factory config diff-viewer intellij|vscode.")
+    print(f"Remove it with {views.command(flow, 'worktree', '--remove')}")
     return 0
 
 
@@ -259,6 +442,8 @@ def main(argv=None, root=ROOT):
         return 0 if healthy(found) else 1
     if command == "setup":
         return setup(root, cfg, ask=input if sys.stdin.isatty() and sys.stdout.isatty() else None)
+    if command == "config":
+        return configure(root, cfg, args.words)
     if command == "models":
         return show_models(root, cfg, args)
     if command == "list":
@@ -334,6 +519,8 @@ def main(argv=None, root=ROOT):
     directory = safe_path(local, task["id"])
     state = State(directory, task, None if command == "refine" else args.pipeline)
     dry = getattr(args, "dry_run", False)
+    if command == "worktree":
+        return worktree_command(flow_for(root, cfg, task, state, args), screen, args)
     if command in {"show", "diff"} or dry:
         flow = flow_for(root, cfg, task, state, args)
         return diff(flow, screen, args) if command == "diff" else show(flow, screen, args, dry=dry)
@@ -341,6 +528,7 @@ def main(argv=None, root=ROOT):
     with state.lock():
         state = State(directory, task, None if command == "refine" else args.pipeline)
         flow = flow_for(root, cfg, task, state, args)
+        flow.on_stage = lambda: mirror(flow, screen)
         try:
             if command == "approve" and args.baseline:
                 if not flow.data.get("stale"):
@@ -349,7 +537,7 @@ def main(argv=None, root=ROOT):
                     except Blocked:
                         if not flow.data.get("stale"):
                             raise
-                if not approval_boundary(flow, "baseline", verbose=verbose):
+                if not approval_boundary(flow, "baseline", verbose=verbose, screen=screen):
                     return 1
                 describe(flow)
                 return 0
@@ -375,7 +563,8 @@ def main(argv=None, root=ROOT):
                     print(f"\nSaved as {saved}")
                 return 0
             if command == "approve":
-                if not approval_boundary(flow, "baseline" if args.baseline else None, verbose=verbose):
+                if not approval_boundary(flow, "baseline" if args.baseline else None, verbose=verbose,
+                                         screen=screen):
                     return 1
                 describe(flow)
                 return 0
@@ -413,6 +602,11 @@ def main(argv=None, root=ROOT):
                 flow.refine(getattr(args, "provider", None), args.pipeline)
                 describe(flow, verbose=verbose)
                 return 0
+            if command in {"plan", "review-plan"} and not flow.planned():
+                # A wrong command is not a reason to stop the task: say what to run instead.
+                print(f"[FACTORY] Pipeline {flow.pipeline} has no plan stage. "
+                      f"Use: {views.command(flow, 'run', live=True)}", file=sys.stderr)
+                return 1
             interactive = getattr(args, "interactive", None)
             if interactive is None:
                 interactive = cfg["factory"].get("interactive", True)
@@ -420,7 +614,7 @@ def main(argv=None, root=ROOT):
                 if not interactive:
                     describe(flow, verbose=verbose)
                     return 0
-                if not approval_boundary(flow, verbose=verbose):
+                if not approval_boundary(flow, verbose=verbose, screen=screen):
                     return 1
             if command in {"plan", "review-plan"} and flow.data["stage"] in {
                     "TEST_IMPLEMENTATION", "RED_VERIFICATION", "IMPLEMENTATION", "GREEN_VERIFICATION",
@@ -428,15 +622,19 @@ def main(argv=None, root=ROOT):
                 describe(flow, verbose=verbose)
                 return 0
             stop = {"plan": "PLAN_READY", "review-plan": "PLAN_APPROVAL_REQUIRED"}.get(command)
+            if command in {"run", "resume"}:
+                mirror(flow, screen, offer=interactive)
             if command != "plan" or flow.data["stage"] in {"BACKLOG", "REFINED", "PLANNING"}:
                 flow.advance(stop=stop)
             while command in {"run", "resume"} and interactive and flow.data["stage"] in {
                     "PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}:
-                if not approval_boundary(flow, verbose=verbose):
+                if not approval_boundary(flow, verbose=verbose, screen=screen):
                     break
                 flow.advance()
             flow.collect_runs()
             describe(flow, verbose=verbose)
+            if flow.data["stage"] == "COMPLETED" and worktree.exists(root, state.directory, task["id"]):
+                print(f"\nThe IDE worktree is still there. Remove it with {views.command(flow, 'worktree', '--remove')}")
             return 0
         except KeyboardInterrupt:
             flow.providers.cancel.set()

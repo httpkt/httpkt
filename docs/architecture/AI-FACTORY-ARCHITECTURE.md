@@ -9,7 +9,10 @@ flowchart LR
     Intake --> Refinement --> ScopeApproval --> Plan --> IndependentReview
     IndependentReview --> PlanApproval --> Tests --> Red[RED check]
     Red --> Implementation --> Green[GREEN checks] --> FinalReview --> FinalApproval
+    ScopeApproval -. "fast: no plan stage" .-> Tests
 ```
+
+A pipeline with `plan = false`, which is `fast`, goes from the approved specification straight to the tests. Tests, implementation and the final review then follow the specification's acceptance criteria and scope, the build checks and the final approval are the same, and the scope approval is the only approval before the final one. Refinement accepts such a pipeline for low risk only. Whether a pipeline plans is part of the policy hash and cannot be changed in a personal settings file.
 
 ## Modules
 
@@ -30,7 +33,7 @@ flowchart LR
 
 Task state and proposed work are isolated by task ID. A candidate is a diff. The controller writes scoped edits only into a fresh snapshot of the task's baseline and never into the working tree, and it never executes a command supplied by a model. Applying an approved candidate is a separate, manual `git apply`.
 
-Only the word `APPROVE` typed at the controlling terminal approves a step. Each approval is stored with a binding to the baseline commit, a fingerprint of the files in `[workspace]`, the specification and the policy hash. The policy hash covers the five modules marked above, `PROJECT.md`, `WORKFLOW.md`, the policy and role instruction files, and the gate and scope settings in `factory.toml`. When any bound value changes, the task's approvals are cleared and the owner is asked for a new baseline. Stage sequencing, prompts, the CLI, presentation, timeouts and the provider or model behind a role are outside the hash, so changing them does not restart a task.
+Only an answer typed at the controlling terminal approves a step: `y`, `yes` or `approve` in any letter case, while Enter, `n` and anything else decline. The question is read from the terminal device, so no pipe, script or agent can answer, and input typed before the question was shown is discarded. Each approval is stored with a binding to the baseline commit, a fingerprint of the files in `[workspace]`, the specification and the policy hash. The policy hash covers the five modules marked above, `PROJECT.md`, `WORKFLOW.md`, the policy and role instruction files, and the gate and scope settings in `factory.toml`. When any bound value changes, the task's approvals are cleared and the owner is asked for a new baseline. Stage sequencing, prompts, the CLI, presentation, timeouts and the provider or model behind a role are outside the hash, so changing them does not restart a task.
 
 The approval text is built from the binding that is stored. If the source no longer matches, no approval is offered.
 
@@ -53,6 +56,22 @@ To add a provider, implement its command construction, authentication check, out
 ## Presentation
 
 Output for people goes through `views.py` and `display.py`. Glow, Delta and Bat are used only when they are installed and the output is an interactive terminal. Redirected output, `--json`, `NO_COLOR` and `TERM=dumb` give plain text. The factory installs nothing unasked and changes no global Git or terminal configuration.
+
+A candidate exists only in the task state, so an editor does not show it as a change. For review in an editor, `scripts/factory.py` writes read-only copies of the changed files to `.ai-factory/local/ID/review/before` and `review/after` and starts the owner's chosen viewer on the two folders: IntelliJ IDEA's own folder comparison, `code --diff` per file for VS Code, or a custom command. The factory renders nothing itself and requires no editor; the terminal diff remains the default. The copies are views. The candidate hash, the exported diff and every approval binding are computed from the task state, so editing a copy cannot change what was verified or what is approved. The viewer is offered before the final approval and is a `[display]` setting, outside the policy hash.
+
+## IDE worktree
+
+The before and after folders hold only the changed files, which is enough to read a diff but gives an editor no project around them. With `worktree = "on"` in the personal `[display]` settings, `scripts/httpkt_factory/worktree.py` also writes the candidate into a Git worktree per task, in `../<repository>-factory/<ID>`, where an IDE shows it as ordinary local changes. The controller updates it between stages, after the source check, through one presentation hook in `workflow.py`.
+
+The worktree is a projection of the candidate and never a source of it:
+
+- The candidate remains the edit set in the task state. Snapshots for providers, the Maven gates in their temporary copy, the candidate hash and every approval binding are unchanged. Nothing is read back from the worktree, and a failure to write it never stops a task.
+- It is created as a detached checkout of `HEAD` and brought to the approved baseline, the owner's uncommitted and untracked source files included, as one local commit. The commit is on no branch, so nothing pushes it. The owner's working tree and its identity are not affected.
+- The controller records the hash of every file it writes there. A file that differs from that record was changed by someone else: it is left alone, reported, and named at the final approval. Removal refuses while such files exist.
+- After a new baseline the worktree is rebuilt, unless it holds such files.
+- The module is outside the policy hash and outside the guarded modules. It is not a sandbox: providers get neither the folder nor Git access, and the build boundary is unchanged.
+
+Making the worktree the place where the candidate lives and the gates run was considered and rejected: the candidate would then be a tree that an editor can change, every approval would have to be bound to a moving target, and the guarded core would have to be rewritten.
 
 ## Boundaries
 

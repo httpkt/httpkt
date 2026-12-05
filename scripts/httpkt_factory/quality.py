@@ -155,14 +155,18 @@ class Quality:
             name = f"MAVEN-JAVA-{major}"
             result, record = self.process(options["reactor"], workspace, evidence, name, runtimes[major])
             totals = dict(tests=0, failures=0, errors=0, skipped=0)
-            suites = {}
+            suites, failures = {}, []
             for module in options["modules"]:
                 evidence_name = f"{name}-" + module.replace("/", "-")
-                counts, _ = self.collect(workspace / module / "target/surefire-reports", evidence, evidence_name)
+                counts, failed = self.collect(workspace / module / "target/surefire-reports", evidence, evidence_name)
                 suites[module] = counts
+                failures += failed
                 for key, count in counts.items():
                     totals[key] += count
-            record.update(totals, modules=suites, passed=passed(result, totals)
+            # Which tests failed and why: a correction needs more than the counts.
+            details = [{"suite": f["suite"], "test": f["test"], "type": f["type"], "message": redact(f["message"])[:300]}
+                       for f in failures[:10]]
+            record.update(totals, modules=suites, failure_details=details, passed=passed(result, totals)
                           and all(suite["tests"] > 0 for suite in suites.values()))
             records.append(record)
             if major == options["consumer_java"] and task["consumer_required"] and record["passed"]:

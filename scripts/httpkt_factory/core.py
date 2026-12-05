@@ -83,8 +83,10 @@ def local_overrides(cfg, root):
         return
     with local.open("rb") as source:
         overrides = tomllib.load(source)
-    require(set(overrides) <= {"factory", "quality", "providers", "roles", "pipelines"},
+    require(set(overrides) <= {"factory", "quality", "providers", "roles", "pipelines", "display"},
             "Unsupported local configuration section")
+    # Presentation only, and checked leniently where it is used: a wrong value never stops the factory.
+    cfg["display"] = {**cfg.get("display", {}), **overrides.get("display", {})}
     options = {"factory": {"subscription_confirmed", "interactive", "context_budget_bytes", "context_budgets"},
                "quality": {"jdk_homes"}}
     for section, keys in options.items():
@@ -159,6 +161,7 @@ def load_config(path, *, include_local=True):
             "Claude requires explicit authorization")
     for name, pipeline in cfg["pipelines"].items():
         require(pipeline["workflow"] == "tdd", f"Unknown workflow: {name}")
+        require(type(pipeline.get("plan", True)) is bool, f"Invalid plan setting in {name}")
         require(set(pipeline.get("overrides", {})) <= set(cfg["roles"]), f"Unknown role in {name}")
         roles = STAGE_ROLES
         require(set(pipeline.get("assign", {})) <= set(roles)
@@ -315,17 +318,20 @@ def tree_signature(root):
 TRANSITIONS = {
     "BACKLOG": {"REFINING", "PLANNING", "PLAN_REVIEW"},
     "REFINING": {"REFINED"},
-    "REFINED": {"PLANNING", "REFINING"},
+    # TEST_IMPLEMENTATION: a pipeline without a plan stage works from the approved specification.
+    "REFINED": {"PLANNING", "REFINING", "TEST_IMPLEMENTATION"},
     "PLANNING": {"PLAN_READY"},
     "PLAN_READY": {"PLAN_REVIEW"},
     "PLAN_REVIEW": {"CHANGES_REQUIRED", "PLAN_APPROVAL_REQUIRED"},
     "CHANGES_REQUIRED": {"PLAN_READY"},
     "PLAN_APPROVAL_REQUIRED": {"TEST_IMPLEMENTATION"},
-    "TEST_IMPLEMENTATION": {"RED_VERIFICATION", "IMPLEMENTATION"},
+    # GREEN_VERIFICATION: tests corrected after a final review on the GREEN-only route; the implementation stays.
+    "TEST_IMPLEMENTATION": {"RED_VERIFICATION", "IMPLEMENTATION", "GREEN_VERIFICATION"},
     "RED_VERIFICATION": {"IMPLEMENTATION", "TEST_IMPLEMENTATION"},
-    "IMPLEMENTATION": {"GREEN_VERIFICATION"},
+    # TEST_IMPLEMENTATION: on the GREEN-only route the implementation writer attributes a Maven failure to a test.
+    "IMPLEMENTATION": {"GREEN_VERIFICATION", "TEST_IMPLEMENTATION"},
     "GREEN_VERIFICATION": {"FINAL_REVIEW", "IMPLEMENTATION"},
-    "FINAL_REVIEW": {"FINAL_APPROVAL_REQUIRED", "IMPLEMENTATION"},
+    "FINAL_REVIEW": {"FINAL_APPROVAL_REQUIRED", "IMPLEMENTATION", "TEST_IMPLEMENTATION"},
     "FINAL_APPROVAL_REQUIRED": {"COMPLETED"},
     "COMPLETED": set(),
 }

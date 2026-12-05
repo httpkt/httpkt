@@ -66,21 +66,31 @@ def when(stamp):
     return stamp[:16].replace("T", " ") + " UTC" if stamp else ""
 
 
-def headline(data, registered, attention=None):
+PLAN_STEPS = {"Plan", "Plan review", "Plan approval"}
+
+
+def has_plan(cfg, data, registered):
+    """Whether the task's pipeline has a plan stage, from saved state alone."""
+    pipeline = cfg["pipelines"].get(data.get("pipeline") or cfg["default_pipeline"], {})
+    return not registered or pipeline.get("plan", True)
+
+
+def headline(data, registered, attention=None, planned=True):
     """One sentence saying where the task is."""
     if data.get("stale") or attention:
         return "Needs a new baseline approval" if is_drift(data, attention) else "Needs attention"
     stage = data["stage"]
     if stage in INTERRUPTED:
-        return f"{INTERRUPTION[stage]} at: {current_step(data, registered) or 'the start'}"
+        return f"{INTERRUPTION[stage]} at: {current_step(data, registered, planned) or 'the start'}"
     if stage == "BACKLOG":
         return "Registered, not refined yet" if registered else "Waiting for your baseline approval"
     if stage == "REFINED":
         outcome = data.get("refinement", {}).get("outcome", "ready")
         if outcome != "ready":
             return f"Refinement ended as {outcome.replace('_', ' ')}, needs your decision"
-        return ("Specification approved, ready to plan" if "baseline" in data["approvals"]
-                else "Specification refined, waiting for your approval")
+        if "baseline" not in data["approvals"]:
+            return "Specification refined, waiting for your approval"
+        return "Specification approved, ready to " + ("plan" if planned else "write the tests and the change")
     return WORKING[stage]
 
 
@@ -88,11 +98,11 @@ def is_drift(data, attention):
     return bool(data.get("stale") or (attention and ("drifted" in attention or "--baseline" in attention)))
 
 
-def steps_for(registered):
-    return [name for name, _ in STEPS if registered or name != "Refine"]
+def steps_for(registered, planned=True):
+    return [name for name, _ in STEPS if (registered or name != "Refine") and (planned or name not in PLAN_STEPS)]
 
 
-def current_step(data, registered):
+def current_step(data, registered, planned=True):
     stage = effective_stage(data)
     if stage == "COMPLETED":
         return None
@@ -103,13 +113,13 @@ def current_step(data, registered):
         if data.get("refinement", {}).get("outcome", "ready") != "ready":
             name = "Refine"
         elif "baseline" in data["approvals"]:
-            name = "Plan"
+            name = "Plan" if planned else "Tests"
     return name
 
 
-def progress(data, registered):
-    steps = steps_for(registered)
-    current = current_step(data, registered)
+def progress(data, registered, planned=True):
+    steps = steps_for(registered, planned)
+    current = current_step(data, registered, planned)
     if current is None:
         return steps, None, []
     index = steps.index(current)
@@ -121,7 +131,7 @@ def roles_for(flow, stage):
     if stage in {"BACKLOG", "REFINING"}:
         return ["refiner"] if flow.registered else ["planner"]
     if stage in {"REFINED", "PLANNING"}:
-        return ["planner"]
+        return ["planner"] if flow.planned() else ["test_writer"]
     if stage in {"PLAN_READY", "PLAN_REVIEW"}:
         return flow.review_roles()
     if stage == "CHANGES_REQUIRED":
@@ -158,7 +168,9 @@ def live_flags(flow, provider=None):
     if provider:
         return flags
     stage = effective_stage(flow.data)
-    roles = ["planner", "orchestrator", "developer", "architect", "tester", "test_writer", "code_reviewer"]
+    roles = ["developer", "test_writer", "code_reviewer"]
+    if flow.planned():
+        roles += ["planner", "orchestrator", "architect", "tester"]
     if flow.cfg["pipelines"][flow.pipeline].get("extra_security_review"):
         roles.append("security_reviewer")
     if stage in {"BACKLOG", "REFINING"} and flow.registered:
@@ -219,7 +231,8 @@ def next_step(flow, attention=None):
         if "baseline" not in data["approvals"]:
             return {"text": "Read the specification, then approve its scope.",
                     "commands": [command(flow, "show"), command(flow, "approve")]}
-        return {"text": "Plan the change and have the plan reviewed.",
+        return {"text": ("Plan the change and have the plan reviewed." if flow.planned() else
+                         "Write the tests and the change, verify them and have the result reviewed."),
                 "commands": [command(flow, "run", live=True)]}
     if stage == "PLAN_APPROVAL_REQUIRED":
         return {"text": "Read the reviewed plan, then approve it.",
@@ -252,7 +265,7 @@ def pending_approval(data, registered, attention=None):
 def status(flow, attention=None):
     """Everything the status view says, as data. The text view and --json both come from this."""
     data = flow.data
-    done, current, left = progress(data, flow.registered)
+    done, current, left = progress(data, flow.registered, flow.planned())
     calls = {}
     for run in data.get("runs", []):
         calls[run["stage"]] = calls.get(run["stage"], 0) + 1
@@ -266,7 +279,7 @@ def status(flow, attention=None):
         "priority": flow.task.get("priority"),
         "stage": data["stage"],
         "resume_stage": data.get("resume_stage") if data["stage"] in INTERRUPTED else None,
-        "status": headline(data, flow.registered, attention),
+        "status": headline(data, flow.registered, attention, flow.planned()),
         "pipeline": flow.pipeline,
         "review_independence": pipeline.get("independence", "provider"),
         "models": [] if data["stage"] == "COMPLETED" else models(flow, roles_for(flow, stage)),
@@ -373,8 +386,9 @@ def task_list(root, cfg, local):
     for key, task in cfg["tasks"].items():
         data = State(local / task["id"], task).data
         registered = task.get("registered", False)
-        entries.append({"id": task["id"], "status": headline(data, registered), "stage": data["stage"],
-                        "now": current_step(data, registered), "priority": task.get("priority"),
+        planned = has_plan(cfg, data, registered)
+        entries.append({"id": task["id"], "status": headline(data, registered, planned=planned), "stage": data["stage"],
+                        "now": current_step(data, registered, planned), "priority": task.get("priority"),
                         "kind": task.get("kind"), "title": task_title(root, task)})
     return sorted(entries, key=lambda e: (e["stage"] == "COMPLETED", e["priority"] or "P9", e["id"]))
 
@@ -526,9 +540,13 @@ def approval_summary(flow, kind, binding, *, verbose=False):
                            else "reviews in separate sessions, not separate providers")]
         subject.append(f"Source: commit {binding['baseline_commit'][:10]} plus the working tree as it is now "
                        f"({len(data['baseline']['manifest'])} files in scope)")
-        pairs += [("You approve", subject), ("Kept", "No earlier approval is affected."),
-                  ("Then", ["The plan is drafted and reviewed independently.",
-                            "You approve the plan before any code is written."])]
+        after = (["The plan is drafted and reviewed independently.",
+                  "You approve the plan before any code is written."] if flow.planned() else
+                 [f"Pipeline {binding.get('pipeline', flow.pipeline)} has no plan stage: tests and the change are "
+                  "written from this specification,",
+                  "verified by the same build checks and reviewed independently.",
+                  "This is the only approval before you approve the verified result."])
+        pairs += [("You approve", subject), ("Kept", "No earlier approval is affected."), ("Then", after)]
         heading = "Scope approval"
     elif kind == "plan":
         plan = flow.read_artifact(data["plan"])
@@ -559,8 +577,8 @@ def approval_summary(flow, kind, binding, *, verbose=False):
                                   "Checks:", *("  " + line for line in checks or ["see the report"]),
                                   f"Final review: {review}" + (" · security review APPROVED"
                                                                if "security_review" in binding else ""),
-                                  f"See the diff: {command(flow, 'diff')}"]),
-                 ("Kept", "Your scope and plan approvals."),
+                                  f"See the diff: {command(flow, 'diff')}  (in your diff viewer: add --open)"]),
+                 ("Kept", "Your scope and plan approvals." if flow.planned() else "Your scope approval."),
                  ("Then", f"The task is completed. Apply {path} yourself when you want it.")]
         heading = "Final approval"
     lines = [f"{heading} · {name}", *rows(pairs)]

@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from itertools import permutations
 from pathlib import Path
 from copy import deepcopy
 import difflib
@@ -16,6 +17,10 @@ from .quality import Quality
 from .rules import Rules, phase1, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 
 
+class Rejected(Blocked):
+    """The edit contract refused a writer's proposal. Nothing was applied, so the writer can be told why."""
+
+
 class Workflow(Rules):
     def __init__(self, root, cfg, task, state, providers, quality):
         self.root, self.cfg, self.task, self.state = root, cfg, task, state
@@ -28,6 +33,7 @@ class Workflow(Rules):
             self.configure_scope(self.data["refinement"])
         self.pipeline = self.data["pipeline"] or cfg["default_pipeline"]
         self.data["pipeline"] = self.pipeline
+        self.on_stage = None  # presentation only: called between stages, after the source check
 
     def model_for(self, role):
         """The role's configured profile, moved to the provider chosen for this task when one is set.
@@ -176,7 +182,14 @@ class Workflow(Rules):
             roles.append("security_reviewer")
         return roles
 
-    def compact_prompt(self, stage, role, binding, allowed, context):
+    def test_route(self):
+        """True on the GREEN-only route with tests, where a final review may send tests back to their writer.
+
+        A RED task keeps its tests frozen: its evidence belongs to the exact tests that failed before the fix.
+        """
+        return bool(self.registered and self.task.get("verification") == "green" and self.task.get("test_files"))
+
+    def compact_prompt(self, stage, role, binding, allowed, context, report=True):
         instructions = profile(self.cfg, self.pipeline, assigned_role(self.cfg, self.pipeline, role))["instructions"]
         parts = [f"Task {self.task['id']} · {stage} · {role}",
                  "Inspect only relevant files in the read-only snapshot. Do not run builds, send requests, "
@@ -199,7 +212,13 @@ class Workflow(Rules):
                          "Choose RED only for a reproducible behavior gap; then red_suite is the fully qualified test class "
                          "(package.ClassName, as Surefire reports it), never a file path. "
                          "Return refinement metadata and no edits. "
-                         "Pipelines: " + ", ".join(sorted(self.cfg["pipelines"])) + ". fast needs risk low. "
+                         "Pipelines: " + ", ".join(sorted(self.cfg["pipelines"])) + ". "
+                         + "".join(f"{name} has no plan stage and needs risk low. Recommend {name} for a simple, "
+                                   "well-defined low-risk task: one module, clear acceptance criteria and no design "
+                                   "decision to make. Recommend a pipeline with a plan stage when the task needs a "
+                                   "design decision, spans modules or is not low risk. "
+                                   for name, item in sorted(self.cfg["pipelines"].items()) if not item.get("plan", True))
+                         +
                          "Risk security or deep, and any task about authentication, authorization, credentials, "
                          "redirects, redaction, bearer tokens or TLS, needs one of: "
                          + ", ".join(sorted(name for name, item in self.cfg["pipelines"].items()
@@ -217,10 +236,19 @@ class Workflow(Rules):
                 parts.append("Refinement evidence: " + "; ".join(detail["findings"]))
             if "plan" in self.data:
                 parts.append("Current plan:\n" + self.read_artifact(self.data["plan"]))
+            elif not self.planned():
+                parts.append("This pipeline has no plan stage. Where your instructions refer to an approved plan, "
+                             "follow the canonical specification: its requirements, acceptance criteria and scope.")
             if stage in {"plan", "consolidate"}:
                 parts.append("Provide a focused plan and concise criteria-to-verification mapping. Do not change scope.")
             elif stage in {"review", "rereview", "final-review"}:
                 parts.append("Review only this stage. Return verdict and actionable, concise findings without edits.")
+                if stage == "final-review" and self.test_route():
+                    parts.append("Set test_changes_required to true only when a required change must be made in a "
+                                 "test file (" + ", ".join(self.task["test_files"]) + "): the implementation "
+                                 "writer cannot edit tests, so those changes return to the test writer, the "
+                                 "production changes are kept, and Maven and the final review run again. "
+                                 "Set it to false in every other case.")
             elif allowed:
                 contract = ("Return small changes as {path,before,after}, with exact unique anchors. "
                             "Use empty before only for a new file. At most 24 changes, each at most 16000 "
@@ -231,13 +259,27 @@ class Workflow(Rules):
                     if detail["risk"] == "security":
                         parts.append("Include adversarial regression cases for the approved security boundary.")
                     marker = self.task.get("red_marker")
-                    parts.append("Add independent tests without modifying existing ones: every after keeps its "
-                                 "before text unchanged and only adds lines. Before the fix the new tests must "
-                                 "fail on a kotlin.test or JUnit assertion, not on an exception or compile error, "
-                                 f"and every existing test must still pass. Put {marker} in the "
-                                 "failure message argument of every assertion expected to fail before the fix, e.g. "
-                                 f'assertEquals(0, count, "{marker} reason"): the RED gate reads it from the Surefire '
-                                 "failure message, so a comment is not enough. Do not implement production.")
+                    additive = ("Add independent tests without modifying existing ones: every after keeps its "
+                                "before text unchanged and only adds lines. ")
+                    if self.task.get("verification", "red") == "red":
+                        parts.append(additive + "Before the fix the new tests must "
+                                     "fail on a kotlin.test or JUnit assertion, not on an exception or compile error, "
+                                     f"and every existing test must still pass. Put {marker} in the "
+                                     "failure message argument of every assertion expected to fail before the fix, "
+                                     f'e.g. assertEquals(0, count, "{marker} reason"): the RED gate reads it from the '
+                                     "Surefire failure message, so a comment is not enough. Do not implement "
+                                     "production.")
+                    else:
+                        # GREEN-only: nothing is built before the implementation, so a test of new API can name
+                        # it. Asking for an assertion failure first pushes the writer to reflection instead.
+                        parts.append(additive + "This task has no RED check: the new tests need not fail or "
+                                     "compile before the implementation, and need no RED marker. Write the tests "
+                                     + ("the approved plan describes" if self.planned() else
+                                        "the specification's acceptance criteria call for")
+                                     + ", through the public API as calling code uses it: "
+                                     "name new declarations directly in source, never through reflection, compiler "
+                                     "metadata or string lookups. Every existing test must still pass. Do not "
+                                     "implement production.")
                 else:
                     parts.append("Implement production or documentation only. Preserve approved tests. "
                                  "For corrections address only current failed evidence.")
@@ -247,9 +289,44 @@ class Workflow(Rules):
         config = self.cfg["factory"]
         budget = config.get("context_budgets", {}).get(stage, config.get("context_budget_bytes", 10240))
         size = len(prompt.encode())
-        if size > budget:
+        if size > budget and report:
             print(f"[CONTEXT] {stage}: {size} B > {budget} B soft target; retained required inputs", flush=True)
         return prompt
+
+    def schema_for(self, stage, allowed):
+        definition = deepcopy(SCHEMA)
+        definition["properties"]["verdict"]["enum"] = sorted(stage_verdicts(stage))
+        if self.registered and stage == "refine":
+            definition["required"].append("refinement")
+            definition["properties"]["refinement"] = REFINEMENT
+        if stage == "final-review" and self.test_route():
+            definition["required"].append("test_changes_required")
+            definition["properties"]["test_changes_required"] = {"type": "boolean"}
+        if self.registered and allowed:
+            fields = {k: {"type": "string"} for k in ("path", "before", "after")}
+            definition["properties"]["changes"]["items"].update(properties=fields, required=list(fields))
+        return definition
+
+    def deliverable(self, binding, model, prompt, schema_definition, allowed):
+        # The prompt carries the instructions, specification and plan, and the binding the source: a
+        # deliverable depends on nothing else, so it survives a new approval of an unchanged task.
+        key = json_sha([binding, model, sha(prompt.encode()), json_sha(schema_definition), list(allowed)])
+        return safe_path(self.state.directory, f"deliverables/{key}.json")
+
+    def consolidation_context(self, reports):
+        """The independent reports in role order, so the prompt does not depend on which reviewer finished first.
+
+        Results saved before the order was fixed used completion order; such a result is still reused.
+        """
+        orders = [tuple(reports)] + [order for order in permutations(reports) if order != tuple(reports)]
+        contexts = [{f"Independent report {role}": reports[role] for role in order} for order in orders]
+        binding = {**self.binding(), "stage": "consolidate"}
+        model, schema_definition = self.model_for("orchestrator"), self.schema_for("consolidate", ())
+        for context in contexts if self.registered else ():
+            prompt = self.compact_prompt("consolidate", "orchestrator", binding, (), context, report=False)
+            if self.deliverable(binding, model, prompt, schema_definition, ()).exists():
+                return context
+        return contexts[0]
 
     def invoke(self, stage, role, allowed=(), context=None, edited=False, provider=None):
         context = context or {}
@@ -262,18 +339,8 @@ class Workflow(Rules):
             require(any(p["provider"] == provider for p in alternatives), "No profile configured for that refinement provider")
             model = next(p for p in alternatives if p["provider"] == provider)
         prompt = self.compact_prompt(stage, role, binding, allowed, context)
-        schema_definition = deepcopy(SCHEMA)
-        schema_definition["properties"]["verdict"]["enum"] = sorted(stage_verdicts(stage))
-        if self.registered and stage == "refine":
-            schema_definition["required"].append("refinement")
-            schema_definition["properties"]["refinement"] = REFINEMENT
-        if self.registered and allowed:
-            fields = {k: {"type": "string"} for k in ("path", "before", "after")}
-            schema_definition["properties"]["changes"]["items"].update(properties=fields, required=list(fields))
-        # The prompt carries the instructions, specification and plan, and the binding the source: a
-        # deliverable depends on nothing else, so it survives a new approval of an unchanged task.
-        key = json_sha([binding, model, sha(prompt.encode()), json_sha(schema_definition), list(allowed)])
-        cached = safe_path(self.state.directory, f"deliverables/{key}.json")
+        schema_definition = self.schema_for(stage, allowed)
+        cached = self.deliverable(binding, model, prompt, schema_definition, allowed)
         if self.registered and cached.exists() and not getattr(self.providers, "retry_agent", False):
             saved = json.loads(cached.read_text())
             require(saved["digest"] == json_sha(saved["result"]), "Cached deliverable digest differs")
@@ -359,8 +426,25 @@ class Workflow(Rules):
     def check_delivery(self, payload, report, binding, stage, allowed, artifact, *, cached=False):
         payload = dict(payload)
         detail = payload.pop("refinement", None)
+        test_changes = payload.pop("test_changes_required", None)
+        if stage == "final-review" and self.test_route():
+            require(type(test_changes) is bool, "Final review must state whether test changes are required")
         if self.registered and allowed:
-            payload["changes"] = apply_edit_contract(self.root, self.data["edits"], payload.get("changes"), allowed)
+            proposed = payload.get("changes")
+            try:
+                payload["changes"] = apply_edit_contract(self.root, self.data["edits"], proposed, allowed)
+            except Blocked as error:
+                raise Rejected(str(error)) from error
+            unchanged = sum(change["before"] == change["after"] for change in proposed)
+            if unchanged:
+                print(f"[FACTORY] {stage} · dropped {unchanged} edit hunk{'s' * (unchanged > 1)} that "
+                      f"change{'s' * (unchanged == 1)} nothing", flush=True)
+            # An implementation writer may answer a Maven failure in the task's own tests without a change.
+            hand_over = stage == "correct" and self.data.get("test_failures") and not payload["changes"]
+            require(payload["changes"] or hand_over,
+                    f"The writer proposed no file changes; its reasons are in {artifact['path']}. "
+                    "A resume replays this saved answer: add --retry-agent to ask again.")
+            allowed = allowed if payload["changes"] else ()
         validate_result(payload, binding, stage, allowed)
         if self.registered and stage == "refine":
             validate_refinement(self.root, self.cfg, self.task, detail, report)
@@ -369,7 +453,8 @@ class Workflow(Rules):
             self.data.setdefault("reused", []).append(stage)
             print(f"[FACTORY] {stage} · reused saved result, no model call · {artifact['path']}", flush=True)
         return {"binding": binding, "artifact": artifact, "verdict": payload["verdict"],
-                "changes": payload["changes"], **({"refinement": detail} if detail else {})}
+                "changes": payload["changes"], **({"refinement": detail} if detail else {}),
+                **({"test_changes": True} if test_changes and payload["verdict"] == "CHANGES_REQUIRED" else {})}
 
     def collect_runs(self):
         self.data["runs"] = [json.loads(p.read_text()) for p in sorted(self.state.directory.glob("*/result.json"))]
@@ -471,9 +556,11 @@ class Workflow(Rules):
         self.state.save()
         return records
 
-    def diff_text(self):
+    def diff_text(self, names=None):
         chunks = []
         for name, content in sorted(self.data["edits"].items()):
+            if names is not None and name not in names:
+                continue
             path = safe_path(self.root, name)
             before = path.read_text() if path.is_file() else ""
             chunks.extend(difflib.unified_diff(before.splitlines(keepends=True), content.splitlines(keepends=True),
@@ -500,16 +587,60 @@ class Workflow(Rules):
         else:
             self.state.move("TEST_IMPLEMENTATION", note)
 
-    def correction(self, reason):
+    @staticmethod
+    def failed_tests(records):
+        """The tests Maven saw fail, once each however many Java versions ran them."""
+        tests = {}
+        for record in records:
+            for item in record.get("failure_details", []):
+                tests.setdefault((item.get("suite"), item["test"]), item)
+        return list(tests.values())
+
+    def green_evidence(self, records):
+        """What failed, worded the same for the same candidate: no paths, times or commands of passing gates."""
+        failed = [record for record in records if not record["passed"]]
+        lines = ["Quality checks failed: " + ", ".join(record["gate"] for record in failed) + ". Passed: "
+                 + (", ".join(record["gate"] for record in records if record["passed"]) or "none") + "."]
+        for record in failed:
+            facts = {key: record[key] for key in ("exit_code", "tests", "failures", "errors", "reason")
+                     if record.get(key) is not None}
+            lines.append(f"{record['gate']}: {json.dumps(facts)}")
+        lines += [f"Failed test: {test.get('suite')} · {test['test']} ({test['type']}): {test['message']}"
+                  for test in self.failed_tests(records)]
+        return "\n".join(lines)
+
+    def tests_back(self, reason, note):
+        """Return the tests to their writer. Only the test writer changes tests: the rejected proposal leaves
+        the candidate and the production changes stay, so the writer sees the implementation the tests run against."""
+        rejected = self.diff_text(self.task["test_files"])
+        for path in self.task["test_files"]:
+            self.data["edits"].pop(path, None)
+        for key in ("red_feedback", "test_failures"):
+            self.data.pop(key, None)
+        self.data["correction_reason"] = f"{reason}\n\nThe rejected test proposal:\n{rejected}"
+        self.state.move("TEST_IMPLEMENTATION", note)
+
+    def correction(self, reason, *, tests=False, failing=None):
         budget = self.cfg["factory"]["max_correction_iterations"]
         require(self.data["corrections"] < budget, "Correction limit reached; inspect the evidence")
         self.data["corrections"] += 1
+        self.data.pop("test_failures", None)
+        if tests and self.test_route():
+            self.tests_back("The final review requires test changes.\n\n" + reason,
+                            f"Test correction {self.data['corrections']}/{budget}: final review requires test changes")
+            return
+        own = {Path(name).stem for name in self.task.get("test_files") or []}
+        if self.test_route() and failing and all((test.get("suite") or "").rsplit(".", 1)[-1] in own for test in failing):
+            # Every failure is in the task's own tests: the implementation writer may say the test is wrong.
+            self.data["test_failures"] = failing
         self.data["correction_reason"] = reason
         self.state.move("IMPLEMENTATION", f"Correction {self.data['corrections']}/{budget}")
 
     def advance(self, stop=None):
         while True:
             self.prepare()
+            if self.on_stage:
+                self.on_stage()
             stage = self.data["stage"]
             if stage == stop or stage in {"PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED", "COMPLETED"}:
                 return
@@ -518,7 +649,11 @@ class Workflow(Rules):
             if stage in {"BACKLOG", "REFINED"}:
                 require(not self.registered or stage == "REFINED", "Run refine before planning")
                 require(self.has_approval("baseline"), "Approve the baseline with approve --baseline before planning")
-                self.state.move("PLANNING", "Baseline approved; drafting initial plan")
+                if self.planned():
+                    self.state.move("PLANNING", "Baseline approved; drafting initial plan")
+                else:
+                    self.state.move("TEST_IMPLEMENTATION",
+                                    f"Specification approved; pipeline {self.pipeline} has no plan stage")
             elif stage == "PLANNING":
                 self.set_plan(self.invoke("plan", "planner"))
                 self.data["review_round"] = "review"
@@ -541,14 +676,16 @@ class Workflow(Rules):
                         "Plan revision limit reached")
                 reviews = self.current_reviews(self.data["consolidation_from"])
                 require(set(reviews) == set(self.review_roles()), "Missing independent reports for consolidation")
-                context = {f"Independent report {k}": self.read_artifact(v["artifact"]) for k, v in reviews.items()}
+                context = self.consolidation_context({role: self.read_artifact(reviews[role]["artifact"])
+                                                      for role in self.review_roles()})
                 self.set_plan(self.invoke("consolidate", "orchestrator", context=context))
                 self.data["plan_revisions"] += 1
                 self.data["review_round"] = "rereview"
                 self.state.move("PLAN_READY", "Revised plan requires new independent reviews")
             elif stage in {"TEST_IMPLEMENTATION", "RED_VERIFICATION", "IMPLEMENTATION", "GREEN_VERIFICATION",
                            "FINAL_REVIEW"}:
-                require(self.has_approval("baseline") and self.has_approval("plan"), "Implementation approval is stale")
+                require(self.has_approval("baseline") and (not self.planned() or self.has_approval("plan")),
+                        "Implementation approval is stale")
                 self.implement(stage)
             else:
                 raise Blocked(f"Unsupported workflow stage: {stage}")
@@ -558,16 +695,31 @@ class Workflow(Rules):
             if self.registered and not self.task["test_files"]:
                 self.state.move("IMPLEMENTATION", "Approved scope needs GREEN only")
                 return
-            strategy = self.current_reviews(self.data.get("plan_review_round", "rereview"))["tester"]
-            context = {"Independent test strategy": self.read_artifact(strategy["artifact"])}
+            context = {}
+            if self.planned():
+                strategy = self.current_reviews(self.data.get("plan_review_round", "rereview"))["tester"]
+                context["Independent test strategy"] = self.read_artifact(strategy["artifact"])
+            correcting = self.data.get("correction_reason")
+            if correcting:
+                context["Your earlier test proposal must be replaced. The specification's acceptance criteria "
+                        "decide what the tests must show: correct the defect, and never weaken or drop a check "
+                        "of an approved criterion to make the build pass. Correct exactly this"] = correcting
             if feedback := self.data.get("red_feedback"):
                 context["Your previous test proposal was rejected. Correct exactly this"] = feedback
-            result = self.invoke("tests", "test_writer" if self.registered else "tester", self.task["test_files"],
-                                 context)
+            try:
+                result = self.invoke("tests", "test_writer" if self.registered else "tester",
+                                     self.task["test_files"], context, edited=bool(correcting))
+            except Rejected as error:
+                self.retry_tests(f"The controller rejected the proposal before Maven ran: {error}")
+                return
             try:
                 self.apply(result, tests=True)
             except Blocked as error:
                 self.retry_tests(f"The controller rejected the proposal before Maven ran: {error}")
+                return
+            if correcting:
+                self.data.pop("correction_reason", None)
+                self.state.move("GREEN_VERIFICATION", "Tests corrected by the test writer; production changes kept")
                 return
             self.state.move("RED_VERIFICATION" if self.task.get("verification", "red") == "red" else "IMPLEMENTATION",
                             "Test-only change prepared")
@@ -595,13 +747,47 @@ class Workflow(Rules):
             correcting = self.data.get("correction_reason")
             role = "documentation" if self.registered and all(p.endswith(".md") for p in
                                                                self.task["implementation_files"]) else "developer"
-            result = self.invoke("correct" if correcting else "implement", role,
-                                 self.task["implementation_files"],
-                                 {"Approved test diff and candidate": self.diff_text(),
-                                  "Gate or review evidence summary": correcting or json.dumps(self.data["gates"][-1:])},
-                                 edited=True)
+            context = {"Approved test diff and candidate": self.diff_text(),
+                       "Gate or review evidence summary": correcting or json.dumps(self.data["gates"][-1:])}
+            failing = self.data.get("test_failures") if correcting else None
+            if failing:
+                context["A failing test may itself be wrong"] = (
+                    "Never change production to satisfy an incorrect test: behavior the specification does not "
+                    "change stays as it is. If a failure above is a defect in the test, return no changes and "
+                    "name that test and its Maven message in the report. The test then returns to the test "
+                    "writer, your production changes are kept, and Maven and the final review run again.")
+            # A refused proposal was never applied, so it goes back with the reason instead of blocking the task.
+            # The attempts are not stored: a resume replays the saved proposals and buys no new ones.
+            attempts = 1 + self.cfg["factory"]["max_correction_iterations"]
+            for attempt in range(1, attempts + 1):
+                try:
+                    result = self.invoke("correct" if correcting else "implement", role,
+                                         self.task["implementation_files"], context, edited=True)
+                    break
+                except Rejected as error:
+                    require(attempt < attempts, f"The controller refused {attempts} implementation proposals. "
+                                                f"The last reason: {error}")
+                    print(f"[FACTORY] IMPLEMENTATION · proposal {attempt}/{attempts} refused, returned to the "
+                          f"writer: {str(error)[:200]}", flush=True)
+                    context = {**context,
+                               "The controller refused your previous proposal and applied none of it. Send the "
+                               "whole proposal again and correct exactly this":
+                                   f"Refused proposal {attempt} of {attempts}. {error}"}
+            if failing and not result["changes"]:
+                report, names = self.read_artifact(result["artifact"]), ", ".join(test["test"] for test in failing)
+                require(any(test["test"].split("(")[0] in report for test in failing),
+                        f"The implementation writer changed nothing and its report names none of the failing tests "
+                        f"({names}). Read {result['artifact']['path']}. A resume replays this saved answer: "
+                        "add --retry-agent to ask again.")
+                self.tests_back("Maven failed on these tests, and the implementation writer attributes the failure "
+                                f"to the tests.\n\n{correcting}\n\nThe implementation writer's finding:\n{report}",
+                                f"Correction {self.data['corrections']}/{self.cfg['factory']['max_correction_iterations']}: "
+                                f"the implementation writer points at a test defect ({names}); "
+                                "the tests return to the test writer")
+                return
             self.apply(result, tests=False)
-            self.data.pop("correction_reason", None)
+            for key in ("correction_reason", "test_failures"):
+                self.data.pop(key, None)
             self.state.move("GREEN_VERIFICATION", "Candidate prepared; regression tests are fixed in place")
         elif stage == "GREEN_VERIFICATION":
             records = self.quality_run("green")
@@ -614,7 +800,7 @@ class Workflow(Rules):
                 self.data["exported_diff"] = self.artifact("candidate.diff", self.diff_text())
                 self.state.move("FINAL_REVIEW", "Reactor, whitespace and required consumers passed")
             else:
-                self.correction("Quality checks failed. " + json.dumps(records))
+                self.correction(self.green_evidence(records), failing=self.failed_tests(records))
         else:
             require(self.data.get("verified_candidate") == self.candidate_hash(), "Quality evidence is stale")
             context = {"Candidate diff": self.diff_text(),
@@ -624,7 +810,7 @@ class Workflow(Rules):
                 if not security:
                     security = self.invoke("final-review", "security_reviewer", context=context, edited=True)
                     if security["verdict"] == "CHANGES_REQUIRED":
-                        self.correction(self.read_artifact(security["artifact"]))
+                        self.correction(self.read_artifact(security["artifact"]), tests=security.get("test_changes"))
                         return
                     require(security["verdict"] == "APPROVED", "Final security review requires more evidence")
                     self.data["security_final_review"] = security
@@ -635,6 +821,6 @@ class Workflow(Rules):
             if result["verdict"] == "APPROVED":
                 self.state.move("FINAL_APPROVAL_REQUIRED", "Final independent review matches the verified diff")
             elif result["verdict"] == "CHANGES_REQUIRED":
-                self.correction(self.read_artifact(result["artifact"]))
+                self.correction(self.read_artifact(result["artifact"]), tests=result.get("test_changes"))
             else:
                 raise Blocked("Final review requires more evidence")

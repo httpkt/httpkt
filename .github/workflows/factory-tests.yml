@@ -1,0 +1,33 @@
+name: Factory Tests
+
+# The AI Software Factory controller's own unit tests. They use fake providers and fake build
+# gates: no model is called, no credentials are needed and Maven is not run.
+on:
+  push:
+    branches:
+      - master
+      - main
+      - 'releases/*'
+    paths:
+      - 'scripts/**'
+      - '.ai-factory/**'
+      - '.github/workflows/factory-tests.yml'
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - '.ai-factory/**'
+      - '.github/workflows/factory-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Run the Factory controller tests
+        run: python3 -B -m unittest discover -s scripts/factory_tests

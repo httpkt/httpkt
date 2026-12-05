@@ -59,6 +59,8 @@ class FakeStages:
             path = self.detail["implementation_files"][0]
             item["changes"] = [{"path": path, "before": (cwd / path).read_text(),
                                 "after": "implemented\n"}]
+        if "test_changes_required" in json.loads(schema.read_text())["required"]:
+            item["test_changes_required"] = False
         return AgentResult(ProcessResult(["fake"], 0, 1.0, json.dumps(item), ""), item, model["model"], {}, "fake")
 
 
@@ -196,7 +198,11 @@ class PhaseThreeTest(unittest.TestCase):
         for stage in ("refine", "plan", "review", "tests", "implement"):
             self.assertIn("user:password@host", prompts[stage])
         self.assertIn("Pipelines: " + ", ".join(sorted(self.cfg["pipelines"])), prompts["refine"])
-        self.assertIn("fast needs risk low", prompts["refine"])
+        self.assertIn("fast has no plan stage and needs risk low", prompts["refine"])
+        # F002 was one typealias at risk low and still went through nine planning calls: the refiner was told that
+        # fast existed, never when to prefer it.
+        self.assertIn("Recommend fast for a simple, well-defined low-risk task", prompts["refine"])
+        self.assertIn("Recommend a pipeline with a plan stage when the task needs a design decision", prompts["refine"])
         self.assertIn("needs one of: deep, security.", prompts["refine"])
         self.assertIn("At most 16 entries", prompts["refine"])
         for stage in ("tests", "implement"):
@@ -330,10 +336,12 @@ class PhaseThreeTest(unittest.TestCase):
     def test_failed_scope_validation_reuses_safe_delivery(self):
         flow = self.approved_flow()
         self.providers.invalid_anchor = True
+        # The refused proposal returns to the test writer within the correction limit (1 + 2 proposals).
+        # The second run replays the saved proposals: a resume buys no further model call.
         for _ in range(2):
             with self.assertRaisesRegex(Blocked, "one exact anchor"):
                 flow.advance()
-        self.assertEqual(sum(stage == "tests" for stage, _, _ in self.providers.calls), 1)
+            self.assertEqual(sum(stage == "tests" for stage, _, _ in self.providers.calls), 3)
         self.assertFalse(flow.data["edits"])
         self.assertTrue(list((flow.state.directory / "deliverables").glob("*.json")))
 

@@ -253,6 +253,35 @@ class VerificationTest(unittest.TestCase):
                          [("DIFF-1", True), ("MAVEN-JAVA-21", True), ("CONSUMERS", True), ("MAVEN-JAVA-11", False)])
         self.assertEqual(findings[2]["modes"]["legacy-abi"]["tests"], 3)
 
+    def test_green_gate_records_which_tests_failed(self):
+        # Live regression: F002's developer was told "148 tests, 1 failure" and had to find the test by reading.
+        config = copy.deepcopy(CFG)
+        quality = Quality(config)
+        failed = ('<testsuite name="pkg.T" tests="2" failures="1" errors="0" skipped="0"><testcase name="kept"/>'
+                  '<testcase name="redaction"><failure type="org.opentest4j.AssertionFailedError" '
+                  'message="expected: &lt;a&gt; but was: &lt;b&gt;">trace</failure></testcase></testsuite>')
+        passed = '<testsuite name="pkg.U" tests="1" failures="0" errors="0" skipped="0"/>'
+
+        def fake_process(argv, cwd, evidence, name, runtime=None):
+            if name == "MAVEN-JAVA-21":
+                for module, xml in zip(config["quality"]["modules"], (failed, passed)):
+                    path = cwd / module / "target/surefire-reports"
+                    path.mkdir(parents=True, exist_ok=True)
+                    (path / "TEST-suite.xml").write_text(xml)
+            return ProcessResult(argv, int(name == "MAVEN-JAVA-21"), 0, "", ""), {"gate": name, "exit_code": 0}
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("httpkt_factory.quality.java_runtimes", return_value={21: (Path("/fake"), "JDK21")}), \
+                patch.object(quality, "process", side_effect=fake_process):
+            path = Path(folder)
+            findings = quality.green({"consumer_required": False}, path / "candidate", path / "evidence",
+                                     path / "before", {PROD_PATH: "edited"})
+        maven = next(gate for gate in findings if gate["gate"] == "MAVEN-JAVA-21")
+        self.assertFalse(maven["passed"])
+        self.assertEqual(maven["failure_details"], [{"suite": "pkg.T", "test": "redaction",
+                                                     "type": "org.opentest4j.AssertionFailedError",
+                                                     "message": "expected: <a> but was: <b>"}])
+
     def test_real_git_whitespace_check_is_read_only(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)

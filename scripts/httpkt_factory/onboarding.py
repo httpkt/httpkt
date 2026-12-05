@@ -3,15 +3,17 @@
 Version and help probes only. Nothing here calls a model, reads a credential or changes a setting
 without the developer's explicit yes. Outside the policy hash.
 """
+import json
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 from .core import STAGE_ROLES, Blocked, FactoryError, assigned_role, cross_provider, load_config, profile
-from .display import PURPOSE, TOOLS, find_tool, install_hint, settings
+from .display import PURPOSE, TOOLS, VIEWERS, find_tool, install_hint, settings
 from .providers import ADAPTERS, credential_names, executable_for, metadata
 from .quality import java_runtimes
 
@@ -23,6 +25,8 @@ EXPECTED_FLAGS = {
 }
 MINIMUM = {"codex": (0, 173, 0), "claude": (2, 1, 321), "gemini": (1, 5, 23)}
 LOCAL_FILE = ".ai-factory/factory.local.toml"
+LOCAL_HEADER = ["# Personal factory settings for this machine. Gitignored.",
+                "# Never store tokens, keys or account identifiers here."]
 
 
 def capabilities(root, cfg, name):
@@ -148,8 +152,7 @@ def local_configuration(cfg, usable, confirmed):
     model = cfg["providers"][target].get("default_model")
     if any(name not in usable for name in cfg["providers"]) and not model:
         raise Blocked(f"Set default_model for {target} in factory.toml first")
-    lines = ["# Personal factory settings for this machine. Gitignored.",
-             "# Never store tokens, keys or account identifiers here."]
+    lines = list(LOCAL_HEADER)
     if confirmed:
         lines += ["", "[factory]", "subscription_confirmed = true"]
     moved = [role for role, item in cfg["roles"].items() if item["provider"] not in usable]
@@ -182,6 +185,66 @@ def validated(root, text):
         shutil.copyfile(root / ".ai-factory/factory.toml", directory / "factory.toml")
         (directory / "factory.local.toml").write_text(text)
         load_config(directory / "factory.toml")
+
+
+def with_setting(text, section, key, value):
+    """The personal settings with one key set in one section. Every other line stays as it was."""
+    line = f"{key} = {json.dumps(value)}"  # a JSON string or list of strings is also valid TOML
+    lines = text.splitlines()
+    start = next((index for index, item in enumerate(lines) if item.strip() == f"[{section}]"), None)
+    if start is None:
+        return "\n".join([*lines, "", f"[{section}]", line]) + "\n"
+    end = next((index for index in range(start + 1, len(lines)) if lines[index].lstrip().startswith("[")),
+               len(lines))
+    found = next((index for index in range(start + 1, end)
+                  if re.match(rf"\s*{re.escape(key)}\s*=", lines[index])), None)
+    if found is None:
+        lines.insert(start + 1, line)
+    else:
+        lines[found] = line
+    return "\n".join(lines) + "\n"
+
+
+def configure(root, cfg, words, out=print):
+    """Show the personal settings, or change one: ./factory config diff-viewer intellij."""
+    local = root / LOCAL_FILE
+    usage = ["  ./factory config diff-viewer " + "|".join(name for name in VIEWERS if name != "custom"),
+             "  ./factory config diff-viewer custom <command> [{before} {after}]"]
+    follow = "  ./factory config worktree on|off"
+    current = local.read_text() if local.is_file() else "\n".join(LOCAL_HEADER) + "\n"
+    if not words:
+        display, _ = settings(cfg.get("display"))
+        viewer = display["diff_viewer"]
+        out(f"Personal settings · {LOCAL_FILE}" + ("" if local.is_file() else " (not created yet)"))
+        out(f"  diff-viewer  {viewer} · {VIEWERS[viewer]}"
+            + (" · " + " ".join(display["diff_viewer_command"]) if viewer == "custom" else ""))
+        out(f"  worktree     {display['worktree']} · " + (
+            "each task's candidate is also written to a Git worktree you can open in your IDE"
+            if display["worktree"] == "on" else "a candidate is shown only when you ask for it"))
+        out("\n".join(["", "Change where you review a candidate before the final approval:", *usage,
+                       "Without {before} and {after}, a custom command gets the two folders as its last arguments.",
+                       "", "Follow a task as local changes in your IDE while the factory works:", follow]))
+        return 0
+    setting, choice, command = words[0], (words[1] if len(words) > 1 else None), list(words[2:])
+    if setting == "worktree" and choice in {"on", "off"} and not command:
+        text = with_setting(current, "display", "worktree", choice)
+        validated(root, text)
+        local.write_text(text)
+        out(f"IDE worktree: {choice}. Saved in {LOCAL_FILE}; no task or approval is affected."
+            + ("\nFrom the next run, each task's candidate is also written to a Git worktree beside this "
+               "repository. Existing worktrees stay until you remove them." if choice == "on" else
+               "\nExisting worktrees stay until you remove them with ./factory worktree ID --remove."))
+        return 0
+    if setting != "diff-viewer" or choice not in VIEWERS or bool(command) != (choice == "custom"):
+        out("\n".join(["Nothing was changed. Use one of:", *usage, follow]))
+        return 1
+    text = with_setting(current, "display", "diff_viewer", choice)
+    if command:
+        text = with_setting(text, "display", "diff_viewer_command", command)
+    validated(root, text)
+    local.write_text(text)
+    out(f"Diff viewer: {choice} · {VIEWERS[choice]}. Saved in {LOCAL_FILE}; no task or approval is affected.")
+    return 0
 
 
 def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=print):
@@ -229,5 +292,13 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             out("Installed." if done.returncode == 0 else f"The installation failed. Run it yourself: {hint}")
         else:
             out(f"Optional display tools are missing ({', '.join(missing)}). {hint}")
+    chosen = tomllib.loads(local.read_text()).get("display", {}) if local.is_file() else {}
+    if ask is not None and "diff_viewer" not in chosen:
+        names = [name for name in VIEWERS if name != "custom"]
+        answer = ask(f"Where do you want to review a candidate's changes? {', '.join(names)} [terminal] ").strip().lower()
+        if answer in names and answer != "terminal":
+            configure(root, cfg, ["diff-viewer", answer], out)
+        elif answer and answer != "terminal":
+            out("Kept the terminal. Change it later with ./factory config diff-viewer, which also takes your own command.")
     out('\nNext: ./factory new feature "What you want"   ·   ./factory list')
     return 0 if healthy(found) else 1

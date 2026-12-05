@@ -103,16 +103,23 @@ class Rules:
             "workspace": self.cfg["workspace"],
             "factory": {k: self.cfg["factory"][k] for k in ("require_human_approval", "max_correction_iterations")},
             "pipeline": {k: pipeline.get(k) for k in ("workflow", "independence", "extra_security_review",
-                                                       "consolidate", "assign")},
+                                                       "consolidate", "assign", "plan")},
         }
         if self.registered:
             policy["task"] = self.task
         return json_sha([policy, self.pipeline, guarded_sources(),
                          {name: sha(safe_path(self.root, name).read_bytes()) for name in paths}])
 
+    def planned(self):
+        """False for a pipeline without a plan stage. The approved specification, its acceptance criteria and
+        its scope are then what tests, implementation and the final review follow, and the scope approval is
+        the only approval before the final one."""
+        return not self.registered or self.cfg["pipelines"][self.pipeline].get("plan", True)
+
     def prepare(self, *, write=True):
         if self.data["stage"] == "COMPLETED":
-            self.read_artifact(self.data["plan"])
+            if "plan" in self.data:
+                self.read_artifact(self.data["plan"])
             self.read_artifact(self.data["exported_diff"])
             require(self.data["approvals"]["final"]["binding"]["diff_hash"] == self.candidate_hash(),
                     "Archived final approval differs from its candidate")
@@ -189,7 +196,7 @@ class Rules:
             value.update(risk=detail["risk"], pipeline=self.pipeline,
                          review_independence=self.cfg["pipelines"][self.pipeline].get("independence", "provider"),
                          scope={k: detail[k] for k in ("test_files", "implementation_files", "verification")})
-        if kind != "baseline":
+        if kind != "baseline" and self.planned():
             value.update(plan_hash=self.data["plan"]["sha256"],
                          re_reviews={k: v["artifact"]["sha256"] for k, v in self.current_reviews(self.data.get("plan_review_round", "rereview")).items()})
         if kind == "final":
@@ -248,7 +255,8 @@ class Rules:
                     "Both re-review reports must approve the exact plan")
         if kind == "final":
             require(stage == "FINAL_APPROVAL_REQUIRED", "Final gates and independent review must finish first")
-            require(self.has_approval("plan"), "Plan approval no longer applies")
+            require(self.has_approval("plan" if self.planned() else "baseline"),
+                    "The approval the candidate was written under no longer applies")
             require(self.data.get("verified_candidate") == self.candidate_hash(), "Verified diff is stale")
             self.read_artifact(self.data["final_review"]["artifact"])
             require(self.read_artifact(self.data["exported_diff"]) == self.diff_text(), "Exported candidate diff is stale")

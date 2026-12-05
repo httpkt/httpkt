@@ -24,3 +24,10 @@ interactive = true
 # [pipelines.standard]
 # independence = "session"
 # Repeat for fast, security, deep and medium-implementation.
+
+# Where you review a candidate before the final approval: terminal, intellij, vscode, custom or manual.
+# ./factory config diff-viewer NAME writes this for you.
+[display]
+diff_viewer = "terminal"
+# diff_viewer_command = ["meld", "{before}", "{after}"]   # together with diff_viewer = "custom"
+# worktree = "on"   # follow each task as local changes in your IDE: ../<repository>-factory/<ID>
