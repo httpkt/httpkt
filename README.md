@@ -10,6 +10,8 @@ Call HTTP APIs from Kotlin with typed results, on the JDK's own `java.net.http.H
 - **Typed in, typed out.** You send and receive your own `data class`es. The return type of your function decides how the response is read.
 - **Made for other people's APIs.** Tokens that expire, error bodies, unknown JSON fields and timeouts are handled in a line each.
 
+> **This README describes 1.2.0, which is not released yet.** `HttpKt` in httpkt-functions arrives in that version; with 1.1.2, write `RequestConfig` instead.
+
 Working on httpkt itself? The repository includes an [AI Software Factory (preview)](#ai-software-factory-preview) for preparing changes with AI agents.
 
 ## Get started
@@ -44,7 +46,7 @@ val order = shop.get("/orders/{id}", "o-1").bodyAs<Order>()
 val created = shop.post("/orders") { json(newOrder) }.bodyAs<Order>()
 
 // httpkt-functions: one call, the result type is the return type
-val shop = RequestConfig("https://api.shop.example")
+val shop = HttpKt("https://api.shop.example")
 val order: Order = shop.get("/orders/{id}", pathParams = mapOf("id" to "o-1"))
 val created: Order = shop.post("/orders", body = newOrder)
 ```
@@ -189,6 +191,8 @@ This is runnable: [`ShopExampleTest.kt`](httpkt-dsl/src/test/kotlin/io/github/ht
 ## The web shop with httpkt-functions
 
 The same shop, seen from the customer's side: the profile, the order history, a photo and a receipt.
+
+`HttpKt` in this module is the same type as `RequestConfig` (a type alias), so the two names can be mixed; the examples below use `RequestConfig`.
 
 ```kotlin
 data class CustomerProfile(val id: String, val name: String, val email: String, val memberSince: LocalDate)

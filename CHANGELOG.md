@@ -3,6 +3,21 @@
 All notable changes to httpkt. Versions follow [semantic versioning](https://semver.org/): a
 patch release (the last number) never changes a public signature.
 
+## 1.2.0 (not released yet)
+
+Additions only. Code written against 1.1.x compiles and runs unchanged, except for the
+star-import case noted below.
+
+### Added
+
+- **`HttpKt`** is the new name for `RequestConfig` in `httpkt-functions`: `val shop = HttpKt("https://api.shop.example")`.
+  It is a type alias, so both names work and can be mixed, just like `HttpKt` in `httpkt-dsl`.
+  `RequestConfig` keeps its name, constructor, `toString()` and error messages, and Java callers
+  keep using `RequestConfig`.
+- Note: a file that star-imports both `io.github.httpkt.dsl.*` and `io.github.httpkt.functions.*`
+  and uses `HttpKt` must now import one of them explicitly, as it already must for
+  `Authorization` and `defaultObjectMapper`.
+
 ## 1.1.2 (2026-12-04)
 
 ### Fixed

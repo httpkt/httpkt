@@ -158,6 +158,22 @@ data class RequestConfig(
     }
 }
 
+/**
+ * The name to use for [RequestConfig] in new code: a client for one HTTP API. The calls are the
+ * same extension functions: [get], [getOrNull], [post], [put], [patch], [delete], [exchange] and
+ * [downloadFile].
+ *
+ * ```
+ * val shop = HttpKt("https://api.shop.example")
+ * val order: Order = shop.get("/orders/{id}", pathParams = mapOf("id" to "o-1"))
+ * ```
+ *
+ * It is a type alias for the same class, so the two names can be mixed freely, `copy()` returns a
+ * [RequestConfig], and `toString()` and error messages still say `RequestConfig`. Java code sees
+ * only `RequestConfig`.
+ */
+typealias HttpKt = RequestConfig
+
 private val absoluteUrl = Regex("^(([A-Za-z][A-Za-z0-9+.-]*:)?//|https?:)", RegexOption.IGNORE_CASE)
 
 /**

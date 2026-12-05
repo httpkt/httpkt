@@ -124,6 +124,11 @@ independent of each other.
   lazily on first `resolveUri`. `defaultHttpClient` (shared) and `mapper` are `internal`; `objectMapper`
   defaults to `defaultObjectMapper()`, a fresh copy per config. `toString()` prints header names
   only, never the authorization, and the url without user info and query.
+- `typealias HttpKt = RequestConfig` (in `RequestConfig.kt`, next to the class) is the
+  user-facing name, like the DSL module's `HttpKt`. It adds only Kotlin metadata; Java callers
+  see `RequestConfig`, and `toString()` and error messages keep saying `RequestConfig`. Renaming
+  the class would be a 2.0.0 change. A file that star-imports both modules' packages must import
+  one `HttpKt` explicitly, as for `Authorization` and `defaultObjectMapper`.
 - `resolveUri` rejects an absolute URL as `path` (same `relativePath` rule as the DSL module, with
   its own copy of the helper) and leaves the base path untouched for an empty path.
 - `Authorization` (`Authorization.kt`) is this module's own `fun interface`, deliberately
@@ -205,9 +210,9 @@ scripts/test-consumers.sh
 The tests are JUnit Jupiter tests executed by Surefire. Both HTTP modules start
 WireMock on dynamic local ports; they require no external API credentials or Docker.
 `DslTest` has 56 tests, `DslUsageExamplesTest` has 11, `FooHttpClientTest` has 36,
-`FunctionsUsageExamplesTest` has 10, and `RequestConfigTest` has 13. Each module also has an
+`FunctionsUsageExamplesTest` has 10, and `RequestConfigTest` has 14. Each module also has an
 `examples` test package with `ShopExampleTest` (7 in the DSL module, 8 in the functions module)
-and `MaskinportenExampleTest` (2 each), and `KotlinMetadataTest` (1 each): 77 + 70 = 147 tests. The code between the `// README:`
+and `MaskinportenExampleTest` (2 each), and `KotlinMetadataTest` (1 each): 77 + 71 = 148 tests. The code between the `// README:`
 markers in the `examples` packages is what the README's web shop and Maskinporten sections show,
 and the two `*UsageExamplesTest` classes are the source of its smaller reference examples. When
 one changes, change the other in the same commit. The examples live in their own package so they
