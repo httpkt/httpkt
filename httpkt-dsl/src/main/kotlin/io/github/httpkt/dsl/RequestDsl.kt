@@ -124,6 +124,7 @@ class RequestDsl internal constructor(
      * expanded as in [queryParam]: null is skipped, an `Iterable` or any array repeats the field.
      */
     fun form(vararg fields: Pair<String, Any?>) {
+        checkBodyAllowed() // before expanding fields, so a GET never iterates or stringifies values
         val encoded = fields
             .flatMap { (name, value) -> valuesOf(value).map { name to it } }
             .joinToString("&") { (name, value) -> "${formEncode(name)}=${formEncode(value)}" }

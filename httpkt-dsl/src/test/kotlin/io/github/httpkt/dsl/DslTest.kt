@@ -977,6 +977,54 @@ class DslTest {
     }
 
     @Test
+    internal fun `form on get rejects before iterating field values`() {
+        val http = HttpClientDsl("http://localhost:${wiremock.port()}")
+        var iterations = 0
+        val values = object : Iterable<String> {
+            override fun iterator(): Iterator<String> {
+                iterations++
+                return listOf("x").iterator()
+            }
+        }
+
+        val error = assertFailsWith<IllegalStateException> {
+            http.get("/form-on-get-unevaluated") { form("a" to values) }
+        }
+
+        assertEquals("GET requests cannot have a body", error.message)
+        assertEquals(
+            0,
+            iterations,
+            "[F001 regression] GET form() must reject body before iterating form field values",
+        )
+        wiremock.verify(0, getRequestedFor(urlEqualTo("/form-on-get-unevaluated")))
+    }
+
+    @Test
+    internal fun `form on delete rejects before iterating field values`() {
+        val http = HttpClientDsl("http://localhost:${wiremock.port()}")
+        var iterations = 0
+        val values = object : Iterable<String> {
+            override fun iterator(): Iterator<String> {
+                iterations++
+                return listOf("x").iterator()
+            }
+        }
+
+        val error = assertFailsWith<IllegalStateException> {
+            http.delete("/form-on-delete-unevaluated") { form("a" to values) }
+        }
+
+        assertEquals("DELETE requests cannot have a body", error.message)
+        assertEquals(
+            0,
+            iterations,
+            "[F001 regression] DELETE form() must reject body before iterating form field values",
+        )
+        wiremock.verify(0, deleteRequestedFor(urlEqualTo("/form-on-delete-unevaluated")))
+    }
+
+    @Test
     internal fun `contentType without a body sends no Content-Type header`() {
         wiremock.stubFor(get(urlEqualTo("/no-body")).willReturn(aResponse().withStatus(200)))
         wiremock.stubFor(post(urlEqualTo("/no-body")).willReturn(aResponse().withStatus(204)))

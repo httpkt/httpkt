@@ -5,7 +5,7 @@ patch release (the last number) never changes a public signature.
 
 ## 1.2.0 (not released yet)
 
-Additions only. Code written against 1.1.x compiles and runs unchanged, except for the
+Additions and one fix. Code written against 1.1.x compiles and runs unchanged, except for the
 star-import case noted below.
 
 ### Added
@@ -17,6 +17,13 @@ star-import case noted below.
 - Note: a file that star-imports both `io.github.httpkt.dsl.*` and `io.github.httpkt.functions.*`
   and uses `HttpKt` must now import one of them explicitly, as it already must for
   `Authorization` and `defaultObjectMapper`.
+
+### Fixed
+
+- `form(...)` on a GET or DELETE request in `httpkt-dsl` is rejected before its fields are read. It
+  threw the same `IllegalStateException` before, but only after iterating and stringifying every
+  field value, so a lazy or single-use `Iterable` was consumed by a request that was never sent.
+  `json(...)` already checked first. POST, PUT and PATCH are unchanged.
 
 ## 1.1.2 (2026-12-04)
 
