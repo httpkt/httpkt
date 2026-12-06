@@ -100,11 +100,15 @@ def mirror(flow, screen, *, offer=False, always=False, announce=True):
     try:
         shown = worktree.sync(flow.root, flow.state.directory, flow.task["id"], flow.data["baseline"],
                               flow.data["edits"])
-    except (FactoryError, OSError, subprocess.SubprocessError) as error:
+    except Exception as error:  # whatever it is, the view is not worth a stopped run
         detail = getattr(error, "stderr", None)
-        say("not updated: " + (detail.decode(errors="replace").strip() if detail else str(error)))
+        known = isinstance(error, (FactoryError, OSError, subprocess.SubprocessError))
+        say("not updated: " + (detail.decode(errors="replace").strip() if detail else
+                               str(error) if known else f"{type(error).__name__}: {error}"))
         return None
-    if shown["outdated"]:
+    if shown["moved"]:
+        say(f"not updated: {shown['moved']}")
+    elif shown["outdated"]:
         say(f"still shows the previous baseline, because these files were changed there: "
             f"{', '.join(shown['foreign'])}. Restore or move them, or delete the folder, and it is written again.")
     elif shown["foreign"]:
@@ -123,15 +127,22 @@ def mirror(flow, screen, *, offer=False, always=False, announce=True):
     return shown
 
 
-def review(flow, screen, found, viewer=None):
-    """Show the candidate where the owner prefers to read it. Nothing is applied anywhere."""
+def current(shown):
+    """Whether the worktree was written from the candidate just now, so that its local changes can stand for it."""
+    return bool(shown) and not (shown["outdated"] or shown["moved"])
+
+
+def review(flow, screen, found, viewer=None, shown=None):
+    """Show the candidate where the owner prefers to read it. Nothing is applied anywhere.
+
+    shown is the task's IDE worktree as mirror() left it, from a caller that holds the task lock.
+    """
     project = viewer is None and screen.options["worktree"] == "on"
     viewer = viewer or screen.options["diff_viewer"]
     if viewer == "terminal":
         screen.diff(found["diff"])
         return
-    shown = mirror(flow, screen) if project and viewer in {"intellij", "vscode"} else None
-    if shown and not shown["outdated"]:
+    if project and viewer in {"intellij", "vscode"} and current(shown):
         print(f"Opened the task's worktree in {VIEWERS[viewer]}:" if screen.open_project(viewer, shown["path"])
               else f"Could not start {VIEWERS[viewer]}. Open this folder yourself:")
         print(f"  {shown['path']}\nIts local changes are the candidate. Editing there changes nothing: the "
@@ -156,18 +167,21 @@ def offer_review(flow, screen):
     if not (screen and found and found["verified"]):
         return
     shown = mirror(flow, screen)
-    if shown:
-        print(f"\nThe IDE worktree shows exactly this candidate: {shown['path']}"
-              if not (shown["foreign"] or shown["outdated"]) else
-              f"\nThe IDE worktree differs from this candidate in: {', '.join(shown['foreign'])}. "
+    if shown and shown["moved"]:
+        print(f"\nThe IDE worktree does not show this candidate: {shown['moved']}\n"
+              "You approve the candidate in the task state; the worktree is not part of it.", flush=True)
+    elif shown and (shown["foreign"] or shown["outdated"]):
+        print(f"\nThe IDE worktree differs from this candidate in: {', '.join(shown['foreign'])}. "
               "You approve the candidate; those files are not part of it.", flush=True)
+    elif shown:
+        print(f"\nThe IDE worktree shows exactly this candidate: {shown['path']}", flush=True)
     viewer = screen.options["diff_viewer"]
     place = "here" if viewer == "terminal" else f"in {VIEWERS[viewer]}"
     try:
         if viewer == "manual" or affirmative(terminal_answer(
                 f"\nLook at the candidate's changes {place} before you decide? y or yes shows them, "
                 "Enter or n skips: ")):
-            review(flow, screen, found)
+            review(flow, screen, found, shown=shown)
     except Blocked:
         return  # No terminal to ask at: the approval itself will say so.
 
@@ -364,7 +378,14 @@ def diff(flow, screen, args):
         return 0
     if args.open or args.viewer:
         print("\n".join(summary) + "\n", flush=True)
-        review(flow, screen, found, args.viewer)
+        shown = None
+        if not args.viewer and screen.options["worktree"] == "on":
+            try:
+                with flow.state.lock():
+                    shown = mirror(flow, screen)
+            except Blocked:
+                print("[FACTORY] IDE worktree · left as it is: a run owns this task and keeps it up to date")
+        review(flow, screen, found, args.viewer, shown)
         return 0
     if not screen.rich():
         # Redirected or piped: exactly the patch, so it can go straight into a file or git apply --check.
@@ -386,7 +407,7 @@ def worktree_command(flow, screen, args):
             kept = worktree.remove(flow.root, flow.state.directory, key)
             if kept:
                 print("\n".join([f"Kept {worktree.location(flow.root, key)}.",
-                                 "These files were changed there by someone other than the factory:",
+                                 "The factory did not write these, so it does not delete them:",
                                  *("  " + name for name in kept),
                                  "Move or restore them, then run the command again."]))
                 return 1
@@ -405,7 +426,7 @@ def worktree_command(flow, screen, args):
         return 1
     files = len(flow.data["edits"]) - len([name for name in shown["foreign"] if name in flow.data["edits"]])
     print(f"{key} · IDE worktree" + (", created now" if shown["created"] else "") + f"\n  {shown['path']}")
-    if not shown["outdated"]:
+    if current(shown):
         print(f"  Its local changes are the candidate: {files} file(s). The candidate itself is in the task "
               "state; nothing is read back from this folder.")
     viewer = screen.options["diff_viewer"]
@@ -520,7 +541,9 @@ def main(argv=None, root=ROOT):
     state = State(directory, task, None if command == "refine" else args.pipeline)
     dry = getattr(args, "dry_run", False)
     if command == "worktree":
-        return worktree_command(flow_for(root, cfg, task, state, args), screen, args)
+        with state.lock():  # it writes and removes the worktree, so never beside a run of the same task
+            state = State(directory, task, args.pipeline)
+            return worktree_command(flow_for(root, cfg, task, state, args), screen, args)
     if command in {"show", "diff"} or dry:
         flow = flow_for(root, cfg, task, state, args)
         return diff(flow, screen, args) if command == "diff" else show(flow, screen, args, dry=dry)

@@ -710,6 +710,181 @@ class WorktreeTest(Presentation):
         self.assertEqual((again["created"], again["outdated"], self.local_changes()), (True, False, []))
         self.assertEqual(self.git("show", f"HEAD:{legacy.PROD_PATH}"), "the owner went on working\n")
 
+    def ignore(self, *patterns):
+        """Ignore rules as the worktree sees them, without touching the task's baseline."""
+        exclude = self.root / ".git/info/exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        with exclude.open("a") as rules:
+            rules.write("\n".join(patterns) + "\n")
+
+    def editor_output(self):
+        """What an editor and a build leave in a folder they have had open."""
+        for name in (".idea/workspace.xml", "httpkt-dsl/target/classes/A.class", "httpkt-dsl/httpkt-dsl.iml"):
+            (self.place / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.place / name).write_text("generated\n")
+
+    def test_removal_keeps_a_worktree_that_holds_a_file_git_ignores(self):
+        self.awaiting_final_approval()
+        self.ignore(".env", "scratch/", ".idea/", "target/", "*.iml")
+        self.editor_output()
+        (self.place / ".env").write_text("SYNTHETIC=not-a-secret\n")
+        (self.place / "scratch").mkdir()
+        (self.place / "scratch/notes.txt").write_text("a note\n")
+        self.assertEqual(self.local_changes(), sorted([legacy.PROD_PATH, legacy.TEST_PATH]), "Git lists none of it")
+        code, output = self.cli("worktree", "F001", "--remove")
+        self.assertEqual(code, 1)
+        self.assertIn(f"Kept {self.place}.", output)
+        self.assertIn("  .env\n  scratch/\n", output)
+        self.assertNotIn(".idea", output)
+        self.assertNotIn("target", output)
+        self.assertEqual((self.place / ".env").read_text(), "SYNTHETIC=not-a-secret\n")
+        self.assertEqual((self.place / "scratch/notes.txt").read_text(), "a note\n")
+        self.assertEqual((self.place / legacy.PROD_PATH).read_text(), "implemented\n", "the view is left whole")
+
+    def test_removal_takes_a_worktree_with_only_the_candidate_and_what_an_editor_generated(self):
+        self.awaiting_final_approval()
+        state = (self.root / ".ai-factory/local/F001/state.json").read_bytes()
+        self.ignore(".idea/", "target/", "*.iml")
+        self.editor_output()
+        self.assertIn("F001 has no IDE worktree now.", self.ok("worktree", "F001", "--remove"))
+        self.assertFalse(self.place.parent.exists())
+        self.assertEqual(len(self.git("worktree", "list", cwd=self.root).splitlines()), 1)
+        self.assertEqual((self.root / ".ai-factory/local/F001/state.json").read_bytes(), state)
+
+    def test_a_name_an_editor_would_generate_is_only_trusted_when_git_ignores_it(self):
+        self.awaiting_final_approval()
+        self.editor_output()  # nothing is ignored here, so these are somebody's untracked files
+        code, output = self.cli("worktree", "F001", "--remove")
+        self.assertEqual(code, 1)
+        self.assertIn("  .idea/workspace.xml", output)
+        self.assertTrue((self.place / ".idea/workspace.xml").is_file())
+
+    def test_a_new_baseline_keeps_a_worktree_that_holds_a_file_git_ignores(self):
+        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        directory = self.root / ".ai-factory/local/F001"
+        worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {legacy.TEST_PATH: "a test\n"})
+        self.ignore(".env", ".idea/", "target/", "*.iml")
+        self.editor_output()
+        (self.place / ".env").write_text("SYNTHETIC=not-a-secret\n")
+        (self.root / legacy.PROD_PATH).write_text("the owner went on working\n")
+        kept = worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {})
+        self.assertEqual((kept["outdated"], kept["foreign"], kept["created"]), (True, [".env"], False))
+        self.assertEqual((self.place / ".env").read_text(), "SYNTHETIC=not-a-secret\n")
+        self.assertEqual(self.git("show", f"HEAD:{legacy.PROD_PATH}"), "dirty original\n", "still the old view")
+        (self.place / ".env").unlink()
+        again = worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {})
+        self.assertEqual((again["created"], again["outdated"], self.local_changes()), (True, False, []))
+        self.assertFalse((self.place / ".idea").exists(), "replaced, editor output and all")
+        self.assertEqual(self.git("show", f"HEAD:{legacy.PROD_PATH}"), "the owner went on working\n")
+
+    def commit_there(self, *names):
+        """The owner commits in the worktree, as an IDE's commit button would."""
+        self.git("add", "--", *names)
+        self.git("-c", "user.name=Owner", "-c", "user.email=owner@localhost", "commit", "--quiet", "-m", "mine")
+
+    def test_staged_files_or_a_commit_there_are_never_called_exactly_the_candidate(self):
+        self.awaiting_final_approval()
+        base = self.git("rev-parse", "HEAD").strip()
+        self.answer = False  # look at what the approval screen says, without approving
+        exact = f"The IDE worktree shows exactly this candidate: {self.place}"
+        self.assertIn(exact, self.cli("approve", "F001", screen=self.screen)[1])
+        self.git("add", "--", legacy.PROD_PATH, legacy.TEST_PATH)
+        staged = self.cli("approve", "F001", screen=self.screen)[1]
+        self.assertNotIn(exact, staged)
+        self.assertIn("The IDE worktree does not show this candidate: files are staged there", staged)
+        self.commit_there(legacy.PROD_PATH, legacy.TEST_PATH)
+        self.assertEqual(self.local_changes(), [], "to Git and an IDE the candidate is no longer a local change")
+        committed = self.cli("approve", "F001", screen=self.screen)[1]
+        self.assertNotIn(exact, committed)
+        self.assertIn("The IDE worktree does not show this candidate: a commit was made there", committed)
+        self.assertIn(f"git -C {self.place} reset {base[:10]}", committed, "the one command that puts it back")
+        self.git("reset", "--quiet", base)
+        self.assertIn(exact, self.cli("approve", "F001", screen=self.screen)[1])
+        self.assertEqual(self.local_changes(), sorted([legacy.PROD_PATH, legacy.TEST_PATH]))
+        self.assertNotIn("final", self.state()["approvals"])
+
+    def test_a_worktree_with_a_commit_made_there_is_neither_written_nor_replaced(self):
+        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        directory = self.root / ".ai-factory/local/F001"
+        worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {legacy.TEST_PATH: "a test\n"})
+        (self.place / "mine.txt").write_text("my own work\n")
+        self.commit_there("mine.txt")
+        self.assertEqual(self.local_changes(), [legacy.TEST_PATH], "Git no longer lists the committed file")
+        shown = worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {legacy.TEST_PATH: "another\n"})
+        self.assertEqual((self.place / legacy.TEST_PATH).read_text(), "a test\n", "not written while it is displaced")
+        self.assertIn("a commit was made there", shown["moved"])
+        (self.root / legacy.PROD_PATH).write_text("the owner went on working\n")
+        replaced = worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {})
+        self.assertEqual((self.place / "mine.txt").read_text(), "my own work\n", "a new baseline does not take it")
+        self.assertEqual((replaced["created"], bool(replaced["moved"])), (False, True))
+
+    def test_removal_keeps_a_worktree_with_a_commit_made_there(self):
+        self.awaiting_final_approval()
+        (self.place / "mine.txt").write_text("my own work\n")
+        self.commit_there("mine.txt")
+        code, _ = self.cli("worktree", "F001", "--remove")
+        self.assertEqual(code, 1)
+        self.assertEqual((self.place / "mine.txt").read_text(), "my own work\n")
+        self.assertIn("IDE worktree · not removed: a commit was made there", self.err.getvalue())
+
+    def with_a_worktree(self):
+        self.refined()
+        self.ok("approve", "F001", screen=self.screen)
+        self.ok("run", "F001", "--non-interactive", screen=self.screen)
+        self.assertTrue((self.place / ".git").exists())
+        return self.root / ".ai-factory/local/F001" / worktree.RECORD
+
+    def test_an_unreadable_record_never_stops_the_task_and_the_folder_is_left_alone(self):
+        record = self.with_a_worktree()
+        record.write_text(record.read_text()[:25])  # cut off, as an interrupted write would leave it
+        cut = record.read_bytes()
+        output = self.ok("run", "F001", screen=self.screen)
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+        self.assertEqual(self.gates.calls, ["red", "green"])
+        self.assertEqual(output.count("IDE worktree · not updated:"), 1, "said once, not per stage")
+        self.assertIn("is unreadable", output)
+        self.assertTrue((self.place / ".git").exists())
+        self.assertEqual(record.read_bytes(), cut, "left for the owner to look at")
+
+    def test_removal_refuses_a_worktree_it_has_no_readable_record_of(self):
+        record = self.with_a_worktree()
+        record.write_text("{")
+        code, _ = self.cli("worktree", "F001", "--remove")
+        self.assertEqual(code, 1)
+        self.assertIn("is unreadable", self.err.getvalue())
+        self.assertTrue((self.place / ".git").exists())
+        record.unlink()
+        code, _ = self.cli("worktree", "F001", "--remove")
+        self.assertEqual(code, 1, "no record at all is no licence to delete a folder either")
+        self.assertIn("has no record of writing it", self.err.getvalue())
+        self.assertTrue((self.place / ".git").exists())
+        record.write_text("{")
+        shutil.rmtree(self.place)  # the owner looked and deleted the folder by hand
+        self.assertIn("IDE worktree, created now", self.ok("worktree", "F001", screen=self.screen))
+        self.assertIn("fingerprint", json.loads(record.read_text()))
+
+    def test_a_missing_record_never_stops_the_task(self):
+        record = self.with_a_worktree()
+        record.unlink()
+        output = self.ok("run", "F001", screen=self.screen)
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+        self.assertEqual(output.count("IDE worktree · not updated:"), 1)
+        self.assertIn("already exists and is not this task's worktree", output)
+        self.assertTrue((self.place / ".git").exists())
+
+    def test_nothing_writes_the_worktree_while_a_run_owns_the_task(self):
+        self.awaiting_final_approval()
+        with patch.object(worktree, "sync", wraps=worktree.sync) as sync, self.flow().state.lock():
+            for arguments in (("worktree", "F001"), ("worktree", "F001", "--remove")):
+                with self.assertRaisesRegex(Blocked, "Another controller owns this task"):
+                    self.cli(*arguments, screen=self.screen)
+            output = self.ok("diff", "F001", "--open", screen=self.screen)
+            sync.assert_not_called()
+        self.assertTrue((self.place / ".git").exists())
+        self.assertIn("IDE worktree · left as it is: a run owns this task and keeps it up to date", output)
+        self.assertIn("  before  .ai-factory/local/F001/review/before", output, "the copies still show the candidate")
+        self.assertIn("Opened the task's worktree in IntelliJ IDEA:", self.ok("diff", "F001", "--open", screen=self.screen))
+
     def test_a_task_that_needs_a_new_baseline_gets_no_worktree_and_leaves_nothing_behind(self):
         cfg = load_config(self.root / ".ai-factory/factory.toml")
         baseline = identity(self.root, cfg)
@@ -735,6 +910,14 @@ class WorktreeTest(Presentation):
             output = self.ok("run", "F001", screen=self.screen)
         self.assertEqual(self.state()["stage"], "COMPLETED")
         self.assertEqual(output.count("IDE worktree · not updated: no space left"), 1, "said once, not per stage")
+        self.assertEqual(self.gates.calls, ["red", "green"])
+
+    def test_an_unexpected_fault_in_the_worktree_code_never_stops_the_task_either(self):
+        self.refined()
+        with patch.object(worktree, "sync", side_effect=KeyError("written")):
+            output = self.ok("run", "F001", screen=self.screen)
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+        self.assertEqual(output.count("IDE worktree · not updated: KeyError: 'written'"), 1)
         self.assertEqual(self.gates.calls, ["red", "green"])
 
     def test_the_owner_is_offered_the_worktree_in_the_editor_and_explicit_viewers_still_work(self):

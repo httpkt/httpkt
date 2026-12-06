@@ -130,7 +130,10 @@ The worktree is a view. What it means in practice:
 - Only the factory controller writes there. No provider sees the folder or gets Git access.
 - Your working tree is not touched. Your uncommitted and untracked source files are the task's starting point; in the worktree they are one local commit on no branch, so the local changes show the candidate alone.
 - A file you change there is left as you changed it and is not part of the candidate. The factory says so, and the final approval screen says whether the worktree shows exactly what you approve.
-- `./factory worktree ID --remove` removes it, unless it holds changes the factory did not write. Then it lists them and removes nothing. Removing also deletes what your editor created there, such as `.idea` and `target`.
+- `./factory worktree ID --remove` removes it, unless it holds anything the factory did not write. Files Git ignores count too, such as a local `.env` or a notes folder. Then it lists them and removes nothing. The same check runs before a worktree is replaced after a new baseline. Editor and build output that Git ignores (`.idea`, `*.iml`, `target`, `.DS_Store`) does not count and is deleted with the worktree.
+- Do not commit or stage in the worktree. Answering yes when an IDE offers to add new files to Git stages them. After a commit or staging there, its local changes are no longer the candidate, so the factory stops writing it, never calls it the candidate, does not remove it, and names the one `git reset` command that puts it back and keeps every file.
+- The factory keeps a record of what it wrote, in `.ai-factory/local/ID/worktree.json`. If that file is missing or unreadable while the folder exists, the factory leaves the folder alone and says so. Delete the folder and the file yourself and it is written again. None of this stops a task.
+- `./factory worktree ID` and `./factory diff ID --open` do not write the worktree while a run of the same task is working. The run keeps it up to date.
 - A worktree is not a sandbox. Building or running tests there runs the generated code as you, like any other code you open.
 
 `./factory worktree ID` creates or updates the worktree for one task without the setting, and `--open` opens it in your editor. A task that needs a new baseline gets a new worktree after you approve the baseline.
