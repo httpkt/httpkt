@@ -104,7 +104,10 @@ def local_overrides(cfg, root):
     for name, changes in overrides.get("pipelines", {}).items():
         require(set(changes) <= {"workflow", "independence", "assign", "overrides"},
                 "Invalid local pipeline override")
-        pipeline = cfg["pipelines"].setdefault(name, {"workflow": "tdd"})
+        # The shared configuration says which pipelines there are. Personal settings adjust one, never add one.
+        require(name in cfg["pipelines"], f"Unknown pipeline in {local.name}: {name}. "
+                f"There are: {', '.join(sorted(cfg['pipelines']))}")
+        pipeline = cfg["pipelines"][name]
         for key, value in changes.items():
             if key in {"assign", "overrides"}:
                 pipeline.setdefault(key, {}).update(value)
@@ -162,7 +165,12 @@ def load_config(path, *, include_local=True):
     for name, pipeline in cfg["pipelines"].items():
         require(pipeline["workflow"] == "tdd", f"Unknown workflow: {name}")
         require(type(pipeline.get("plan", True)) is bool, f"Invalid plan setting in {name}")
+        require(type(pipeline.get("retired", False)) is bool, f"Invalid retired setting in {name}")
         require(set(pipeline.get("overrides", {})) <= set(cfg["roles"]), f"Unknown role in {name}")
+        # A pipeline is the steps a task goes through. Who runs a role, on which model and with what effort,
+        # is the role's own setting, the same in every pipeline. Only a retired pipeline keeps what it had.
+        require(pipeline.get("retired") or not pipeline.get("overrides"),
+                f"Pipeline {name} cannot set a provider, model or effort: set them per role under [roles.NAME]")
         roles = STAGE_ROLES
         require(set(pipeline.get("assign", {})) <= set(roles)
                 and set(pipeline.get("assign", {}).values()) <= set(cfg["roles"]), f"Invalid stage roles in {name}")
@@ -171,12 +179,10 @@ def load_config(path, *, include_local=True):
         mode = pipeline.get("independence", "provider")
         require(mode in {"provider", "session"}, f"Unknown independence mode: {name}")
         primary = {role: profile(cfg, name, assigned_role(cfg, name, role))["provider"] for role in roles}
-        reviewers = {"architect", "code_reviewer"}
-        if pipeline.get("extra_security_review"):
-            reviewers.add("security_reviewer")
         if mode == "provider":
-            require(cross_provider(primary, reviewers), f"{name} must preserve cross-provider review independence")
-    require(cfg["default_pipeline"] in cfg["pipelines"], "Unknown default pipeline")
+            require(cross_provider(primary, independent_reviewers(pipeline)),
+                    f"{name} must preserve cross-provider review independence")
+    require(cfg["default_pipeline"] in offered(cfg), "Unknown or retired default pipeline")
     quality = cfg["quality"]
     require(quality["reactor"] == ["mvn", "-B", "-ntp", "clean", "verify"]
             and quality["diff"] == ["git", "diff", "--check"]
@@ -229,6 +235,18 @@ def cross_provider(primary, reviewers):
                     for writer in ("planner", "orchestrator", "developer", "documentation", "test_writer")
                     for reviewer in reviewers)
             and primary["tester"] != primary["developer"] and primary["test_writer"] != primary["developer"])
+
+
+def offered(cfg):
+    """The pipelines a new task can get. A retired one stays readable, so a task already on it runs as approved."""
+    return sorted(name for name, pipeline in cfg["pipelines"].items() if not pipeline.get("retired"))
+
+
+def independent_reviewers(pipeline):
+    """The reviewers a pipeline keeps independent of its writers. Security work goes through a pipeline with a
+    plan stage and brings the security reviewer with it, so such a pipeline must be able to carry one."""
+    security = pipeline.get("extra_security_review") or pipeline.get("plan", True)
+    return {"architect", "code_reviewer"} | ({"security_reviewer"} if security else set())
 
 
 def assigned_role(cfg, pipeline, role):

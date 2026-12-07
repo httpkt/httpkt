@@ -15,7 +15,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-from httpkt_factory.core import (Blocked, State, identity, load_config, profile, sha)
+from httpkt_factory.core import (Blocked, State, identity, load_config, offered, profile, sha)
 from httpkt_factory.providers import (AgentResult, AntigravityProvider, ClaudeProvider, CodexProvider,
                                      ProcessFailure, ProcessResult, Providers, SCHEMA, environment,
                                      failure_kind, redact, run_process)
@@ -102,6 +102,39 @@ class ConfigAndAdaptersTest(unittest.TestCase):
         self.assertEqual(profile(CFG, "medium-implementation", "developer")["effort"], "medium")
         self.assertEqual(profile(CFG, "standard", "architect")["provider"], "claude")
         self.assertEqual(profile(CFG, "standard", "tester")["model"], "gemini-4-carbon-medium")
+
+    def test_new_work_has_two_pipelines_and_a_role_has_one_model_in_both(self):
+        self.assertEqual(offered(CFG), ["fast", "standard"])
+        self.assertEqual({name for name, pipeline in CFG["pipelines"].items() if pipeline.get("retired")},
+                         {"security", "deep", "medium-implementation"})
+        for role in CFG["roles"]:
+            self.assertEqual(profile(CFG, "fast", role), profile(CFG, "standard", role), role)
+        for name in offered(CFG):
+            self.assertEqual(set(CFG["pipelines"][name]) - {"workflow", "independence", "plan"}, set(), name)
+
+    def test_a_pipeline_cannot_carry_a_model_and_personal_settings_cannot_add_a_pipeline(self):
+        original = (ROOT / ".ai-factory/factory.toml").read_text()
+        refused = [
+            (original + '\n[pipelines.fast.overrides.developer]\neffort = "high"\n', "",
+             "Pipeline fast cannot set a provider, model or effort"),
+            (original, '[pipelines.standard.overrides.developer]\nmodel = "gpt-6.2-sol"\n',
+             "Pipeline standard cannot set a provider, model or effort"),
+            (original, '[pipelines.medium]\nindependence = "session"\n', "Unknown pipeline in factory.local.toml: medium"),
+            (original.replace('default_pipeline = "standard"', 'default_pipeline = "security"'), "",
+             "Unknown or retired default pipeline"),
+        ]
+        for shared, personal, message in refused:
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as folder:
+                (Path(folder) / "factory.toml").write_text(shared)
+                (Path(folder) / "factory.local.toml").write_text(personal)
+                with self.assertRaisesRegex(Blocked, message):
+                    load_config(Path(folder) / "factory.toml")
+        # Effort is the role's own setting: changed once, it holds in both pipelines.
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "factory.toml").write_text(original)
+            (Path(folder) / "factory.local.toml").write_text('[roles.developer]\neffort = "high"\n')
+            cfg = load_config(Path(folder) / "factory.toml")
+            self.assertEqual([profile(cfg, name, "developer")["effort"] for name in offered(cfg)], ["high", "high"])
 
     def test_invalid_configuration(self):
         original = (ROOT / ".ai-factory/factory.toml").read_text()

@@ -210,22 +210,34 @@ class Presentation(resilience.Fixture):
     def setUp(self):
         super().setUp()
         self.asked = []
+        self.offers = []     # per approval: what was asked, and the branch a local commit was offered on, if any
         self.answer = True
         self.questions = []  # what the owner was asked besides the approvals, with everything asked in order
         self.look = "\n"     # the owner's answer to the offer to look at the candidate first: Enter
+        self.terminal = False  # whether `new` finds an owner to ask, and so goes on by itself
+        # The owner's answer to model calls: the first one of a new task, and those beyond the approved number.
+        self.models = {"start": True, "extra": True}
+        self.model_questions = []
 
     def cli(self, *argv, screen=None):
         self.providers.subscription = True
         build = lambda root, cfg, task, state, args: Workflow(root, cfg, task, state, self.providers, self.gates)
 
-        def confirm(kind, binding, summary=None):
+        def confirm(kind, binding, summary=None, commit=None):
             self.asked.append((kind, binding, summary))
+            self.offers.append((kind, commit))
             self.questions.append(kind)
-            return self.answer
+            # Like the terminal: "commit" is an answer only where a commit was offered, and a plain yes elsewhere.
+            return self.answer if commit or self.answer != "commit" else True
 
         def answer(question, tty=None):
             self.questions.append(question)
             return self.look
+
+        def models(text, kind, count=1):
+            self.model_questions.append((kind, text))
+            self.questions.append(text)
+            return self.models[kind]
 
         self.err = StringIO()
         out = StringIO()
@@ -233,6 +245,8 @@ class Presentation(resilience.Fixture):
         if screen:
             patches.append(patch("factory.Display", return_value=screen))
         with patches[0], patches[1], patch("factory.terminal_answer", side_effect=answer), \
+                patch("factory.model_confirm", side_effect=models), \
+                patch("factory.at_terminal", side_effect=lambda: self.terminal), \
                 redirect_stdout(out), redirect_stderr(self.err):
             if screen:
                 with patches[2]:
@@ -1177,8 +1191,8 @@ class CleanOutputTest(Presentation):
         before = self.task_files()
         found = {"python": "3.12.0", "required": {"git": "/usr/bin/git"}, "providers": {}, "build": {"mvn": None, "java": {}},
                  "recommended": {"glow": None, "delta": None, "bat": None, "rg": None}, "install_hint": None,
-                 "local_configuration": False, "subscription_confirmed": False, "display_problems": [],
-                 "credential_names_excluded": []}
+                 "local_configuration": False, "pipelines": ["fast", "standard"], "subscription_confirmed": False,
+                 "display_problems": [], "credential_names_excluded": []}
         with patch("factory.survey", return_value=found):
             for argv in (("list",), ("status",), ("status", "F001", "--verbose"), ("show", "F001"),
                          ("show", "F001", "--plan"), ("diff", "F001"), ("diff", "F001", "--stat"),
@@ -1208,7 +1222,8 @@ def machine(providers=("codex", "claude", "gemini"), tools=("glow", "delta", "ba
             "recommended": {**{name: (f"/bin/{name}" if name in tools else None) for name in ("glow", "delta", "bat")},
                             "rg": None},
             "install_hint": install_hint([n for n in ("glow", "delta", "bat") if n not in tools], Tools("brew").which),
-            "local_configuration": local, "subscription_confirmed": False, "display_problems": [],
+            "local_configuration": local, "pipelines": ["fast", "standard"], "subscription_confirmed": False,
+            "display_problems": [],
             "credential_names_excluded": []}
 
 

@@ -79,8 +79,10 @@ class Fixture(unittest.TestCase):
         self.providers.subscription = True
         build = lambda root, cfg, task, state, args: Workflow(root, cfg, task, state, self.providers, self.gates)
         out = StringIO()
-        # The owner approves every boundary and presses Enter at the offer to look at the candidate first.
+        # The owner approves every boundary, says yes to model calls beyond the approved number, and
+        # presses Enter at the offer to look at the candidate first.
         with patch("factory.flow_for", side_effect=build), patch("factory.terminal_confirm", return_value=True), \
+                patch("factory.model_confirm", return_value=True), \
                 patch("factory.terminal_answer", return_value="\n"), redirect_stdout(out), redirect_stderr(out):
             code = factory.main(list(argv), self.root)
         return code, out.getvalue()
@@ -846,6 +848,16 @@ class FastPipelineTest(Fixture):
         code, output = self.cli("refine", "F003", "--pipeline", "fast")
         self.assertEqual(code, 1)
         self.assertIn("Selected pipeline does not satisfy the task risk", output)
+
+    def test_an_explicit_pipeline_is_applied_before_the_recommendation_is_judged(self):
+        # Review finding: the refiner recommended fast for normal risk, and the refinement was refused for that
+        # although the owner had asked for standard, which normal risk allows.
+        self.assertEqual(self.cli("new", "bug", "Keep path encoding stable")[0], 0)
+        self.providers.detail.update(risk="normal", pipeline="fast")
+        code, output = self.cli("refine", "F001", "--pipeline", "standard")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.flow().data["pipeline"], "standard")
+        self.assertEqual(self.flow().data["stage"], "REFINED")
 
     def test_the_final_approval_of_a_fast_task_rests_on_the_scope_approval(self):
         self.refined()

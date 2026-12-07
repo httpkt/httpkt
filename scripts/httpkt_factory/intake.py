@@ -9,12 +9,14 @@ import re
 import shutil
 import subprocess
 
-from .core import atomic_write, enumerate_source, git_read, relative_path, require, safe_path, selected, sha, write_json
+from .core import (atomic_write, enumerate_source, git_read, offered, relative_path, require, safe_path, selected,
+                   sha, write_json)
 from .providers import redact
 
 
 KINDS = {"feature", "bug", "improvement", "security", "refactor", "docs"}
 PRIORITIES = {"P0", "P1", "P2", "P3"}
+CHANGELOG = "CHANGELOG.md"
 HEADINGS = ("Problem", "User value", "Current behavior", "Desired behavior", "Requirements",
             "Acceptance criteria", "Examples", "Scope", "Security and compatibility", "Dependencies",
             "Out of scope", "Uncertainties")
@@ -142,9 +144,12 @@ def validate_refinement(root, cfg, task, detail, spec):
                                  task.get("title", ""), re.I)
     risk = "security" if task["kind"] == "security" or detail["risk"] == "security" or security_subject else detail["risk"]
     pipeline = detail["pipeline"]
-    # Without a plan and its two independent reviews, only low-risk work is accepted.
-    require(pipeline in cfg["pipelines"] and (risk == "low" or cfg["pipelines"][pipeline].get("plan", True))
-            and (risk not in {"security", "deep"} or cfg["pipelines"][pipeline].get("extra_security_review")),
+    require(pipeline in cfg["pipelines"], "Selected pipeline does not exist")
+    require(pipeline in offered(cfg), f"Pipeline {pipeline} is retired and takes no new work. Use "
+            + " or ".join(offered(cfg)) + ": security work gets its security review from the task's risk.")
+    # Without a plan and its two independent reviews, only low-risk work is accepted. Security and deep risk
+    # add the independent security review to the plan reviews and to the final review (Rules.security_review).
+    require(risk == "low" or cfg["pipelines"][pipeline].get("plan", True),
             "Selected pipeline does not satisfy the task risk")
     for key in ("paths", "test_files", "implementation_files", "findings"):
         values = detail[key]
@@ -184,7 +189,13 @@ def validate_refinement(root, cfg, task, detail, spec):
             "Invalid or oversized refined specification")
     headings = {line[3:].strip().casefold() for line in spec.splitlines() if line.startswith("## ")}
     require({h.casefold() for h in HEADINGS} <= headings, "Refined specification is missing required sections")
-    return {**detail, "risk": risk}
+    if (detail["outcome"] == "ready" and any("/src/main/" in p for p in prod) and CHANGELOG not in prod
+            and len(prod) < 16 and selected(cfg, CHANGELOG) and safe_path(root, CHANGELOG).is_file()):
+        # A change to shipped code has its changelog entry in the scope the owner approves, so the entry is
+        # written, reviewed and approved with the code and is part of the candidate. Added here, not asked of
+        # the model, so it never depends on one remembering it.
+        prod = [*prod, CHANGELOG]
+    return {**detail, "risk": risk, "implementation_files": prod}
 
 
 def declared_suite(root, path):

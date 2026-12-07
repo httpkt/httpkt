@@ -292,8 +292,10 @@ makes the jars carry Kotlin 1.9 metadata, which a Kotlin 1.9 compiler requires (
 carried 2.1 metadata and could not be compiled against from Kotlin 1.9). `KotlinMetadataTest` in
 each module guards this. `scripts/test-consumers.sh` also checks packaged jars in Kotlin 1.9.25
 and 2.1.10 consumers, verifies the expected 1.1.0 metadata failure, and runs a consumer compiled
-against 1.0.0 with the new jars. Do not raise either compiler setting just to use a newer
-language feature or stdlib API.
+against 1.0.0 with the new jars. It resolves from a private Maven repository under `target/`;
+with `HTTPKT_CONSUMER_CACHE` set to a directory, released third-party dependencies are kept
+there between runs, never the project's own artifacts. CI and the release script do not set it.
+Do not raise either compiler setting just to use a newer language feature or stdlib API.
 A compatibility check written in Java does not catch this: Java ignores Kotlin metadata.
 `mvn -Prelease -Dgpg.skip verify` builds everything except the signatures and is the way to
 check the profile without credentials.

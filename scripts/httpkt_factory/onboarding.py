@@ -12,7 +12,8 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-from .core import STAGE_ROLES, Blocked, FactoryError, assigned_role, cross_provider, load_config, profile
+from .core import (STAGE_ROLES, Blocked, FactoryError, assigned_role, cross_provider, independent_reviewers, load_config,
+                   offered, profile)
 from .display import PURPOSE, TOOLS, VIEWERS, find_tool, install_hint, settings
 from .providers import ADAPTERS, credential_names, executable_for, metadata
 from .quality import java_runtimes
@@ -63,6 +64,7 @@ def survey(root, cfg, which=shutil.which):
         "recommended": {**{name: find_tool(name, which) for name in TOOLS}, "rg": which("rg")},
         "install_hint": install_hint([name for name in TOOLS if not find_tool(name, which)], which),
         "local_configuration": (root / LOCAL_FILE).is_file(),
+        "pipelines": offered(cfg),
         "subscription_confirmed": cfg["factory"].get("subscription_confirmed", False),
         "display_problems": problems,
         "credential_names_excluded": credential_names(),
@@ -104,6 +106,8 @@ def doctor_text(root, found):
               "  Subscription use confirmed: " + ("yes" if found["subscription_confirmed"]
                                                     else "no · live commands need --subscription-only")]
     lines += [f"  Display setting ignored: {problem}" for problem in found["display_problems"]]
+    lines += [f"  Pipelines, the steps a task goes through: {', '.join(found['pipelines'])}",
+              "  Models, who runs each role (provider, model, effort), the same in every pipeline: ./factory models"]
     lines.append("  Credential variables kept away from agents: "
                  + (", ".join(found["credential_names_excluded"]) or "none detected"))
     lines += ["", "Ready." if healthy(found) else "Not ready: install what is marked MISSING under Required, "
@@ -111,30 +115,78 @@ def doctor_text(root, found):
     return "\n".join(lines)
 
 
+ROLE_ORDER = ("refiner", "planner", "architect", "tester", "orchestrator", "security_reviewer", "test_writer",
+              "developer", "documentation", "code_reviewer")
+
+
+def pipeline_roles(pipeline):
+    """The roles a pipeline can call, each with when it is called (None: for every task)."""
+    roles = dict.fromkeys(("refiner", "test_writer", "developer", "code_reviewer"))
+    roles["documentation"] = "when only documentation changes"
+    if pipeline.get("plan", True):
+        roles.update(dict.fromkeys(("planner", "architect", "tester")))
+        roles["orchestrator"] = None if pipeline.get("consolidate") else "when a plan review asks for changes"
+        roles["security_reviewer"] = None if pipeline.get("extra_security_review") else "security or deep risk only"
+    return roles
+
+
+def pipeline_steps(pipeline):
+    """The owner's steps through a pipeline, in order, in one line."""
+    steps = ["approve specification"]
+    if pipeline.get("plan", True):
+        steps += ["plan", "plan reviews", "approve plan"]
+    steps += ["tests", "change", "build checks", "final review", "approve result"]
+    return (" → ".join(steps) + ("" if pipeline.get("plan", True) else " · low risk only")
+            + (" · retired, takes no new work" if pipeline.get("retired") else ""))
+
+
+def models_text(cfg, names):
+    """Two separate answers: who runs each role, and which steps each pipeline has."""
+    used = {}
+    for role in ROLE_ORDER:
+        for name in names:
+            when = pipeline_roles(cfg["pipelines"][name])
+            if role in when:
+                item = profile(cfg, name, assigned_role(cfg, name, role))
+                used.setdefault((role, item["provider"], item["model"], item.get("effort") or "model preset"),
+                                []).append((name, when[role]))
+    table = [("role", "provider", "model", "effort", "used in")]
+    for row, where in used.items():
+        notes = {note for _, note in where}
+        text = ", ".join(name if len(notes) == 1 or not note else f"{name} ({note})" for name, note in where)
+        table.append((*row, text + (f" · {next(iter(notes))}" if len(notes) == 1 and None not in notes else "")))
+    widths = [max(len(row[column]) for row in table) for column in range(4)]
+    kept = [name for name in names if cfg["pipelines"][name].get("retired")]
+    lines = ["[FACTORY] Models · who runs each role. " + (
+                 f"Pipeline {', '.join(kept)} is retired and keeps the model and effort it had." if kept
+                 else "Set per role, the same in every pipeline."),
+             *("  " + "  ".join([*(row[column].ljust(widths[column]) for column in range(4)), row[4]]) for row in table)]
+    if any(row[3] == "model preset" for row in table):
+        lines.append("  model preset: the provider has no effort setting, the model name carries the level.")
+    lines += ["  Change one: [roles.NAME] provider, model, effort in .ai-factory/factory.local.toml (yours) "
+              "or factory.toml (shared).",
+              "[FACTORY] Pipelines · the steps a task goes through. Chosen per task, never changes a model or its effort."]
+    width = max(len(name) for name in names)
+    lines += [f"  {name.ljust(width)}  {pipeline_steps(cfg['pipelines'][name])}" for name in names]
+    lines.append("  Choose one: the refinement recommends per task, and ./factory refine ID --pipeline "
+                 + "|".join(offered(cfg)) + " decides.")
+    return lines
+
+
 def show_models(root, cfg, args):
-    pipeline = args.pipeline or cfg["default_pipeline"]
-    if pipeline not in cfg["pipelines"]:
-        raise Blocked(f"Unknown pipeline: {pipeline}")
-    print(f"[FACTORY] Pipeline {pipeline}")
+    if args.pipeline and args.pipeline not in cfg["pipelines"]:
+        raise Blocked(f"Unknown pipeline: {args.pipeline}. There are: {', '.join(offered(cfg))}")
+    names = [args.pipeline] if args.pipeline else offered(cfg)
+    print("\n".join(models_text(cfg, names)))
     failed = False
-    roles = ["refiner", "planner", "orchestrator", "architect", "tester", "test_writer", "developer",
-             "documentation", "code_reviewer"]
-    if cfg["pipelines"][pipeline].get("extra_security_review"):
-        roles.append("security_reviewer")
-    selected = {role: profile(cfg, pipeline, assigned_role(cfg, pipeline, role)) for role in roles}
-    for stage, item in selected.items():
-        print(f"  {stage}: {item['provider']} / {item['model']} / {item.get('effort', 'model preset')}")
     if args.catalog:
-        checked = set()
-        for item in selected.values():
-            provider = item["provider"]
-            key = (provider, item["model"], item.get("effort"))
-            if key in checked:
-                continue
-            checked.add(key)
+        selected = {(item["provider"], item["model"], item.get("effort")): item
+                    for name in names for role in pipeline_roles(cfg["pipelines"][name])
+                    for item in [profile(cfg, name, assigned_role(cfg, name, role))]}
+        for (provider, model, _), item in selected.items():
             try:
                 executable, _ = capabilities(root, cfg, provider)
-                print(f"[{provider.upper()}] {item['model']} · {ADAPTERS[provider].check(executable, root, item)}")
+                print(f"[{provider.upper()}] {model} · {ADAPTERS[provider].check(executable, root, item)}")
             except FactoryError as error:
                 print(f"[{provider.upper()}] {error}")
                 failed = True
@@ -164,9 +216,8 @@ def local_configuration(cfg, usable, confirmed):
         primary = {role: (target if assigned_role(cfg, name, role) in moved
                           else profile(cfg, name, assigned_role(cfg, name, role))["provider"])
                    for role in STAGE_ROLES}
-        reviewers = {"architect", "code_reviewer"} | ({"security_reviewer"} if pipeline.get("extra_security_review")
-                                                       else set())
-        if pipeline.get("independence", "provider") == "provider" and not cross_provider(primary, reviewers):
+        if (pipeline.get("independence", "provider") == "provider"
+                and not cross_provider(primary, independent_reviewers(pipeline))):
             block.append('independence = "session"')
             reduced.append(name)
         # A pipeline's own model for a moved role would otherwise stay with the provider it left.
@@ -221,9 +272,13 @@ def configure(root, cfg, words, out=print):
         out(f"  worktree     {display['worktree']} · " + (
             "each task's candidate is also written to a Git worktree you can open in your IDE"
             if display["worktree"] == "on" else "a candidate is shown only when you ask for it"))
+        out(f"  pipelines    {', '.join(offered(cfg))} · the steps a task goes through, chosen per task")
+        out("  models       provider, model and effort per role, the same in every pipeline · ./factory models")
         out("\n".join(["", "Change where you review a candidate before the final approval:", *usage,
                        "Without {before} and {after}, a custom command gets the two folders as its last arguments.",
-                       "", "Follow a task as local changes in your IDE while the factory works:", follow]))
+                       "", "Follow a task as local changes in your IDE while the factory works:", follow,
+                       "", "Change who runs a role: edit [roles.NAME] (provider, model, effort) in " + LOCAL_FILE + ".",
+                       "Choose a pipeline for a task: ./factory refine ID --pipeline " + "|".join(offered(cfg))]))
         return 0
     setting, choice, command = words[0], (words[1] if len(words) > 1 else None), list(words[2:])
     if setting == "worktree" and choice in {"on", "off"} and not command:

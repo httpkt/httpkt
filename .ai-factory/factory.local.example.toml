@@ -23,7 +23,8 @@ interactive = true
 # Repeat for planner and orchestrator (high) and developer and release_manager (medium).
 # [pipelines.standard]
 # independence = "session"
-# Repeat for fast, security, deep and medium-implementation.
+# Repeat for fast, and for the retired security, deep and medium-implementation, which are still checked.
+# Provider, model and effort are set per role, as above. A pipeline cannot set them.
 
 # Where you review a candidate before the final approval: terminal, intellij, vscode, custom or manual.
 # ./factory config diff-viewer NAME writes this for you.

@@ -7,7 +7,11 @@ come from the same dictionary. Outside the policy hash: wording never touches an
 import json
 import re
 
-from .core import Blocked, INTERRUPTED, State, identity
+import subprocess
+
+from . import commit
+from .core import Blocked, FactoryError, INTERRUPTED, State, identity
+from .display import effort_text
 
 
 # The owner's view of the pipeline: one step per thing that happens, in order.
@@ -152,8 +156,17 @@ def models(flow, roles):
             model = flow.model_for(role)
         except (Blocked, KeyError):
             continue
-        found.append({"role": role, "provider": model["provider"], "model": model["model"]})
+        found.append({"role": role, "provider": model["provider"], "model": model["model"],
+                      "effort": model.get("effort")})
     return found
+
+
+def calls_text(calls):
+    """One line per model call, in columns: the stage, who runs it on which model, and what it is for."""
+    table = [(call["stage"], call["role"], f"{call['provider']}/{call['model']} · {effort_text(call.get('effort'))}",
+              call["purpose"]) for call in calls]
+    widths = [max(len(row[column]) for row in table) for column in range(3)] if table else []
+    return ["  ".join([*(row[column].ljust(widths[column]) for column in range(3)), row[3]]) for row in table]
 
 
 def live_flags(flow, provider=None):
@@ -171,7 +184,7 @@ def live_flags(flow, provider=None):
     roles = ["developer", "test_writer", "code_reviewer"]
     if flow.planned():
         roles += ["planner", "orchestrator", "architect", "tester"]
-    if flow.cfg["pipelines"][flow.pipeline].get("extra_security_review"):
+    if flow.security_review():
         roles.append("security_reviewer")
     if stage in {"BACKLOG", "REFINING"} and flow.registered:
         roles = ["refiner"]
@@ -242,8 +255,16 @@ def next_step(flow, attention=None):
                 "commands": [command(flow, "diff"), command(flow, "approve")]}
     if stage == "COMPLETED":
         path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
-        return {"text": "Look at the candidate and apply it yourself when you want it. The factory never does.",
-                "commands": [command(flow, "diff"), f"git apply --check {path}"]}
+        try:
+            made = commit.recorded(flow.root, flow.candidate_hash())
+        except (FactoryError, KeyError, OSError, subprocess.SubprocessError):
+            made = None  # status never fails on Git: it then names the command, which checks again
+        if made:
+            return {"text": f"Committed as {made[0][:10]}" + (f", in {', '.join(made[1])}" if made[1] else "")
+                            + ". Nothing is merged or pushed for you.", "commands": [command(flow, "diff")]}
+        return {"text": "Commit the candidate on a branch of its own, or apply it yourself. Nothing is merged "
+                        "or pushed for you.",
+                "commands": [command(flow, "diff"), command(flow, "commit"), f"git apply --check {path}"]}
     return {"text": "Continue the pipeline from here.", "commands": [command(flow, "resume", live=True)]}
 
 
@@ -281,6 +302,7 @@ def status(flow, attention=None):
         "resume_stage": data.get("resume_stage") if data["stage"] in INTERRUPTED else None,
         "status": headline(data, flow.registered, attention, flow.planned()),
         "pipeline": flow.pipeline,
+        "pipeline_retired": bool(pipeline.get("retired")),
         "review_independence": pipeline.get("independence", "provider"),
         "models": [] if data["stage"] == "COMPLETED" else models(flow, roles_for(flow, stage)),
         "scope": ({key: data["refinement"][key] for key in
@@ -288,6 +310,7 @@ def status(flow, attention=None):
                   if "refinement" in data else None),
         "done": done, "now": current, "left": left,
         "model_calls": {"total": len(data.get("runs", [])), "by_stage": calls,
+                        "this_run": len(getattr(flow, "session", [])), "approved": data.get("model_calls"),
                         "reused_results": sum(not item.startswith("check:") for item in reused),
                         "reused_checks": sum(item.startswith("check:") for item in reused)},
         "stopped": stopped_reason(data, attention),
@@ -330,7 +353,8 @@ def rows(pairs, minimum=0):
 def status_text(info, detail=None, *, full=False):
     """The status block. `full` adds the approved scope, `detail` the identities behind --verbose."""
     pairs = [("Status", info["status"])]
-    facts = [info["pipeline"], *(value for value in (info["kind"], info["priority"]) if value),
+    facts = [info["pipeline"] + (" (retired, kept for this task)" if info.get("pipeline_retired") else ""),
+             *(value for value in (info["kind"], info["priority"]) if value),
              "reviews by separate providers" if info["review_independence"] == "provider"
              else "reviews in separate sessions"]
     pairs.append(("Pipeline", " · ".join(facts)))
@@ -340,7 +364,8 @@ def status_text(info, detail=None, *, full=False):
                                 f"implementation: {', '.join(scope['implementation_files']) or 'none'}",
                                 f"risk {scope['risk']} · verification {scope['verification']}"]))
     if info["models"]:
-        pairs.append(("Next model", [f"{m['role']}: {m['provider']} / {m['model']}" for m in info["models"]]))
+        pairs.append(("Next model", [f"{m['role']}: {m['provider']} / {m['model']} · {effort_text(m.get('effort'))}"
+                                     for m in info["models"]]))
     if info["now"] is None:
         pairs.append(("Done", f"all {len(info['done'])} steps"))
     else:
@@ -353,6 +378,13 @@ def status_text(info, detail=None, *, full=False):
     if usage["total"] or usage["reused_results"] or usage["reused_checks"]:
         split = ", ".join(f"{stage} {count}" for stage, count in usage["by_stage"].items())
         text = f"{usage['total']} call{'s' * (usage['total'] != 1)} so far" + (f" ({split})" if split else "")
+        if usage.get("this_run"):
+            earlier = usage["total"] - usage["this_run"]
+            text += f" · {usage['this_run']} in this run" + (f", {earlier} earlier" if earlier > 0 else "")
+        if (usage.get("approved") or {}).get("extra"):
+            approved = usage["approved"]
+            text += (f" · {approved['extra']} beyond the {sum(approved['planned'].values()) - approved['extra']} "
+                     "approved with the scope, each with your yes")
         if usage["reused_results"]:
             text += f" · {usage['reused_results']} avoided by reusing saved results"
         if usage["reused_checks"]:
@@ -471,6 +503,11 @@ def latest_gates(data, candidate_hash):
     return latest
 
 
+def outcome(gate):
+    """passed, failed, or not run for a check that never started and says why."""
+    return "passed" if gate["passed"] else "not run" if gate.get("reason") else "failed"
+
+
 def gate_lines(gates):
     """One line per build check, with the per-file whitespace checks counted as one."""
     lines, whitespace = [], []
@@ -479,15 +516,16 @@ def gate_lines(gates):
             whitespace.append(gate["passed"])
             continue
         tests = f" ({gate['tests']} tests)" if type(gate.get("tests")) is int else ""
-        lines.append(f"{gate['gate']} {'passed' if gate['passed'] else 'failed'}{tests}")
+        lines.append(f"{gate['gate']} {outcome(gate)}{tests}")
     if whitespace:
         lines.insert(0, f"whitespace {'passed' if all(whitespace) else 'failed'} ({len(whitespace)} files)")
     return lines
 
 
-def approval_summary(flow, kind, binding, *, verbose=False):
+def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
     """What the owner is about to approve, in words, built from the binding that will be stored.
 
+    calls: the model calls a scope approval also says yes to, as the caller will count them.
     Returns None when the summary cannot be made to match the binding; the caller then declines.
     """
     data, task = flow.data, flow.task
@@ -581,6 +619,13 @@ def approval_summary(flow, kind, binding, *, verbose=False):
                  ("Kept", "Your scope and plan approvals." if flow.planned() else "Your scope approval."),
                  ("Then", f"The task is completed. Apply {path} yourself when you want it.")]
         heading = "Final approval"
+    if calls is not None and kind in {"baseline", "new source baseline"}:
+        count = f"{len(calls)} model call{'s' * (len(calls) != 1)}"
+        pairs.insert(-1, ("Model calls", [f"Approving also says yes to these {count}, on your subscriptions:"
+                                           if calls else "None are planned.",
+                                           *("  " + line for line in calls_text(calls)),
+                                           "Maven, Git, reports and cleanup call no model. Any model call beyond "
+                                           "these asks you first."]))
     lines = [f"{heading} · {name}", *rows(pairs)]
     if verbose:
         lines += ["", "Exact identity stored with the approval:", json.dumps(binding, indent=2)]
@@ -630,7 +675,7 @@ def report_markdown(flow, info, *, verbose=False):
     lines += ["", "## Build checks", ""]
     if data.get("gates"):
         lines += ["| Check | Result | Tests | Evidence |", "| --- | --- | ---: | --- |"]
-        lines += [f"| {g['gate']} | {'passed' if g['passed'] else 'failed'} | "
+        lines += [f"| {g['gate']} | {outcome(g)} | "
                   f"{g['tests'] if type(g.get('tests')) is int else ''} | {g.get('evidence', '')} |"
                   for g in data["gates"]]
     else:

@@ -216,3 +216,8 @@ class Display:
             return "bat"
         self.write(text)
         return "plain"
+
+
+def effort_text(effort):
+    """How a role's reasoning effort is shown. Some providers have no such setting: the model name carries it."""
+    return f"effort {effort}" if effort else "model preset"

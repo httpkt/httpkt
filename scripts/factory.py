@@ -10,12 +10,13 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import termios
 import tomllib
 
-from httpkt_factory import views, worktree
+from httpkt_factory import commit, views, worktree
 from httpkt_factory.core import (Blocked, FactoryError, INTERRUPTED, State, atomic_write, load_config, require,
                                  safe_path)
 from httpkt_factory.display import Display, VIEWERS
@@ -23,7 +24,7 @@ from httpkt_factory.intake import KINDS, PRIORITIES, load_tasks, register
 from httpkt_factory.onboarding import configure, doctor_text, healthy, setup, show_models, survey
 from httpkt_factory.providers import ADAPTERS, ProcessFailure, Providers
 from httpkt_factory.quality import Quality
-from httpkt_factory.workflow import Workflow
+from httpkt_factory.workflow import Unauthorized, Workflow
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,10 +58,50 @@ def affirmative(answer):
     return answer.strip().lower() in {"y", "yes", "approve"}
 
 
-def terminal_confirm(kind, binding, summary=None):
-    """Ask the owner to approve. An approval records a decision; it never applies a change to the working tree."""
+def terminal_confirm(kind, binding, summary=None, commit=None):
+    """Ask the owner to approve. An approval records a decision; it never applies a change to the working tree.
+
+    With commit, the branch a local commit can be made on, one more answer approves and asks for that commit.
+    It is returned as "commit", which approves like any yes.
+    """
     text = summary or f"Approve {kind} for this exact identity?\n{json.dumps(binding, indent=2)}"
-    return affirmative(terminal_answer(f"\n{text}\n\nApprove? y or yes approves, Enter or n declines: "))
+    offer = f"c approves and commits it locally on {commit}, " if commit else ""
+    answer = terminal_answer(f"\n{text}\n\nApprove? y or yes approves, {offer}Enter or n declines: ")
+    return "commit" if commit and answer.strip().lower() in {"c", "commit"} else affirmative(answer)
+
+
+def at_terminal():
+    """Whether there is an owner to ask: both ends of this command are a terminal."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def model_block(heading, calls):
+    return "\n".join([f"[MODEL] {heading}", *("  " + line for line in views.calls_text(calls))])
+
+
+def model_confirm(text, kind, count=1):
+    """Ask the owner whether the model calls just shown may start. kind: "start" for the first call of a
+    new task, "extra" for calls beyond the approved number. Only the terminal answers, and Enter means no."""
+    return affirmative(terminal_answer(f"\n{text}\n\nRun {'this model' if count == 1 else 'these models'}? [y/N] "))
+
+
+def ask_for_more(flow):
+    """The owner's answer to model calls beyond the number approved with the scope."""
+    def ask(calls, reason, approved):
+        heading = (f"{len(calls)} call{'s' * (len(calls) > 1)} beyond the {approved} you approved for "
+                   f"{flow.task['id']}\n  Why: {reason}")
+        try:
+            return model_confirm(model_block(heading, calls), "extra", len(calls))
+        except Blocked:
+            return False  # no terminal to ask at: nothing starts
+    return ask
+
+
+def claude_unauthorized(flow, calls):
+    """The roles among these calls that run on Claude when this command was not allowed to use it."""
+    if getattr(flow.providers, "claude", True):
+        return []
+    return list(dict.fromkeys(call["role"] for call in calls if call["provider"] == "claude"))
 
 
 def review_copies(flow):
@@ -186,27 +227,104 @@ def offer_review(flow, screen):
         return  # No terminal to ask at: the approval itself will say so.
 
 
+def commit_offer(flow):
+    """The branch a local commit can be offered on with the final approval, or None with the reason printed."""
+    try:
+        if commit.available(flow) is None:
+            return commit.branch(flow.task["id"])
+    except (FactoryError, OSError, subprocess.SubprocessError) as error:
+        print(f"[FACTORY] No local commit is offered: {error}", flush=True)
+    return None
+
+
+def commit_command(flow, first=None, *, approved=False):
+    """Put the approved candidate on a branch of its own as one commit. Nothing is merged, pushed or applied.
+
+    approved: the owner asked for the commit in the answer that approved the candidate, so that was the
+    confirmation. A commit that cannot be made then leaves the approval as it is.
+    """
+    key = flow.task["id"]
+    try:
+        planned = commit.plan(flow, first)
+        made = planned["existing"]
+        if made:
+            print(f"{key} is already committed: {made[:10]} on {planned['branch']}. Nothing was created.")
+        else:
+            print("\n".join([f"{key} · the approved candidate as one local commit",
+                             f"  Branch    {planned['branch']}, new, from the approved baseline {planned['base'][:10]}",
+                             f"  Files     {', '.join(sorted(planned['edits']))}",
+                             f"  Message   {planned['message'].splitlines()[0]}"]), flush=True)
+            if not approved and not affirmative(terminal_answer(
+                    "\nYour working tree, your index and the branch you are on are not touched.\n"
+                    "Create this branch and commit? y or yes creates it, Enter or n declines: ")):
+                print(f"Nothing was created. {planned['position']}")
+                return 1
+            made = commit.create(flow.root, planned)
+            print(f"Committed {made[:10]} on {planned['branch']}. Nothing was merged or pushed.")
+        print(planned["position"])
+    except (FactoryError, OSError, subprocess.SubprocessError) as error:
+        print(f"[FACTORY] Not committed: {error}", file=sys.stderr)
+        if approved:
+            print(f"The approval stands. When that is solved: {views.command(flow, 'commit')}", file=sys.stderr)
+        return 1
+    retire_worktree(flow)
+    return 0
+
+
+def retire_worktree(flow):
+    """After a commit the IDE worktree has done its job. It goes, unless it holds something the owner made.
+
+    The same check as ./factory worktree ID --remove. Whatever happens here, the commit stands.
+    """
+    key, place = flow.task["id"], worktree.location(flow.root, flow.task["id"])
+    if not place.exists():
+        return
+    try:
+        kept = worktree.remove(flow.root, flow.state.directory, key)
+    except (FactoryError, OSError, subprocess.SubprocessError) as error:
+        print(f"[FACTORY] IDE worktree · not removed: {error}", flush=True)
+        return
+    if kept:
+        print("\n".join([f"[FACTORY] IDE worktree · kept, because the factory did not write these: {place}",
+                         *("  " + name for name in kept),
+                         f"Move or restore them, then: {views.command(flow, 'worktree', '--remove')}"]), flush=True)
+    else:
+        print(f"[FACTORY] IDE worktree · removed: {place}", flush=True)
+
+
 def approval_boundary(flow, kind=None, *, verbose=False, screen=None):
     """Explain the pending approval, ask for it, and confirm what was stored."""
     def approve(name):
-        asked = []
+        asked, wanted, planned = [], [], []
 
         def confirm(label, binding):
             asked.append(label)
+            offer = commit_offer(flow) if label == "final" else None
+            planned[:] = []
             try:
-                summary = views.approval_summary(flow, label, binding, verbose=verbose)
+                calls = flow.planned_calls() if label in {"baseline", "new source baseline"} else None
+                summary = views.approval_summary(flow, label, binding, verbose=verbose, calls=calls)
+                planned[:] = [calls] if calls is not None and summary else []
             except (FactoryError, KeyError, OSError):
                 # The explanation is a convenience. The exact identity can always be approved as it is.
-                return terminal_confirm(label, binding)
+                summary = False
             if summary is None:
                 print("[FACTORY] The source changed while this approval was prepared. Nothing was approved; "
                       "run the command again.", flush=True)
                 return False
-            return terminal_confirm(label, binding, summary)
+            answer = terminal_confirm(label, binding, summary or None, commit=offer)
+            wanted[:] = [bool(offer) and answer == "commit"]
+            return answer
 
         done = flow.approve(name, confirm)
+        if done and name == "baseline" and asked:
+            # The model calls that were shown are the ones approved. Shown none: every call asks first.
+            flow.grant(planned[0] if planned else [])
         if done:
             print("\n" + views.approved_text(flow, asked[-1] if asked else name), flush=True)
+            if wanted == [True]:
+                print(flush=True)
+                commit_command(flow, approved=True)
         elif asked:
             print("\nNot approved. Nothing was changed.", flush=True)
         return done
@@ -272,7 +390,12 @@ def build_parser():
             sub.add_argument("--kind", choices=sorted(KINDS), default="feature")
         sub.add_argument("--priority", choices=sorted(PRIORITIES))
         sub.add_argument("--depends-on", action="append", default=[])
-    for name in ("show", "diff", "worktree", "refine", "plan", "review-plan", "approve", "run", "resume",
+        if name == "new":
+            sub.add_argument("--subscription-only", action="store_true",
+                             help="attest that subscription usage is authorized and overages are off")
+            sub.add_argument("--authorize-claude", action="store_true",
+                             help="explicitly authorize this Claude account for the invocation")
+    for name in ("show", "diff", "worktree", "commit", "refine", "plan", "review-plan", "approve", "run", "resume",
                  "run-all", "report", "pause", "cancel"):
         sub = commands.add_parser(name)
         if name != "run-all":
@@ -296,6 +419,8 @@ def build_parser():
             sub.add_argument("--open", action="store_true", help="open the worktree in your editor (./factory config)")
             sub.add_argument("--remove", action="store_true",
                              help="remove the worktree, unless it holds changes the factory did not write")
+        if name == "commit":
+            sub.add_argument("--message", help="the first line of the commit message instead of the generated one")
         if name in {"refine", "plan", "review-plan", "run", "resume", "run-all"}:
             sub.add_argument("--dry-run", action="store_true")
             sub.add_argument("--subscription-only", action="store_true",
@@ -324,7 +449,9 @@ def flow_for(root, cfg, task, state, args):
                                               or cfg["factory"].get("subscription_confirmed", False)),
                           claude=getattr(args, "authorize_claude", False))
     providers.retry_agent = getattr(args, "retry_agent", False)
-    return Workflow(root, cfg, task, state, providers, Quality(cfg))
+    # Dependencies the consumer tests get from others stay here between tasks, in the ignored local area.
+    kept = root / cfg["factory"]["local_directory"] / "cache/consumers"
+    return Workflow(root, cfg, task, state, providers, Quality(cfg, kept))
 
 
 def show(flow, screen, args, *, dry=False):
@@ -439,8 +566,55 @@ def worktree_command(flow, screen, args):
     return 0
 
 
-def main(argv=None, root=ROOT):
+def start(root, cfg, flow, screen, args, session):
+    """At a terminal, `new` goes on from the registered sentence: one question before the first model call,
+    the scope approval, which also covers the planned calls, and the final approval. Every no stops here
+    with the task saved, and the step-by-step commands still work from wherever it stopped."""
+    key = flow.task["id"]
+    step = views.next_step(flow)
+    stepwise = ["Next: " + step["text"], *("  " + line for line in step["commands"])]
+    flags = ["--" + name for name in ("subscription-only", "authorize-claude") if getattr(args, name.replace("-", "_"))]
+    # The pipeline is chosen by the refinement, so this is the default pipeline's answer. The run checks
+    # the chosen one again before the scope is approved.
+    likely = []
+    for stage, role in (("refine", "refiner"), ("tests", "test_writer"), ("implement", "developer"),
+                        ("final-review", "code_reviewer")):
+        try:
+            likely.append(flow.call(stage, role))
+        except (Blocked, KeyError):
+            pass
+    claude = claude_unauthorized(flow, likely)
+    if claude:
+        again = " ".join(["./factory new", args.kind, shlex.quote(args.description),
+                          *dict.fromkeys([*flags, "--authorize-claude"])])
+        print("\n".join([f"[FACTORY] Claude is the model for {', '.join(claude)}, and this command was not "
+                         "given --authorize-claude. No model was called.",
+                         "To go on from here to the final approval in one command:", f"  {again}",
+                         "Or step by step.", *stepwise]))
+        return 0
+    try:
+        go = model_confirm(model_block("1 planned call before there is a specification to approve",
+                                       [flow.call("refine", "refiner")]), "start")
+    except Blocked:
+        go = False
+    if not go:
+        print("\n".join(["No model was called.", *stepwise]))
+        return 0
+    code = main(["refine", key, *flags], root, session=session, chained=True)
+    state = State(flow.state.directory, flow.task)
+    if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
+        return code
+    print(f"\nSpecification · {flow.spec_path.relative_to(root).as_posix()}\n", flush=True)
+    screen.markdown(flow.spec_path.read_text())
+    print(flush=True)
+    return main(["run", key, *flags], root, session=session)
+
+
+def main(argv=None, root=ROOT, *, session=None, chained=False):
+    """session: the model calls of the command the owner typed, shared by the commands it runs in turn.
+    chained: this command is one of those, so the next one says what there is to say."""
     args = build_parser().parse_args(argv)
+    session = [] if session is None else session
     cfg = load_config(root / ".ai-factory/factory.toml")
     load_tasks(root, cfg)
     command = args.command
@@ -454,7 +628,11 @@ def main(argv=None, root=ROOT):
         cfg["tasks"] = {name: task for name, task in cfg["tasks"].items() if not task.get("registered")}
         load_tasks(root, cfg)
         task = cfg["tasks"][key]
-        step = views.next_step(flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args))
+        flow = flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args)
+        if (command == "new" and flow.data["stage"] == "BACKLOG" and cfg["factory"].get("interactive", True)
+                and flow.providers.subscription and at_terminal()):
+            return start(root, cfg, flow, screen, args, session)
+        step = views.next_step(flow)
         print("\n".join(["Next: " + step["text"], *("  " + line for line in step["commands"])]))
         return 0
     if command == "doctor":
@@ -540,10 +718,11 @@ def main(argv=None, root=ROOT):
     directory = safe_path(local, task["id"])
     state = State(directory, task, None if command == "refine" else args.pipeline)
     dry = getattr(args, "dry_run", False)
-    if command == "worktree":
-        with state.lock():  # it writes and removes the worktree, so never beside a run of the same task
+    if command in {"worktree", "commit"}:
+        with state.lock():  # both write or remove the worktree, so never beside a run of the same task
             state = State(directory, task, args.pipeline)
-            return worktree_command(flow_for(root, cfg, task, state, args), screen, args)
+            flow = flow_for(root, cfg, task, state, args)
+            return commit_command(flow, args.message) if command == "commit" else worktree_command(flow, screen, args)
     if command in {"show", "diff"} or dry:
         flow = flow_for(root, cfg, task, state, args)
         return diff(flow, screen, args) if command == "diff" else show(flow, screen, args, dry=dry)
@@ -552,6 +731,7 @@ def main(argv=None, root=ROOT):
         state = State(directory, task, None if command == "refine" else args.pipeline)
         flow = flow_for(root, cfg, task, state, args)
         flow.on_stage = lambda: mirror(flow, screen)
+        flow.verbose, flow.session = verbose, session
         try:
             if command == "approve" and args.baseline:
                 if not flow.data.get("stale"):
@@ -623,7 +803,8 @@ def main(argv=None, root=ROOT):
                 state.move(flow.data["resume_stage"], "Explicit resume")
             if command == "refine" or (command == "resume" and flow.data["stage"] == "REFINING"):
                 flow.refine(getattr(args, "provider", None), args.pipeline)
-                describe(flow, verbose=verbose)
+                if not (chained and flow.data.get("refinement", {}).get("outcome") == "ready"):
+                    describe(flow, verbose=verbose)
                 return 0
             if command in {"plan", "review-plan"} and not flow.planned():
                 # A wrong command is not a reason to stop the task: say what to run instead.
@@ -633,10 +814,19 @@ def main(argv=None, root=ROOT):
             interactive = getattr(args, "interactive", None)
             if interactive is None:
                 interactive = cfg["factory"].get("interactive", True)
+            if interactive:
+                flow.more_calls = ask_for_more(flow)
             if flow.data["stage"] == "REFINED" and not flow.has_approval("baseline"):
                 if not interactive:
                     describe(flow, verbose=verbose)
                     return 0
+                claude = claude_unauthorized(flow, flow.planned_calls())
+                if claude:
+                    # Said before the scope is approved, not after two model calls have been spent on the way.
+                    print(f"[FACTORY] Claude is the model for {', '.join(claude)}, and this command was not "
+                          "given --authorize-claude. Nothing was approved and no model was called.\n"
+                          f"  {views.command(flow, command, live=True)}", file=sys.stderr)
+                    return 1
                 if not approval_boundary(flow, verbose=verbose, screen=screen):
                     return 1
             if command in {"plan", "review-plan"} and flow.data["stage"] in {
@@ -653,6 +843,8 @@ def main(argv=None, root=ROOT):
                     "PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}:
                 if not approval_boundary(flow, verbose=verbose, screen=screen):
                     break
+                if flow.data["stage"] == "COMPLETED":
+                    break  # nothing is left to run, and the stage hook would write a worktree the commit just removed
                 flow.advance()
             flow.collect_runs()
             describe(flow, verbose=verbose)
@@ -661,7 +853,9 @@ def main(argv=None, root=ROOT):
             return 0
         except KeyboardInterrupt:
             flow.providers.cancel.set()
-            state.move("PAUSED", "Interrupted by owner; saved checkpoint, rerun resume")
+            if flow.data["stage"] != "COMPLETED":
+                # An approved task stays approved: only the commit or the cleanup after it was interrupted.
+                state.move("PAUSED", "Interrupted by owner; saved checkpoint, rerun resume")
             describe(flow)
             return 130
         except (Blocked, ProcessFailure) as error:
@@ -669,7 +863,9 @@ def main(argv=None, root=ROOT):
             stopped = command != "approve" and flow.data["stage"] not in {
                 "COMPLETED", "PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}
             if stopped:
-                stop_stage = ("FAILED" if isinstance(error, ProcessFailure) and
+                # A model call the owner has not said yes to is a pause, not a fault: resume asks again.
+                stop_stage = ("PAUSED" if isinstance(error, Unauthorized) else
+                              "FAILED" if isinstance(error, ProcessFailure) and
                               error.kind in {"process_error", "timeout"} else "BLOCKED")
                 if flow.data["stage"] != stop_stage or not flow.data["events"]:
                     state.move(stop_stage, str(error))
@@ -695,6 +891,9 @@ def main(argv=None, root=ROOT):
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except KeyboardInterrupt:
+        print("\n[FACTORY] Interrupted.", file=sys.stderr)
+        sys.exit(130)
     except (FactoryError, OSError, ValueError, KeyError, TypeError, tomllib.TOMLDecodeError,
             subprocess.SubprocessError) as error:
         print(f"[FACTORY] {error}", file=sys.stderr)

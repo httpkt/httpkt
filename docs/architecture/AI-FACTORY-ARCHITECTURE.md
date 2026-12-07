@@ -14,6 +14,8 @@ flowchart LR
 
 A pipeline with `plan = false`, which is `fast`, goes from the approved specification straight to the tests. Tests, implementation and the final review then follow the specification's acceptance criteria and scope, the build checks and the final approval are the same, and the scope approval is the only approval before the final one. Refinement accepts such a pipeline for low risk only. Whether a pipeline plans is part of the policy hash and cannot be changed in a personal settings file.
 
+New work has two pipelines, `fast` and `standard`. A pipeline is only the steps a task goes through: provider, model and effort belong to the role (`[roles.NAME]`) and are the same in both, and `load_config` refuses a pipeline that sets them. Work whose refinement settles on security or deep risk must use a pipeline with a plan stage, and `Rules.security_review` then adds the security reviewer to the plan reviews and to the final review. The risk is part of what the scope approval binds, and the final approval requires the security review of the exact candidate, so the review cannot be dropped by choosing a pipeline. The pipelines marked `retired = true` (`security`, `deep`, `medium-implementation`) are refused by `validate_refinement` for new work and are kept so a task already on one runs as it was approved, with the security review and the model overrides they had.
+
 ## Modules
 
 | Module | Responsibility | In the policy hash |
@@ -27,11 +29,12 @@ A pipeline with `plan = false`, which is `fast`, goes from the approved specific
 | `views.py` | Status, the next command, approval summaries and the report, built from saved state | no |
 | `display.py` | Optional rendering through Glow, Delta and Bat, with plain text as the fallback | no |
 | `onboarding.py` | `doctor`, `setup` and `models` | no |
+| `commit.py` | The approved candidate as one local commit on its own branch, built in a temporary index | no |
 | `scripts/factory.py` | Argument parsing and command routing | no |
 
 ## State and approvals
 
-Task state and proposed work are isolated by task ID. A candidate is a diff. The controller writes scoped edits only into a fresh snapshot of the task's baseline and never into the working tree, and it never executes a command supplied by a model. Applying an approved candidate is a separate, manual `git apply`.
+Task state and proposed work are isolated by task ID. A candidate is a diff. The controller writes scoped edits only into a fresh snapshot of the task's baseline and never into the working tree, and it never executes a command supplied by a model. Bringing an approved candidate into the repository is a separate step the owner asks for: `./factory commit ID`, described below, or a manual `git apply`.
 
 Only an answer typed at the controlling terminal approves a step: `y`, `yes` or `approve` in any letter case, while Enter, `n` and anything else decline. The question is read from the terminal device, so no pipe, script or agent can answer, and input typed before the question was shown is discarded. Each approval is stored with a binding to the baseline commit, a fingerprint of the files in `[workspace]`, the specification and the policy hash. The policy hash covers the five modules marked above, `PROJECT.md`, `WORKFLOW.md`, the policy and role instruction files, and the gate and scope settings in `factory.toml`. When any bound value changes, the task's approvals are cleared and the owner is asked for a new baseline. Stage sequencing, prompts, the CLI, presentation, timeouts and the provider or model behind a role are outside the hash, so changing them does not restart a task.
 
@@ -41,9 +44,21 @@ The approval text is built from the binding that is stored. If the source no lon
 
 Agents read a snapshot that omits Git metadata and ignored private state. A context manifest records relevant paths and fingerprints once, and agents must justify further targeted reads. Writer results contain exact anchors and short replacements. The controller rejects ambiguous hunks and edits outside the approved scope.
 
-RED requires an actual marked Surefire assertion failure in the new tests. If the tests fail for another reason, the test writer gets a bounded number of corrections. GREEN runs the reactor on Java 21 and Java 11, the packaged Kotlin consumers, and a whitespace check on every changed file.
+RED requires an actual marked Surefire assertion failure in the new tests. If the tests fail for another reason, the test writer gets a bounded number of corrections. GREEN runs the reactor on Java 21 and Java 11, the packaged Kotlin consumers, and a whitespace check on every changed file. All of it is local work: Maven, Git and one shell script, and no model call.
+
+The consumer tests need the jars their own JDK has just built, and the next build would clean those away. So Java 11 builds a copy of the candidate while the consumer tests run, and that copy is held to the same two rules as the candidate's workspace: no source file changed, nothing written outside build output. A build that fails is not repeated on the next Java version. That version is recorded as not run with the reason, and the candidate goes back for correction on the evidence of the build that failed. Every check runs again on the corrected candidate.
+
+The consumer tests resolve from a private Maven repository inside the workspace, so nothing installed locally can mask a regression. Released dependencies from others are kept between tasks in `.ai-factory/local/cache/consumers` and used only for what the private repository lacks. The project's own artifacts, built or published, snapshots and repository metadata never enter that cache, and it is written only after a run where every consumer mode passed. Delete the folder at any time: the next run downloads again.
 
 A saved agent result is reused only when the binding, model, prompt digest, result schema and allowed scope are all unchanged. A missing or invalid artifact does not grant approval.
+
+## Model calls and the owner's yes
+
+No model call starts without an answer from the owner that named it. `new` at a terminal shows the one refinement call and asks. The scope approval lists `Workflow.planned_calls()`: the calls from there to the final approval when nothing has to be done twice. Approving stores them per stage in the task state (`model_calls`), next to the approval and outside its binding, so the approval rules in `rules.py` are unchanged.
+
+`Workflow.spend()` runs before every call that is not replayed from a saved result. A call whose stage has no approved call left is put to the owner through `Workflow.more_calls`, with the reason: the first line of the build evidence, of the refusal, or of where the correction comes from. A correction changes the candidate, so the final review it leads to is part of the same question. Without a yes, or without a terminal, `Unauthorized` is raised and the task goes to `PAUSED` at its checkpoint; `resume` asks again. Reviews that run side by side are counted before their threads start, so a question never comes from two threads. Refinement is not counted: it is asked for by name, before there is a scope.
+
+Progress lines say what kind of work they report: `[MODEL]` for a model call, with role, provider, model and purpose before it and verdict, seconds, changed files and the report path after it; `[MAVEN]` for Maven and the consumer script; `[FACTORY]` for everything else the controller does. The result line is built from the saved answer. Building, testing, parsing reports, Git, status, reports and cleanup call no model, and `test_local_work.py` holds them to that.
 
 ## Providers
 
@@ -58,6 +73,14 @@ To add a provider, implement its command construction, authentication check, out
 Output for people goes through `views.py` and `display.py`. Glow, Delta and Bat are used only when they are installed and the output is an interactive terminal. Redirected output, `--json`, `NO_COLOR` and `TERM=dumb` give plain text. The factory installs nothing unasked and changes no global Git or terminal configuration.
 
 A candidate exists only in the task state, so an editor does not show it as a change. For review in an editor, `scripts/factory.py` writes read-only copies of the changed files to `.ai-factory/local/ID/review/before` and `review/after` and starts the owner's chosen viewer on the two folders: IntelliJ IDEA's own folder comparison, `code --diff` per file for VS Code, or a custom command. The factory renders nothing itself and requires no editor; the terminal diff remains the default. The copies are views. The candidate hash, the exported diff and every approval binding are computed from the task state, so editing a copy cannot change what was verified or what is approved. The viewer is offered before the final approval and is a `[display]` setting, outside the policy hash.
+
+## Local commit
+
+`scripts/httpkt_factory/commit.py` turns a completed task into one commit on the branch `factory/<ID>`. It reads the baseline commit and the candidate's files from the task state, builds the tree in a temporary index (`read-tree`, `hash-object`, `update-index --cacheinfo`, `write-tree`, `commit-tree`) and creates the branch with `update-ref`, which fails if the branch has appeared in the meantime. The working tree, the owner's index and the IDE worktree are neither read nor written.
+
+Before anything is written it checks that the task is completed, that the archived final approval names the stored candidate, its exported diff, the baseline commit and a fingerprint the stored manifest still produces, and that every file of that manifest is what the baseline commit holds. The last check is what makes the commit the verified candidate: the build checks ran on the owner's working tree, and only when that was the commit itself is the commit plus the candidate what they ran on. An existing `factory/<ID>` counts as that commit only when its tip has the baseline commit as its one parent and holds exactly the candidate's files; anything else is refused and left alone. A candidate committed elsewhere is found by its `Factory-Candidate` trailer. The message is generated from the task, never by a model. Nothing is merged or pushed, and afterwards the IDE worktree is retired through the same check as its manual removal.
+
+The module is outside the policy hash. The owner authorizes the Git mutation by typing the command and confirming it, or by answering `c` at the final approval.
 
 ## IDE worktree
 

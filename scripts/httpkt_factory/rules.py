@@ -116,6 +116,16 @@ class Rules:
         the only approval before the final one."""
         return not self.registered or self.cfg["pipelines"][self.pipeline].get("plan", True)
 
+    def security_review(self):
+        """Whether an independent security reviewer also reads the plan and the final candidate.
+
+        It follows the risk the refinement settled, which the scope approval binds, so security work needs no
+        pipeline of its own. A retired pipeline configured with extra_security_review still has it for every task.
+        """
+        risk = (self.data.get("refinement") or {}).get("risk")
+        return bool(self.registered and (self.cfg["pipelines"][self.pipeline].get("extra_security_review")
+                                         or risk in {"security", "deep"}))
+
     def prepare(self, *, write=True):
         if self.data["stage"] == "COMPLETED":
             if "plan" in self.data:
@@ -200,7 +210,7 @@ class Rules:
             value.update(plan_hash=self.data["plan"]["sha256"],
                          re_reviews={k: v["artifact"]["sha256"] for k, v in self.current_reviews(self.data.get("plan_review_round", "rereview")).items()})
         if kind == "final":
-            if self.registered and self.cfg["pipelines"][self.pipeline].get("extra_security_review"):
+            if self.security_review():
                 security = self.data["security_final_review"]
                 require(security["binding"] == {**self.binding(diff=True), "stage": "final-review"}
                         and security["verdict"] == "APPROVED", "Final security review is stale")
