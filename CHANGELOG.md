@@ -6,7 +6,8 @@ patch release (the last number) never changes a public signature.
 ## 1.2.0 (not released yet)
 
 Additions and one fix. Code written against 1.1.x compiles and runs unchanged, except for the
-star-import case noted below.
+star-import case and subclasses of `HttpException` that declare their own `headers` property or
+`header(String)` function, both noted below.
 
 ### Added
 
@@ -17,6 +18,15 @@ star-import case noted below.
 - Note: a file that star-imports both `io.github.httpkt.dsl.*` and `io.github.httpkt.functions.*`
   and uses `HttpKt` must now import one of them explicitly, as it already must for
   `Authorization` and `defaultObjectMapper`.
+- **Response headers on `HttpException`** in `httpkt-functions`. Use `e.header("Retry-After")`
+  for the first value (case-insensitive) or `e.headers.allValues(name)` for all values.
+  Regular requests and `downloadFile` expose the final response headers, including after
+  a 401 retry. Header values stay out of exception messages, `toString()` and Java serialization.
+  Exceptions created directly with a constructor have empty headers.
+  Recompile callers built against 1.1.x to get headers from inline calls such as `get` and
+  `post`. Calls to `downloadFile` pick up the change immediately.
+- A subclass of `HttpException` that declares its own `headers` property or `header(String)`
+  function must rename it because the new members are final.
 - **`head()`** in `httpkt-dsl` sends a HEAD request, written like `get()`:
   `http.head("/orders/{id}", 42)`. It returns the response for every status, so you can check
   that a resource exists or read headers such as `ETag` without downloading a body. Like GET, it

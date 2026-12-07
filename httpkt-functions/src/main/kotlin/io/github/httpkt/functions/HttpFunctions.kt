@@ -181,7 +181,7 @@ fun RequestConfig.downloadFile(
         )
         val status = response.statusCode()
         if (status !in 200..299) {
-            throw statusException(status, readErrorBody(partial, response.responseCharset()), objectMapper)
+            throw statusException(status, readErrorBody(partial, response.responseCharset()), objectMapper, response.headers())
         }
         Files.move(partial, target, StandardCopyOption.REPLACE_EXISTING)
         return destination
@@ -295,7 +295,7 @@ internal fun <B> RequestConfig.send(
 internal inline fun <reified T> HttpResponse<ByteArray>.bodyAs(objectMapper: ObjectMapper): T {
     val status = statusCode()
     if (status !in 200..299) {
-        throw statusException(status, String(body(), responseCharset()), objectMapper)
+        throw statusException(status, String(body(), responseCharset()), objectMapper, headers())
     }
     if (T::class == ByteArray::class) {
         // Only 204 means "nothing there"; an empty 200 is a real, empty file.
@@ -327,11 +327,17 @@ private fun readErrorBody(file: Path, charset: Charset): String = runCatching {
     }
 }.getOrDefault("")
 
+// The statusException overloads keep their signatures once released: inline callers compiled
+// against an earlier version have them built in (the 2-argument one since 1.0, the 3-argument one
+// since 1.1, the 4-argument one since 1.2). Code inlined before 1.2 gets exceptions without headers.
+@PublishedApi
+internal fun statusException(status: Int, body: String, objectMapper: ObjectMapper, headers: HttpHeaders): HttpException =
+    statusException(status, body, objectMapper).also { it.headers = headers }
+
 @PublishedApi
 internal fun statusException(status: Int, body: String, objectMapper: ObjectMapper): HttpException =
     statusException(status, body).also { it.objectMapper = objectMapper }
 
-// Kept with this signature: code compiled against 1.0 has the inline callers of it built in.
 @PublishedApi
 internal fun statusException(status: Int, body: String): HttpException = when (status) {
     in 400..499 -> HttpClientException(status, body)

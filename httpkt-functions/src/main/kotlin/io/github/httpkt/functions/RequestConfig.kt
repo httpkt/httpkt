@@ -8,6 +8,7 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpClient
+import java.net.http.HttpHeaders
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 
@@ -31,7 +32,31 @@ open class HttpException(
      * A JSON value deserialized to `null` throws [IllegalStateException] when [T] is non-nullable.
      */
     inline fun <reified T> bodyAs(): T = body.asType(objectMapper)
+
+    // Keep potentially sensitive response headers out of Java serialization.
+    @Transient
+    private var storedHeaders: HttpHeaders? = null
+
+    /**
+     * The headers of the response that caused this exception, for example `Retry-After` or
+     * `WWW-Authenticate`. Empty for exceptions built directly with a constructor.
+     * Java serialization omits these headers.
+     *
+     * Header values may be sensitive (`Set-Cookie`, tokens in custom headers). They are never part
+     * of [message] or [toString]; do not log them wholesale either.
+     */
+    var headers: HttpHeaders
+        get() = storedHeaders ?: noHeaders
+        internal set(value) {
+            storedHeaders = value
+        }
+
+    /** The first value of the response header [name] (case-insensitive), or `null`. */
+    fun header(name: String): String? = headers.firstValue(name).orElse(null)
 }
+
+/** The headers of an exception that was not built from a response. */
+private val noHeaders: HttpHeaders = HttpHeaders.of(emptyMap()) { _, _ -> true }
 
 /**
  * Client faults - HTTP 400..499
