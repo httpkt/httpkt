@@ -471,7 +471,15 @@ http.post("/webhooks") {
 ```
 
 - `header(...)` and `defaultHeaders` reject `Content-Type` and `Authorization` (`IllegalArgumentException`), so a request can never carry two values. Use `contentType(...)` and `authorization`, `bearerToken` or `basicAuth`.
-- `GET` and `DELETE` reject a body (`IllegalStateException`) before anything is sent.
+- `GET`, `HEAD` and `DELETE` reject a body (`IllegalStateException`) before anything is sent.
+
+`head` checks that a resource exists or reads its headers without downloading a body:
+
+```kotlin
+val response = http.head("/orders/{id}", 42) { header("Accept", "application/json") }
+response.statusCode()                                          // 200, or 404 without throwing
+response.header("ETag")                                        // "\"v7\""
+```
 
 Repeated conventions become your own DSL words, as plain extension functions:
 
@@ -483,7 +491,7 @@ http.get("/orders") { tenant("acme") }
 
 ### httpkt-dsl: reading a response
 
-`get`, `post`, `put`, `patch` and `delete` return the response whatever its status. How you read it decides what happens:
+`get`, `head`, `post`, `put`, `patch` and `delete` return the response whatever its status. How you read it decides what happens:
 
 | Call | 2xx behavior | Non-2xx behavior |
 | --- | --- | --- |

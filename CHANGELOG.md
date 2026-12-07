@@ -17,6 +17,10 @@ star-import case noted below.
 - Note: a file that star-imports both `io.github.httpkt.dsl.*` and `io.github.httpkt.functions.*`
   and uses `HttpKt` must now import one of them explicitly, as it already must for
   `Authorization` and `defaultObjectMapper`.
+- **`head()`** in `httpkt-dsl` sends a HEAD request, written like `get()`:
+  `http.head("/orders/{id}", 42)`. It returns the response for every status, so you can check
+  that a resource exists or read headers such as `ETag` without downloading a body. Like GET, it
+  rejects `body`, `json` and `form` with `IllegalStateException` before anything is sent.
 
 ### Fixed
 
