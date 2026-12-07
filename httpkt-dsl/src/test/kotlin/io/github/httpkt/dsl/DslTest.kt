@@ -1316,6 +1316,101 @@ class DslTest {
         )
     }
 
+    @Test
+    internal fun `head sends HEAD without body or Content-Type and returns status and headers`() {
+        wiremock.stubFor(head(urlEqualTo("/orders/42?include=summary"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("ETag", "\"v7\"")))
+
+        val http = HttpClientDsl("http://localhost:${wiremock.port()}")
+        val response = http.head("/orders/{id}", 42) {
+            queryParam("include", "summary")
+            header("Accept", "application/json")
+        }
+
+        assertEquals(200, response.statusCode())
+        assertEquals("\"v7\"", response.header("ETag"))
+        assertEquals("", response.body())
+        wiremock.verify(
+            1,
+            headRequestedFor(urlEqualTo("/orders/42?include=summary"))
+                .withHeader("Accept", equalTo("application/json"))
+                .withoutHeader("Content-Type"),
+        )
+        val recorded = wiremock.findAll(headRequestedFor(urlEqualTo("/orders/42?include=summary")))
+        assertEquals(1, recorded.size)
+        assertEquals(0, recorded.single().body.size)
+    }
+
+    @Test
+    internal fun `head returns non-2xx status without throwing`() {
+        wiremock.stubFor(head(urlEqualTo("/orders/999"))
+            .willReturn(aResponse().withStatus(404)))
+
+        val http = HttpClientDsl("http://localhost:${wiremock.port()}")
+        val response = http.head("/orders/{id}", 999)
+
+        assertEquals(404, response.statusCode())
+        wiremock.verify(1, headRequestedFor(urlEqualTo("/orders/999")))
+    }
+
+    @Test
+    internal fun `head rejects body, json and form before sending`() {
+        var authCalls = 0
+        val http = HttpClientDsl("http://localhost:${wiremock.port()}")
+
+        val bodyError = assertFailsWith<IllegalStateException> {
+            http.head("/head-with-body") {
+                body("raw", "text/plain")
+            }
+        }
+        val jsonError = assertFailsWith<IllegalStateException> {
+            http.head("/head-with-body") {
+                authorization { authCalls++; "Bearer tok-1" }
+                json(mapOf("x" to 1))
+            }
+        }
+        val formError = assertFailsWith<IllegalStateException> {
+            http.head("/head-with-body") {
+                form("a" to "b")
+            }
+        }
+
+        assertEquals("HEAD requests cannot have a body", bodyError.message)
+        assertEquals("HEAD requests cannot have a body", jsonError.message)
+        assertEquals("HEAD requests cannot have a body", formError.message)
+        assertEquals(0, authCalls)
+        wiremock.verify(0, headRequestedFor(urlEqualTo("/head-with-body")))
+    }
+
+    @Test
+    internal fun `head resends once after 401 with CachedAuthorization`() {
+        wiremock.stubFor(head(urlEqualTo("/head-secure")).inScenario("head-401")
+            .whenScenarioStateIs(STARTED)
+            .willReturn(aResponse().withStatus(401))
+            .willSetStateTo("refreshed"))
+        wiremock.stubFor(head(urlEqualTo("/head-secure")).inScenario("head-401")
+            .whenScenarioStateIs("refreshed")
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("X-Check", "ok")))
+
+        var fetches = 0
+        val http = HttpClientDsl(
+            baseUrl = "http://localhost:${wiremock.port()}",
+            authorization = CachedAuthorization { "Bearer tok-${++fetches}" },
+        )
+
+        val response = http.head("/head-secure")
+
+        assertEquals(200, response.statusCode())
+        assertEquals("ok", response.header("X-Check"))
+        assertEquals(2, fetches)
+        wiremock.verify(1, headRequestedFor(urlEqualTo("/head-secure")).withHeader("Authorization", equalTo("Bearer tok-1")))
+        wiremock.verify(1, headRequestedFor(urlEqualTo("/head-secure")).withHeader("Authorization", equalTo("Bearer tok-2")))
+    }
+
     private fun fakeRequest(
         methodValue: String?,
         uriValue: java.net.URI?,

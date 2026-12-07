@@ -37,7 +37,7 @@ independent of each other.
 
 ### DSL module
 
-`HttpClientExtensions.kt`: `HttpClientDsl.get/post/put/patch/delete` (member functions)
+`HttpClientExtensions.kt`: `HttpClientDsl.get/head/post/put/patch/delete` (member functions)
 → `UriExpander.expand` (`internal`)
 → receiver configuration on `RequestDsl`
 → `RequestDsl.exchange`
@@ -60,7 +60,7 @@ independent of each other.
 - The default `ObjectMapper` is the shared `dslObjectMapper` (Kotlin module and Java time
   registered). `defaultObjectMapper()` returns a copy of it for callers to adjust; never
   reconfigure the shared instance.
-- GET and DELETE reject a body (`json`, `form` or `body`) with `IllegalStateException` before sending;
+- GET, HEAD and DELETE reject a body (`json`, `form` or `body`) with `IllegalStateException` before sending;
   POST, PUT and PATCH allow a body.
 - `Authorization` is a `fun interface` (`Authorization.kt`): `headerValue()` returns the
   full header value and is called in `exchange`, once per sent request, never when the
@@ -104,7 +104,7 @@ independent of each other.
 - `bodyAsOrNull<T>()` returns `null` for a `404` and otherwise behaves as `bodyAs<T?>()`.
 - `HttpResponse<*>.header(name)` returns the first value or `null`; `HttpResponse<String>.toStatusException()`
   builds the exception `bodyAs` would throw (method, uri and the client's mapper included).
-- `get/post/put/patch/delete` return the `HttpResponse<String>` for every HTTP status without
+- `get/head/post/put/patch/delete` return the `HttpResponse<String>` for every HTTP status without
   throwing. `bodyAs<T>()` throws `HttpStatusException` when the status is
   outside `200..299`, returns `Unit` when `T` is `Unit`, returns the raw text unparsed when
   `T` is `String` (empty and blank text included; `String?` gives `null` only for an empty body),
@@ -209,10 +209,10 @@ scripts/test-consumers.sh
 
 The tests are JUnit Jupiter tests executed by Surefire. Both HTTP modules start
 WireMock on dynamic local ports; they require no external API credentials or Docker.
-`DslTest` has 58 tests, `DslUsageExamplesTest` has 11, `FooHttpClientTest` has 36,
+`DslTest` has 62 tests, `DslUsageExamplesTest` has 11, `FooHttpClientTest` has 36,
 `FunctionsUsageExamplesTest` has 10, and `RequestConfigTest` has 14. Each module also has an
 `examples` test package with `ShopExampleTest` (7 in the DSL module, 8 in the functions module)
-and `MaskinportenExampleTest` (2 each), and `KotlinMetadataTest` (1 each): 79 + 71 = 150 tests. The code between the `// README:`
+and `MaskinportenExampleTest` (2 each), and `KotlinMetadataTest` (1 each): 83 + 71 = 154 tests. The code between the `// README:`
 markers in the `examples` packages is what the README's web shop and Maskinporten sections show,
 and the two `*UsageExamplesTest` classes are the source of its smaller reference examples. When
 one changes, change the other in the same commit. The examples live in their own package so they
