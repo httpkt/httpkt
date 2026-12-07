@@ -171,10 +171,18 @@ internal class HttpExceptionHeadersTest {
             HttpServerException::class.java.declaredConstructors.map { it.parameterTypes.toList() },
         )
 
-        val getHeadersMethod = HttpException::class.java.getMethod("getHeaders")
-        assertTrue(Modifier.isPublic(getHeadersMethod.modifiers))
-        val headerMethod = HttpException::class.java.getMethod("header", String::class.java)
-        assertTrue(Modifier.isPublic(headerMethod.modifiers))
+        val facade = Class.forName("io.github.httpkt.functions.RequestConfigKt")
+        val getHeadersMethod = facade.getMethod("getHeaders", HttpException::class.java)
+        assertTrue(Modifier.isPublic(getHeadersMethod.modifiers) && Modifier.isStatic(getHeadersMethod.modifiers))
+        assertEquals(HttpHeaders::class.java, getHeadersMethod.returnType)
+        val headerMethod = facade.getMethod("header", HttpException::class.java, String::class.java)
+        assertTrue(Modifier.isPublic(headerMethod.modifiers) && Modifier.isStatic(headerMethod.modifiers))
+        assertEquals(String::class.java, headerMethod.returnType)
+        assertTrue(HttpException::class.java.declaredMethods.none {
+            (Modifier.isPublic(it.modifiers) || Modifier.isProtected(it.modifiers)) &&
+                ((it.name == "getHeaders" && it.parameterCount == 0) ||
+                    (it.name == "header" && it.parameterTypes.contentEquals(arrayOf(String::class.java))))
+        })
         assertTrue(HttpException::class.java.methods.none { it.name == "setHeaders" })
 
         val getObjectMapperMethod = HttpException::class.java.getMethod("getObjectMapper")

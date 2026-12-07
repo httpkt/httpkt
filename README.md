@@ -535,7 +535,7 @@ val xml: String = shop.post(
 )
 ```
 
-A status outside `2xx` throws `HttpClientException` (`4xx`), `HttpServerException` (`5xx`) or `HttpException` (anything else). All three carry `status` and `body`, and `e.bodyAs<ShopError>()` reads the body as your error type.
+A status outside `2xx` throws `HttpClientException` (`4xx`), `HttpServerException` (`5xx`) or `HttpException` (anything else). All three carry `status` and `body`, and `e.bodyAs<ShopError>()` reads the body as your error type. `e.header("Retry-After")` gives the first value of a response header (case-insensitive) and `e.headers` all of them; both are extensions in `io.github.httpkt.functions`, and from Java they are `RequestConfigKt.header(e, name)` and `RequestConfigKt.getHeaders(e)`. A subclass's own member of the same name wins in Kotlin, so read through a reference typed as `HttpException` there.
 
 ### httpkt-functions: header defaults and precedence
 

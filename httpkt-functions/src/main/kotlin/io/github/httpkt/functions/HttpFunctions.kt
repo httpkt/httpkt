@@ -332,7 +332,7 @@ private fun readErrorBody(file: Path, charset: Charset): String = runCatching {
 // since 1.1, the 4-argument one since 1.2). Code inlined before 1.2 gets exceptions without headers.
 @PublishedApi
 internal fun statusException(status: Int, body: String, objectMapper: ObjectMapper, headers: HttpHeaders): HttpException =
-    statusException(status, body, objectMapper).also { it.headers = headers }
+    statusException(status, body, objectMapper).also { it.storedHeaders = headers }
 
 @PublishedApi
 internal fun statusException(status: Int, body: String, objectMapper: ObjectMapper): HttpException =

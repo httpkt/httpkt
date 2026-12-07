@@ -33,30 +33,41 @@ open class HttpException(
      */
     inline fun <reified T> bodyAs(): T = body.asType(objectMapper)
 
-    // Keep potentially sensitive response headers out of Java serialization.
+    // Keep potentially sensitive response headers out of Java serialization. Internal, so its
+    // accessors are module-mangled and cannot clash with members of a subclass compiled against
+    // 1.1.x; read the headers through the [headers] and [header] extensions.
     @Transient
-    private var storedHeaders: HttpHeaders? = null
-
-    /**
-     * The headers of the response that caused this exception, for example `Retry-After` or
-     * `WWW-Authenticate`. Empty for exceptions built directly with a constructor.
-     * Java serialization omits these headers.
-     *
-     * Header values may be sensitive (`Set-Cookie`, tokens in custom headers). They are never part
-     * of [message] or [toString]; do not log them wholesale either.
-     */
-    var headers: HttpHeaders
-        get() = storedHeaders ?: noHeaders
-        internal set(value) {
-            storedHeaders = value
-        }
-
-    /** The first value of the response header [name] (case-insensitive), or `null`. */
-    fun header(name: String): String? = headers.firstValue(name).orElse(null)
+    internal var storedHeaders: HttpHeaders? = null
 }
 
 /** The headers of an exception that was not built from a response. */
 private val noHeaders: HttpHeaders = HttpHeaders.of(emptyMap()) { _, _ -> true }
+
+/**
+ * The headers of the response that caused this exception, for example `Retry-After` or
+ * `WWW-Authenticate`. Never `null`; empty for exceptions built directly with a constructor.
+ * Java serialization omits these headers.
+ *
+ * Header values may be sensitive (`Set-Cookie`, tokens in custom headers). They are never part
+ * of the exception's message or `toString()`; do not log them wholesale either.
+ *
+ * This is an extension, not a member, so subclasses written for 1.1.x keep working. A subclass
+ * that declares its own `headers` member wins in Kotlin when called through the subclass type;
+ * use a reference typed as [HttpException] to reach this one. From Java:
+ * `HttpHeaders headers = RequestConfigKt.getHeaders(e);`
+ */
+val HttpException.headers: HttpHeaders
+    get() = storedHeaders ?: noHeaders
+
+/**
+ * The first value of the response header [name] (case-insensitive), or `null`.
+ *
+ * This is an extension, not a member, so subclasses written for 1.1.x keep working. A subclass
+ * that declares its own `header(String)` wins in Kotlin when called through the subclass type;
+ * use a reference typed as [HttpException] to reach this one. From Java:
+ * `String retryAfter = RequestConfigKt.header(e, "Retry-After");`
+ */
+fun HttpException.header(name: String): String? = headers.firstValue(name).orElse(null)
 
 /**
  * Client faults - HTTP 400..499

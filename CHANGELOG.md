@@ -6,8 +6,7 @@ patch release (the last number) never changes a public signature.
 ## 1.2.0 (not released yet)
 
 Additions and one fix. Code written against 1.1.x compiles and runs unchanged, except for the
-star-import case and subclasses of `HttpException` that declare their own `headers` property or
-`header(String)` function, both noted below.
+star-import case noted below.
 
 ### Added
 
@@ -25,8 +24,16 @@ star-import case and subclasses of `HttpException` that declare their own `heade
   Exceptions created directly with a constructor have empty headers.
   Recompile callers built against 1.1.x to get headers from inline calls such as `get` and
   `post`. Calls to `downloadFile` pick up the change immediately.
-- A subclass of `HttpException` that declares its own `headers` property or `header(String)`
-  function must rename it because the new members are final.
+- `headers` and `header(name)` are extensions in `io.github.httpkt.functions`, not members, so
+  subclasses of `HttpException` built against 1.1.x keep compiling and running, including those
+  that declare their own `headers`, `getHeaders()` or `header(String)`. In Kotlin, such a
+  subclass's own member takes precedence when called through the subclass type; use a reference
+  typed as `HttpException` to read the response headers. Java callers use
+  `RequestConfigKt.getHeaders(e)` and `RequestConfigKt.header(e, "Retry-After")`.
+- Tests: the reflection checks in `HttpExceptionHeadersTest` now look for the static accessors on
+  `RequestConfigKt` and assert that `HttpException` declares no `getHeaders()` or
+  `header(String)`. `HttpExceptionSubclassCompatibilityTest` compiles subclasses with their own
+  header methods and runs subclasses compiled against the 1.1.2 shape.
 - **`head()`** in `httpkt-dsl` sends a HEAD request, written like `get()`:
   `http.head("/orders/{id}", 42)`. It returns the response for every status, so you can check
   that a resource exists or read headers such as `ETag` without downloading a body. Like GET, it
