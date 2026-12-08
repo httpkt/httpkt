@@ -12,6 +12,7 @@ import subprocess
 from . import commit
 from .core import Blocked, FactoryError, INTERRUPTED, State, identity
 from .display import effort_text
+from .metrics import benchmark, benchmark_lines
 from .timing import read_timing
 
 
@@ -674,6 +675,11 @@ def approved_text(flow, kind):
             + (f" Still valid: {' and '.join(kept)} approval." if kept else ""))
 
 
+def measurements(flow, info):
+    """The task's measurements for comparing Factory versions, from the same state as the report."""
+    return benchmark(flow.data, info["timing"], candidate(flow), changes)
+
+
 def report_markdown(flow, info, *, verbose=False):
     data = flow.data
     lines = [f"# {info['id']} · {info['title']}".rstrip(" ·"), "",
@@ -704,6 +710,7 @@ def report_markdown(flow, info, *, verbose=False):
         lines += [f"| {r['stage']} | {r['role']} | {r['provider']} / {r.get('model') or r['requested_model']} | "
                   f"{r.get('seconds') or 0:.0f} | {r.get('failure_kind') or r.get('failure') or r.get('verdict', '')} |"
                   for r in data["runs"]]
+    lines += ["", "## Measurements", "", *benchmark_lines(measurements(flow, info))]
     lines += ["", "## Build checks", ""]
     if data.get("gates"):
         lines += ["| Check | Result | Tests | Evidence |", "| --- | --- | ---: | --- |"]

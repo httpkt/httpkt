@@ -761,7 +761,8 @@ def main(argv=None, root=ROOT, *, session=None, chained=False):
                 text = views.report_markdown(flow, info, verbose=verbose)
                 saved = (state.directory / flow.artifact("REPORT.md", text)["path"]).relative_to(root).as_posix()
                 if args.json:
-                    emit({**info, "technical": views.technical(flow), "runs": flow.data["runs"],
+                    emit({**info, "technical": views.technical(flow), "benchmark": views.measurements(flow, info),
+                          "runs": flow.data["runs"],
                           "gates": flow.data["gates"], "events": flow.data["events"], "report": saved})
                 else:
                     screen.markdown(text)

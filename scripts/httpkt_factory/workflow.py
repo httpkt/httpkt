@@ -13,12 +13,15 @@ import time
 from .core import (Blocked, FactoryError, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity, json_sha, now, offered, profile,
                    read_manifest, require, safe_path, sha, snapshot, tree_signature, write_json)
 from .display import effort_text
+from .metrics import engine_identity
 from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
                      validate_edit_changes, validate_refinement)
 from .providers import ProcessFailure, SCHEMA, failure_kind, redact
 from .quality import Quality
 from .rules import Rules, phase1, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .timing import TaskTimer
+
+engine_identity()  # computed now, so it names the code this process loaded, not a later edit
 
 
 class Rejected(Blocked):
@@ -491,7 +494,7 @@ class Workflow(Rules):
               + (f" · {len(prompt.encode())} B" if self.verbose else ""), flush=True)
         record = {"stage": stage, "role": assigned, "slot": role, "provider": model["provider"], "requested_model": model["model"],
                   "effort": model.get("effort"), "started_at": start, "artifact_directory": label,
-                  "binding": binding, "prompt_bytes": len(prompt.encode())}
+                  "binding": binding, "prompt_bytes": len(prompt.encode()), "engine": engine_identity()}
         try:
             result = self.providers.invoke(role, model, prompt, work, schema)
             for stream in ("stdout", "stderr"):

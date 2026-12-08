@@ -23,9 +23,13 @@ class TaskTimer:
         if active:
             timing["active_seconds"] += elapsed(active["since"], monotonic())
 
+    def _timing(self):
+        # Waits are counted from the start of a new timing only: an older timing keeps an unknown total.
+        return self.state.data.setdefault("timing", {"active_seconds": 0.0, "extra_call_wait_seconds": 0.0})
+
     @contextmanager
     def work(self):
-        timing = self.state.data.setdefault("timing", {"active_seconds": 0.0})
+        timing = self._timing()
         timing.pop("extra_calls_since", None)
         try:
             self._start(timing)
@@ -35,12 +39,14 @@ class TaskTimer:
             self.state.save()
 
     def confirm_extra_calls(self, confirm):
-        timing = self.state.data.setdefault("timing", {"active_seconds": 0.0})
+        timing = self._timing()
         working = "active" in timing
         self._stop(timing)
-        timing["extra_calls_since"] = wall_time()
+        timing["extra_calls_since"] = asked = wall_time()
         self.state.save()
         approved = confirm()
+        if "extra_call_wait_seconds" in timing:
+            timing["extra_call_wait_seconds"] += elapsed(asked, wall_time())
         if approved:
             timing.pop("extra_calls_since")
             if working:
