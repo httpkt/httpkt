@@ -8,6 +8,7 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpClient
+import java.net.http.HttpHeaders
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 
@@ -31,7 +32,42 @@ open class HttpException(
      * A JSON value deserialized to `null` throws [IllegalStateException] when [T] is non-nullable.
      */
     inline fun <reified T> bodyAs(): T = body.asType(objectMapper)
+
+    // Keep potentially sensitive response headers out of Java serialization. Internal, so its
+    // accessors are module-mangled and cannot clash with members of a subclass compiled against
+    // 1.1.x; read the headers through the [headers] and [header] extensions.
+    @Transient
+    internal var storedHeaders: HttpHeaders? = null
 }
+
+/** The headers of an exception that was not built from a response. */
+private val noHeaders: HttpHeaders = HttpHeaders.of(emptyMap()) { _, _ -> true }
+
+/**
+ * The headers of the response that caused this exception, for example `Retry-After` or
+ * `WWW-Authenticate`. Never `null`; empty for exceptions built directly with a constructor.
+ * Java serialization omits these headers.
+ *
+ * Header values may be sensitive (`Set-Cookie`, tokens in custom headers). They are never part
+ * of the exception's message or `toString()`; do not log them wholesale either.
+ *
+ * This is an extension, not a member, so subclasses written for 1.1.x keep working. A subclass
+ * that declares its own `headers` member wins in Kotlin when called through the subclass type;
+ * use a reference typed as [HttpException] to reach this one. From Java:
+ * `HttpHeaders headers = RequestConfigKt.getHeaders(e);`
+ */
+val HttpException.headers: HttpHeaders
+    get() = storedHeaders ?: noHeaders
+
+/**
+ * The first value of the response header [name] (case-insensitive), or `null`.
+ *
+ * This is an extension, not a member, so subclasses written for 1.1.x keep working. A subclass
+ * that declares its own `header(String)` wins in Kotlin when called through the subclass type;
+ * use a reference typed as [HttpException] to reach this one. From Java:
+ * `String retryAfter = RequestConfigKt.header(e, "Retry-After");`
+ */
+fun HttpException.header(name: String): String? = headers.firstValue(name).orElse(null)
 
 /**
  * Client faults - HTTP 400..499
@@ -157,6 +193,22 @@ data class RequestConfig(
         return URI.create("${baseUri.scheme}://$userInfoPrefix${baseUri.host}$portSuffix$combinedPath$combinedQuery$fragmentSuffix")
     }
 }
+
+/**
+ * The name to use for [RequestConfig] in new code: a client for one HTTP API. The calls are the
+ * same extension functions: [get], [getOrNull], [post], [put], [patch], [delete], [exchange] and
+ * [downloadFile].
+ *
+ * ```
+ * val shop = HttpKt("https://api.shop.example")
+ * val order: Order = shop.get("/orders/{id}", pathParams = mapOf("id" to "o-1"))
+ * ```
+ *
+ * It is a type alias for the same class, so the two names can be mixed freely, `copy()` returns a
+ * [RequestConfig], and `toString()` and error messages still say `RequestConfig`. Java code sees
+ * only `RequestConfig`.
+ */
+typealias HttpKt = RequestConfig
 
 private val absoluteUrl = Regex("^(([A-Za-z][A-Za-z0-9+.-]*:)?//|https?:)", RegexOption.IGNORE_CASE)
 

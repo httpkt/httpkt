@@ -3,7 +3,50 @@
 All notable changes to httpkt. Versions follow [semantic versioning](https://semver.org/): a
 patch release (the last number) never changes a public signature.
 
-## 1.1.2 (not released yet)
+## 1.2.0 (not released yet)
+
+Additions and one fix. Code written against 1.1.x compiles and runs unchanged, except for the
+star-import case noted below.
+
+### Added
+
+- **`HttpKt`** is the new name for `RequestConfig` in `httpkt-functions`: `val shop = HttpKt("https://api.shop.example")`.
+  It is a type alias, so both names work and can be mixed, just like `HttpKt` in `httpkt-dsl`.
+  `RequestConfig` keeps its name, constructor, `toString()` and error messages, and Java callers
+  keep using `RequestConfig`.
+- Note: a file that star-imports both `io.github.httpkt.dsl.*` and `io.github.httpkt.functions.*`
+  and uses `HttpKt` must now import one of them explicitly, as it already must for
+  `Authorization` and `defaultObjectMapper`.
+- **Response headers on `HttpException`** in `httpkt-functions`. Use `e.header("Retry-After")`
+  for the first value (case-insensitive) or `e.headers.allValues(name)` for all values.
+  Regular requests and `downloadFile` expose the final response headers, including after
+  a 401 retry. Header values stay out of exception messages, `toString()` and Java serialization.
+  Exceptions created directly with a constructor have empty headers.
+  Recompile callers built against 1.1.x to get headers from inline calls such as `get` and
+  `post`. Calls to `downloadFile` pick up the change immediately.
+- `headers` and `header(name)` are extensions in `io.github.httpkt.functions`, not members, so
+  subclasses of `HttpException` built against 1.1.x keep compiling and running, including those
+  that declare their own `headers`, `getHeaders()` or `header(String)`. In Kotlin, such a
+  subclass's own member takes precedence when called through the subclass type; use a reference
+  typed as `HttpException` to read the response headers. Java callers use
+  `RequestConfigKt.getHeaders(e)` and `RequestConfigKt.header(e, "Retry-After")`.
+- Tests: the reflection checks in `HttpExceptionHeadersTest` now look for the static accessors on
+  `RequestConfigKt` and assert that `HttpException` declares no `getHeaders()` or
+  `header(String)`. `HttpExceptionSubclassCompatibilityTest` compiles subclasses with their own
+  header methods and runs subclasses compiled against the 1.1.2 shape.
+- **`head()`** in `httpkt-dsl` sends a HEAD request, written like `get()`:
+  `http.head("/orders/{id}", 42)`. It returns the response for every status, so you can check
+  that a resource exists or read headers such as `ETag` without downloading a body. Like GET, it
+  rejects `body`, `json` and `form` with `IllegalStateException` before anything is sent.
+
+### Fixed
+
+- `form(...)` on a GET or DELETE request in `httpkt-dsl` is rejected before its fields are read. It
+  threw the same `IllegalStateException` before, but only after iterating and stringifying every
+  field value, so a lazy or single-use `Iterable` was consumed by a request that was never sent.
+  `json(...)` already checked first. POST, PUT and PATCH are unchanged.
+
+## 1.1.2 (2026-12-04)
 
 ### Fixed
 

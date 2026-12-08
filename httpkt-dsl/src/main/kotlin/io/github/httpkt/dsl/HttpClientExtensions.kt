@@ -8,8 +8,8 @@ import java.net.http.HttpResponse
 import java.time.Duration
 
 /**
- * A client for one API: a base URL plus what every request to it shares. Each of [get], [post],
- * [put], [patch] and [delete] sends one request and returns the JDK's own `HttpResponse<String>`;
+ * A client for one API: a base URL plus what every request to it shares. Each of [get], [head],
+ * [post], [put], [patch] and [delete] sends one request and returns the JDK's own `HttpResponse<String>`;
  * read it with [bodyAs], [bodyAsOrNull] or [header]. A client is safe to share between threads.
  *
  * ```
@@ -107,6 +107,14 @@ class HttpClientDsl(
     /** Sends a DELETE. Like GET it cannot have a body. Otherwise as [get]. */
     fun delete(path: String, vararg uriVariables: Any, configure: RequestDsl.() -> Unit = {}): HttpResponse<String> =
         send(HttpMethod.DELETE, path, uriVariables, configure)
+
+    /**
+     * Sends a HEAD, to check that a resource exists or read its headers without downloading a
+     * body. Like GET it cannot have a body, and the response body is empty. Read the result with
+     * `statusCode()`, `headers()` or [header]. Otherwise as [get].
+     */
+    fun head(path: String, vararg uriVariables: Any, configure: RequestDsl.() -> Unit = {}): HttpResponse<String> =
+        send(HttpMethod.HEAD, path, uriVariables, configure)
 
     private fun send(
         method: HttpMethod,

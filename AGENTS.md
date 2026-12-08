@@ -37,7 +37,7 @@ independent of each other.
 
 ### DSL module
 
-`HttpClientExtensions.kt`: `HttpClientDsl.get/post/put/patch/delete` (member functions)
+`HttpClientExtensions.kt`: `HttpClientDsl.get/head/post/put/patch/delete` (member functions)
 → `UriExpander.expand` (`internal`)
 → receiver configuration on `RequestDsl`
 → `RequestDsl.exchange`
@@ -60,7 +60,7 @@ independent of each other.
 - The default `ObjectMapper` is the shared `dslObjectMapper` (Kotlin module and Java time
   registered). `defaultObjectMapper()` returns a copy of it for callers to adjust; never
   reconfigure the shared instance.
-- GET and DELETE reject a body (`json`, `form` or `body`) with `IllegalStateException` before sending;
+- GET, HEAD and DELETE reject a body (`json`, `form` or `body`) with `IllegalStateException` before sending;
   POST, PUT and PATCH allow a body.
 - `Authorization` is a `fun interface` (`Authorization.kt`): `headerValue()` returns the
   full header value and is called in `exchange`, once per sent request, never when the
@@ -104,7 +104,7 @@ independent of each other.
 - `bodyAsOrNull<T>()` returns `null` for a `404` and otherwise behaves as `bodyAs<T?>()`.
 - `HttpResponse<*>.header(name)` returns the first value or `null`; `HttpResponse<String>.toStatusException()`
   builds the exception `bodyAs` would throw (method, uri and the client's mapper included).
-- `get/post/put/patch/delete` return the `HttpResponse<String>` for every HTTP status without
+- `get/head/post/put/patch/delete` return the `HttpResponse<String>` for every HTTP status without
   throwing. `bodyAs<T>()` throws `HttpStatusException` when the status is
   outside `200..299`, returns `Unit` when `T` is `Unit`, returns the raw text unparsed when
   `T` is `String` (empty and blank text included; `String?` gives `null` only for an empty body),
@@ -124,6 +124,11 @@ independent of each other.
   lazily on first `resolveUri`. `defaultHttpClient` (shared) and `mapper` are `internal`; `objectMapper`
   defaults to `defaultObjectMapper()`, a fresh copy per config. `toString()` prints header names
   only, never the authorization, and the url without user info and query.
+- `typealias HttpKt = RequestConfig` (in `RequestConfig.kt`, next to the class) is the
+  user-facing name, like the DSL module's `HttpKt`. It adds only Kotlin metadata; Java callers
+  see `RequestConfig`, and `toString()` and error messages keep saying `RequestConfig`. Renaming
+  the class would be a 2.0.0 change. A file that star-imports both modules' packages must import
+  one `HttpKt` explicitly, as for `Authorization` and `defaultObjectMapper`.
 - `resolveUri` rejects an absolute URL as `path` (same `relativePath` rule as the DSL module, with
   its own copy of the helper) and leaves the base path untouched for an empty path.
 - `Authorization` (`Authorization.kt`) is this module's own `fun interface`, deliberately
@@ -204,10 +209,10 @@ scripts/test-consumers.sh
 
 The tests are JUnit Jupiter tests executed by Surefire. Both HTTP modules start
 WireMock on dynamic local ports; they require no external API credentials or Docker.
-`DslTest` has 56 tests, `DslUsageExamplesTest` has 11, `FooHttpClientTest` has 36,
-`FunctionsUsageExamplesTest` has 10, and `RequestConfigTest` has 13. Each module also has an
+`DslTest` has 62 tests, `DslUsageExamplesTest` has 11, `FooHttpClientTest` has 36,
+`FunctionsUsageExamplesTest` has 10, and `RequestConfigTest` has 14. Each module also has an
 `examples` test package with `ShopExampleTest` (7 in the DSL module, 8 in the functions module)
-and `MaskinportenExampleTest` (2 each), and `KotlinMetadataTest` (1 each): 77 + 70 = 147 tests. The code between the `// README:`
+and `MaskinportenExampleTest` (2 each), and `KotlinMetadataTest` (1 each): 83 + 71 = 154 tests. The code between the `// README:`
 markers in the `examples` packages is what the README's web shop and Maskinporten sections show,
 and the two `*UsageExamplesTest` classes are the source of its smaller reference examples. When
 one changes, change the other in the same commit. The examples live in their own package so they
@@ -287,8 +292,10 @@ makes the jars carry Kotlin 1.9 metadata, which a Kotlin 1.9 compiler requires (
 carried 2.1 metadata and could not be compiled against from Kotlin 1.9). `KotlinMetadataTest` in
 each module guards this. `scripts/test-consumers.sh` also checks packaged jars in Kotlin 1.9.25
 and 2.1.10 consumers, verifies the expected 1.1.0 metadata failure, and runs a consumer compiled
-against 1.0.0 with the new jars. Do not raise either compiler setting just to use a newer
-language feature or stdlib API.
+against 1.0.0 with the new jars. It resolves from a private Maven repository under `target/`;
+with `HTTPKT_CONSUMER_CACHE` set to a directory, released third-party dependencies are kept
+there between runs, never the project's own artifacts. CI and the release script do not set it.
+Do not raise either compiler setting just to use a newer language feature or stdlib API.
 A compatibility check written in Java does not catch this: Java ignores Kotlin metadata.
 `mvn -Prelease -Dgpg.skip verify` builds everything except the signatures and is the way to
 check the profile without credentials.

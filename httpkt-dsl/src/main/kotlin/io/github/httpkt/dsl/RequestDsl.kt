@@ -24,6 +24,7 @@ internal enum class HttpMethod(val allowsBody: Boolean) {
     PUT(allowsBody = true),
     PATCH(allowsBody = true),
     DELETE(allowsBody = false),
+    HEAD(allowsBody = false),
 }
 
 /**
@@ -40,7 +41,8 @@ internal fun requireOrdinaryHeader(name: String, setWith: String) {
 }
 
 /**
- * The receiver of the block passed to [HttpClientDsl.get], [HttpClientDsl.post] and the others.
+ * The receiver of the block passed to [HttpClientDsl.get], [HttpClientDsl.head], [HttpClientDsl.post]
+ * and the others.
  * Everything here applies to that one request only. The block runs once, before the request is
  * sent, and an instance is not meant to be kept or shared.
  */
@@ -124,6 +126,7 @@ class RequestDsl internal constructor(
      * expanded as in [queryParam]: null is skipped, an `Iterable` or any array repeats the field.
      */
     fun form(vararg fields: Pair<String, Any?>) {
+        checkBodyAllowed() // before expanding fields, so a GET never iterates or stringifies values
         val encoded = fields
             .flatMap { (name, value) -> valuesOf(value).map { name to it } }
             .joinToString("&") { (name, value) -> "${formEncode(name)}=${formEncode(value)}" }

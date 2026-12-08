@@ -112,19 +112,29 @@ model = "gpt-6.2-sol"
 effort = "medium"
 instructions = "agents/orchestrator.md"
 
+# A pipeline is the steps a task goes through. There are two for new work: fast and standard.
+# Which provider, model and effort runs a role is set once per role under [roles.NAME] above, and is
+# the same in both. A pipeline never changes it.
+#
+# Standard: plan, two independent plan reviews and your plan approval before tests and code.
+# Work with security or deep risk also gets an independent security review of the plan and of the
+# final candidate. That follows the task's risk, so it needs no pipeline of its own.
 [pipelines.standard]
 workflow = "tdd"
 independence = "provider"
 
+# Fast: no plan stage. After you approve the specification: test writer, implementation writer and an
+# independent final review, with the same build checks and the same final approval. Low risk only.
 [pipelines.fast]
 workflow = "tdd"
 independence = "provider"
-[pipelines.fast.overrides.planner]
-effort = "medium"
-[pipelines.fast.overrides.tester]
-model = "gemini-4-hydrogen-medium"
+plan = false
 
+# Retired: not offered for new work, kept so a task already on one of them still runs as it was
+# approved. They are from before the security review followed the task's risk, and from when a
+# pipeline could carry its own model and effort.
 [pipelines.security]
+retired = true
 workflow = "tdd"
 independence = "provider"
 extra_security_review = true
@@ -134,6 +144,7 @@ effort = "high"
 model = "gemini-4-carbon-high"
 
 [pipelines.deep]
+retired = true
 workflow = "tdd"
 independence = "provider"
 extra_security_review = true
@@ -144,6 +155,7 @@ effort = "high"
 model = "gemini-4-carbon-high"
 
 [pipelines.medium-implementation]
+retired = true
 workflow = "tdd"
 [pipelines.medium-implementation.overrides.developer]
 effort = "medium"
@@ -158,6 +170,12 @@ diff = "auto"                 # auto | delta | plain
 syntax_highlighting = "auto"  # auto | never
 theme = "auto"                # auto | light | dark
 width = "auto"                # auto | number of columns
+# Where you review a candidate before the final approval. A personal choice: set it with
+# ./factory config diff-viewer terminal|intellij|vscode|manual, or custom with your own command.
+diff_viewer = "terminal"
+# "on" also writes each task's candidate to a Git worktree beside the repository, so an IDE shows it as
+# local changes while the factory works. A personal choice: ./factory config worktree on|off.
+worktree = "off"
 
 [quality]
 reactor = ["mvn", "-B", "-ntp", "clean", "verify"]

@@ -15,7 +15,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-from httpkt_factory.core import (Blocked, State, identity, load_config, profile, sha)
+from httpkt_factory.core import (Blocked, State, identity, load_config, offered, profile, sha)
 from httpkt_factory.providers import (AgentResult, AntigravityProvider, ClaudeProvider, CodexProvider,
                                      ProcessFailure, ProcessResult, Providers, SCHEMA, environment,
                                      failure_kind, redact, run_process)
@@ -102,6 +102,39 @@ class ConfigAndAdaptersTest(unittest.TestCase):
         self.assertEqual(profile(CFG, "medium-implementation", "developer")["effort"], "medium")
         self.assertEqual(profile(CFG, "standard", "architect")["provider"], "claude")
         self.assertEqual(profile(CFG, "standard", "tester")["model"], "gemini-4-carbon-medium")
+
+    def test_new_work_has_two_pipelines_and_a_role_has_one_model_in_both(self):
+        self.assertEqual(offered(CFG), ["fast", "standard"])
+        self.assertEqual({name for name, pipeline in CFG["pipelines"].items() if pipeline.get("retired")},
+                         {"security", "deep", "medium-implementation"})
+        for role in CFG["roles"]:
+            self.assertEqual(profile(CFG, "fast", role), profile(CFG, "standard", role), role)
+        for name in offered(CFG):
+            self.assertEqual(set(CFG["pipelines"][name]) - {"workflow", "independence", "plan"}, set(), name)
+
+    def test_a_pipeline_cannot_carry_a_model_and_personal_settings_cannot_add_a_pipeline(self):
+        original = (ROOT / ".ai-factory/factory.toml").read_text()
+        refused = [
+            (original + '\n[pipelines.fast.overrides.developer]\neffort = "high"\n', "",
+             "Pipeline fast cannot set a provider, model or effort"),
+            (original, '[pipelines.standard.overrides.developer]\nmodel = "gpt-6.2-sol"\n',
+             "Pipeline standard cannot set a provider, model or effort"),
+            (original, '[pipelines.medium]\nindependence = "session"\n', "Unknown pipeline in factory.local.toml: medium"),
+            (original.replace('default_pipeline = "standard"', 'default_pipeline = "security"'), "",
+             "Unknown or retired default pipeline"),
+        ]
+        for shared, personal, message in refused:
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as folder:
+                (Path(folder) / "factory.toml").write_text(shared)
+                (Path(folder) / "factory.local.toml").write_text(personal)
+                with self.assertRaisesRegex(Blocked, message):
+                    load_config(Path(folder) / "factory.toml")
+        # Effort is the role's own setting: changed once, it holds in both pipelines.
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "factory.toml").write_text(original)
+            (Path(folder) / "factory.local.toml").write_text('[roles.developer]\neffort = "high"\n')
+            cfg = load_config(Path(folder) / "factory.toml")
+            self.assertEqual([profile(cfg, name, "developer")["effort"] for name in offered(cfg)], ["high", "high"])
 
     def test_invalid_configuration(self):
         original = (ROOT / ".ai-factory/factory.toml").read_text()
@@ -252,6 +285,35 @@ class VerificationTest(unittest.TestCase):
         self.assertEqual([(gate["gate"], gate["passed"]) for gate in findings],
                          [("DIFF-1", True), ("MAVEN-JAVA-21", True), ("CONSUMERS", True), ("MAVEN-JAVA-11", False)])
         self.assertEqual(findings[2]["modes"]["legacy-abi"]["tests"], 3)
+
+    def test_green_gate_records_which_tests_failed(self):
+        # Live regression: F002's developer was told "148 tests, 1 failure" and had to find the test by reading.
+        config = copy.deepcopy(CFG)
+        quality = Quality(config)
+        failed = ('<testsuite name="pkg.T" tests="2" failures="1" errors="0" skipped="0"><testcase name="kept"/>'
+                  '<testcase name="redaction"><failure type="org.opentest4j.AssertionFailedError" '
+                  'message="expected: &lt;a&gt; but was: &lt;b&gt;">trace</failure></testcase></testsuite>')
+        passed = '<testsuite name="pkg.U" tests="1" failures="0" errors="0" skipped="0"/>'
+
+        def fake_process(argv, cwd, evidence, name, runtime=None):
+            if name == "MAVEN-JAVA-21":
+                for module, xml in zip(config["quality"]["modules"], (failed, passed)):
+                    path = cwd / module / "target/surefire-reports"
+                    path.mkdir(parents=True, exist_ok=True)
+                    (path / "TEST-suite.xml").write_text(xml)
+            return ProcessResult(argv, int(name == "MAVEN-JAVA-21"), 0, "", ""), {"gate": name, "exit_code": 0}
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("httpkt_factory.quality.java_runtimes", return_value={21: (Path("/fake"), "JDK21")}), \
+                patch.object(quality, "process", side_effect=fake_process):
+            path = Path(folder)
+            findings = quality.green({"consumer_required": False}, path / "candidate", path / "evidence",
+                                     path / "before", {PROD_PATH: "edited"})
+        maven = next(gate for gate in findings if gate["gate"] == "MAVEN-JAVA-21")
+        self.assertFalse(maven["passed"])
+        self.assertEqual(maven["failure_details"], [{"suite": "pkg.T", "test": "redaction",
+                                                     "type": "org.opentest4j.AssertionFailedError",
+                                                     "message": "expected: <a> but was: <b>"}])
 
     def test_real_git_whitespace_check_is_read_only(self):
         with tempfile.TemporaryDirectory() as folder:

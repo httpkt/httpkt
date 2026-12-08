@@ -1,11 +1,13 @@
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
 import shutil
 import tempfile
+import threading
 import xml.etree.ElementTree as ET
 
-from .core import Blocked, atomic_write, require
+from .core import Blocked, atomic_write, read_manifest, require
 from .providers import environment, metadata, redact, run_process
 
 
@@ -67,9 +69,16 @@ def passed(result, counts):
     return result.code == 0 and counts["tests"] > 0 and not any(counts[k] for k in ("failures", "errors", "skipped"))
 
 
+def files(directory):
+    return {path.relative_to(directory).as_posix() for path in directory.rglob("*")
+            if path.is_symlink() or path.is_file()}
+
+
 class Quality:
-    def __init__(self, cfg):
+    def __init__(self, cfg, cache=None):
         self.cfg = cfg
+        self.cache = cache  # where the consumer tests keep third-party dependencies between runs, if anywhere
+        self.cancel = None  # set to stop the checks that run side by side when one of them cannot finish
 
     def runtime_identity(self, cwd):
         options = self.cfg["quality"]
@@ -81,6 +90,8 @@ class Quality:
 
     def process(self, argv, cwd, evidence, name, runtime=None):
         env = environment()
+        if self.cache:
+            env["HTTPKT_CONSUMER_CACHE"] = str(self.cache)
         version = None
         build_tool = None
         if runtime:
@@ -98,7 +109,7 @@ class Quality:
                 env["MAVEN_ARGS"] = f"-s {settings_path}"
                 env["MAVEN_SKIP_RC"] = "true"
             result = run_process(argv, cwd, env=env, label=name, timeout=settings["timeout_seconds"],
-                                 heartbeat=settings["heartbeat_seconds"])
+                                 heartbeat=settings["heartbeat_seconds"], cancel=self.cancel)
         for stream in ("stdout", "stderr"):
             atomic_write(evidence / f"{name}.{stream}.log", redact(getattr(result, stream)).encode())
         record = {"gate": name, "command": argv, "exit_code": result.code, "seconds": result.duration,
@@ -135,9 +146,42 @@ class Quality:
                       passed=expected_red(result, counts, failures, task))
         return [record]
 
+    def build(self, name, directory, evidence, runtime):
+        """The whole reactor on one Java version, and what its test reports say."""
+        options = self.cfg["quality"]
+        result, record = self.process(options["reactor"], directory, evidence, name, runtime)
+        totals = dict(tests=0, failures=0, errors=0, skipped=0)
+        suites, failures = {}, []
+        for module in options["modules"]:
+            evidence_name = f"{name}-" + module.replace("/", "-")
+            counts, failed = self.collect(directory / module / "target/surefire-reports", evidence, evidence_name)
+            suites[module] = counts
+            failures += failed
+            for key, count in counts.items():
+                totals[key] += count
+        # Which tests failed and why: a correction needs more than the counts.
+        details = [{"suite": f["suite"], "test": f["test"], "type": f["type"], "message": redact(f["message"])[:300]}
+                   for f in failures[:10]]
+        record.update(totals, modules=suites, failure_details=details, passed=passed(result, totals)
+                      and all(suite["tests"] > 0 for suite in suites.values()))
+        return record
+
+    def consumers(self, workspace, evidence, runtime):
+        """The packaged jars as a consumer gets them. Needs the jars the same JDK has just built here."""
+        result, record = self.process(self.cfg["quality"]["consumer"], workspace, evidence, "CONSUMERS", runtime)
+        modes = {}
+        for mode in ("kotlin19", "kotlin21", "legacy-abi"):
+            reports = workspace / "target/consumer-tests" / mode / "surefire-reports"
+            modes[mode] = self.collect(reports, evidence, f"CONSUMERS-{mode}")[0]
+        expected = "Kotlin 1.9.25 rejected the published 1.1.0 Kotlin metadata as expected." in result.stdout
+        record.update(modes=modes, expected_legacy_rejection=expected,
+                      passed=expected and all(passed(result, counts) for counts in modes.values()))
+        return record
+
     def green(self, task, workspace, evidence, before, edited):
         options = self.cfg["quality"]
-        runtimes = java_runtimes(workspace, options["java_versions"], options.get("jdk_homes"))
+        versions, consumer = options["java_versions"], options["consumer_java"]
+        runtimes = java_runtimes(workspace, versions, options.get("jdk_homes"))
         records = []
         for number, name in enumerate(sorted(edited), start=1):
             old = before / name
@@ -146,36 +190,45 @@ class Quality:
                                           workspace, evidence, f"DIFF-{number}")
             record["passed"] = result.code in {0, 1} and not (result.stdout.strip() or result.stderr.strip())
             records.append(record)
-        # Run the packaged consumer immediately after its prerequisite Java 21 package.
-        for major in options["java_versions"]:
-            if major not in runtimes:
-                records.append({"gate": f"MAVEN-JAVA-{major}", "passed": not options["require_all_java_versions"],
-                                "reason": f"Java {major} unavailable", "missing": True})
-                continue
-            name = f"MAVEN-JAVA-{major}"
-            result, record = self.process(options["reactor"], workspace, evidence, name, runtimes[major])
-            totals = dict(tests=0, failures=0, errors=0, skipped=0)
-            suites = {}
-            for module in options["modules"]:
-                evidence_name = f"{name}-" + module.replace("/", "-")
-                counts, _ = self.collect(workspace / module / "target/surefire-reports", evidence, evidence_name)
-                suites[module] = counts
-                for key, count in counts.items():
-                    totals[key] += count
-            record.update(totals, modules=suites, passed=passed(result, totals)
-                          and all(suite["tests"] > 0 for suite in suites.values()))
-            records.append(record)
-            if major == options["consumer_java"] and task["consumer_required"] and record["passed"]:
-                result, record = self.process(options["consumer"], workspace, evidence, "CONSUMERS", runtimes[major])
-                modes = {}
-                for mode in ("kotlin19", "kotlin21", "legacy-abi"):
-                    reports = workspace / "target/consumer-tests" / mode / "surefire-reports"
-                    modes[mode] = self.collect(reports, evidence, f"CONSUMERS-{mode}")[0]
-                expected = "Kotlin 1.9.25 rejected the published 1.1.0 Kotlin metadata as expected." in result.stdout
-                record.update(modes=modes, expected_legacy_rejection=expected,
-                              passed=expected and all(passed(result, counts) for counts in modes.values()))
-                records.append(record)
+        self.cancel = threading.Event()
+        with tempfile.TemporaryDirectory(prefix="other-java-", dir=workspace.parent) as temporary, \
+                ThreadPoolExecutor(max_workers=1) as pool:
+            # The consumer tests need the jars their own JDK built, and the next build cleans those away. So
+            # the Java versions after it build a copy of the candidate while the consumer tests run. No
+            # source path has a part named target, so leaving those out leaves out build output only.
+            copy, names = Path(temporary) / "candidate", None
+            if task["consumer_required"] and any(major in runtimes for major in versions[versions.index(consumer) + 1:]):
+                shutil.copytree(workspace, copy, symlinks=True, ignore=shutil.ignore_patterns("target"))
+                names = files(copy)
+                unbuilt = read_manifest(copy, names)[0]
+            directory, failed, waiting = workspace, None, None
+            try:
+                for major in versions:
+                    name = f"MAVEN-JAVA-{major}"
+                    if major not in runtimes:
+                        records.append({"gate": name, "passed": not options["require_all_java_versions"],
+                                        "reason": f"Java {major} unavailable", "missing": True})
+                    elif failed:
+                        # The candidate goes back as it is; another build of it could only cost time.
+                        records.append({"gate": name, "passed": False, "reason": f"{failed} failed first"})
+                    else:
+                        records.append(self.build(name, directory, evidence, runtimes[major]))
+                        if not records[-1]["passed"]:
+                            failed = name
+                        elif major == consumer and task["consumer_required"]:
+                            waiting = len(records), pool.submit(self.consumers, workspace, evidence, runtimes[major])
+                            directory = copy
+                if waiting:
+                    records.insert(waiting[0], waiting[1].result())
+            except BaseException:
+                self.cancel.set()  # the check that is still running stops with this one
+                raise
+            if names is not None:
+                # The copy is held to what the controller requires of the candidate's own workspace.
+                require(read_manifest(copy, names)[0] == unbuilt, "Quality command changed candidate files")
+                require(all(name in names or "target" in Path(name).parts for name in files(copy)),
+                        "Quality command wrote files outside build outputs")
         if task["consumer_required"] and not any(record["gate"] == "CONSUMERS" for record in records):
-            records.append({"gate": "CONSUMERS", "passed": False, "missing": True,
-                            "reason": "Prerequisite package on the configured consumer JDK did not pass"})
+            # Not run, which is not the same as unavailable: "missing" is for a Java runtime that is not installed.
+            records.append({"gate": "CONSUMERS", "passed": False, "reason": f"MAVEN-JAVA-{consumer} did not pass"})
         return records

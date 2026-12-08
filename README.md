@@ -10,6 +10,10 @@ Call HTTP APIs from Kotlin with typed results, on the JDK's own `java.net.http.H
 - **Typed in, typed out.** You send and receive your own `data class`es. The return type of your function decides how the response is read.
 - **Made for other people's APIs.** Tokens that expire, error bodies, unknown JSON fields and timeouts are handled in a line each.
 
+> **This README describes 1.2.0, which is not released yet.** `HttpKt` in httpkt-functions arrives in that version; with 1.1.2, write `RequestConfig` instead.
+
+Working on httpkt itself? The repository includes an [AI Software Factory (preview)](#ai-software-factory-preview) for preparing changes with AI agents.
+
 ## Get started
 
 ```kotlin
@@ -42,7 +46,7 @@ val order = shop.get("/orders/{id}", "o-1").bodyAs<Order>()
 val created = shop.post("/orders") { json(newOrder) }.bodyAs<Order>()
 
 // httpkt-functions: one call, the result type is the return type
-val shop = RequestConfig("https://api.shop.example")
+val shop = HttpKt("https://api.shop.example")
 val order: Order = shop.get("/orders/{id}", pathParams = mapOf("id" to "o-1"))
 val created: Order = shop.post("/orders", body = newOrder)
 ```
@@ -60,9 +64,7 @@ Authentication works the same way in both.
 
 ## Installation
 
-> **This README describes 1.1.2, which is not released yet.** The examples below use the published coordinates.
-
-Requires **Java 11** or newer. Current version: **`1.1.0`**, available on [Maven Central](https://central.sonatype.com/namespace/io.github.httpkt).
+Requires **Java 11** or newer. Current version: **`1.1.2`**, available on [Maven Central](https://central.sonatype.com/namespace/io.github.httpkt).
 
 ### Maven
 
@@ -73,7 +75,7 @@ Add **one** of the two modules:
 <dependency>
     <groupId>io.github.httpkt</groupId>
     <artifactId>httpkt-dsl</artifactId>
-    <version>1.1.0</version>
+    <version>1.1.2</version>
 </dependency>
 ```
 
@@ -82,7 +84,7 @@ Add **one** of the two modules:
 <dependency>
     <groupId>io.github.httpkt</groupId>
     <artifactId>httpkt-functions</artifactId>
-    <version>1.1.0</version>
+    <version>1.1.2</version>
 </dependency>
 ```
 
@@ -90,8 +92,8 @@ Add **one** of the two modules:
 
 ```kotlin
 // Pick one:
-implementation("io.github.httpkt:httpkt-dsl:1.1.0")
-// implementation("io.github.httpkt:httpkt-functions:1.1.0")
+implementation("io.github.httpkt:httpkt-dsl:1.1.2")
+// implementation("io.github.httpkt:httpkt-functions:1.1.2")
 ```
 
 <details>
@@ -189,6 +191,8 @@ This is runnable: [`ShopExampleTest.kt`](httpkt-dsl/src/test/kotlin/io/github/ht
 ## The web shop with httpkt-functions
 
 The same shop, seen from the customer's side: the profile, the order history, a photo and a receipt.
+
+`HttpKt` in this module is the same type as `RequestConfig` (a type alias), so the two names can be mixed; the examples below use `RequestConfig`.
 
 ```kotlin
 data class CustomerProfile(val id: String, val name: String, val email: String, val memberSince: LocalDate)
@@ -467,7 +471,15 @@ http.post("/webhooks") {
 ```
 
 - `header(...)` and `defaultHeaders` reject `Content-Type` and `Authorization` (`IllegalArgumentException`), so a request can never carry two values. Use `contentType(...)` and `authorization`, `bearerToken` or `basicAuth`.
-- `GET` and `DELETE` reject a body (`IllegalStateException`) before anything is sent.
+- `GET`, `HEAD` and `DELETE` reject a body (`IllegalStateException`) before anything is sent.
+
+`head` checks that a resource exists or reads its headers without downloading a body:
+
+```kotlin
+val response = http.head("/orders/{id}", 42) { header("Accept", "application/json") }
+response.statusCode()                                          // 200, or 404 without throwing
+response.header("ETag")                                        // "\"v7\""
+```
 
 Repeated conventions become your own DSL words, as plain extension functions:
 
@@ -479,7 +491,7 @@ http.get("/orders") { tenant("acme") }
 
 ### httpkt-dsl: reading a response
 
-`get`, `post`, `put`, `patch` and `delete` return the response whatever its status. How you read it decides what happens:
+`get`, `head`, `post`, `put`, `patch` and `delete` return the response whatever its status. How you read it decides what happens:
 
 | Call | 2xx behavior | Non-2xx behavior |
 | --- | --- | --- |
@@ -523,7 +535,7 @@ val xml: String = shop.post(
 )
 ```
 
-A status outside `2xx` throws `HttpClientException` (`4xx`), `HttpServerException` (`5xx`) or `HttpException` (anything else). All three carry `status` and `body`, and `e.bodyAs<ShopError>()` reads the body as your error type.
+A status outside `2xx` throws `HttpClientException` (`4xx`), `HttpServerException` (`5xx`) or `HttpException` (anything else). All three carry `status` and `body`, and `e.bodyAs<ShopError>()` reads the body as your error type. `e.header("Retry-After")` gives the first value of a response header (case-insensitive) and `e.headers` all of them; both are extensions in `io.github.httpkt.functions`, and from Java they are `RequestConfigKt.header(e, name)` and `RequestConfigKt.getHeaders(e)`. A subclass's own member of the same name wins in Kotlin, so read through a reference typed as `HttpException` there.
 
 ### httpkt-functions: header defaults and precedence
 

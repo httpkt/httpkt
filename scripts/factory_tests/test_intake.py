@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import test_factory as legacy
 import factory
-from httpkt_factory.core import Blocked, State, load_config, profile, sha
+from httpkt_factory.core import Blocked, State, load_config, offered, profile, sha
 from httpkt_factory.intake import HEADINGS, apply_edit_contract, load_tasks, register, validate_refinement
 from httpkt_factory.providers import AgentResult, ProcessResult, run_streaming, tool_activity
 from httpkt_factory.workflow import Workflow
@@ -59,6 +59,8 @@ class FakeStages:
             path = self.detail["implementation_files"][0]
             item["changes"] = [{"path": path, "before": (cwd / path).read_text(),
                                 "after": "implemented\n"}]
+        if "test_changes_required" in json.loads(schema.read_text())["required"]:
+            item["test_changes_required"] = False
         return AgentResult(ProcessResult(["fake"], 0, 1.0, json.dumps(item), ""), item, model["model"], {}, "fake")
 
 
@@ -157,6 +159,34 @@ class PhaseThreeTest(unittest.TestCase):
                          ["APPROVED", "BLOCKED", "CHANGES_REQUIRED", "UNVERIFIED"])
         self.assertEqual(self.providers.verdict_enums["plan"], ["DELIVERED"])
 
+    def test_refinement_accepts_parenthetical_headings_and_names_missing_sections(self):
+        flow = self.flow(self.register())
+        with redirect_stdout(StringIO()):
+            flow.refine()
+        detail = flow.data["refinement"]
+        spec = flow.spec_path.read_text().replace("## Uncertainties\n",
+                                                 "## Uncertainties (non-blocking; for the plan)\n")
+        self.assertEqual(validate_refinement(self.root, self.cfg, flow.task, detail, spec), detail)
+
+        incomplete = spec.replace("## Examples\n", "## More examples\n").replace("## Scope\n", "### Scope\n")
+        with self.assertRaisesRegex(Blocked, r"missing required sections \(Examples, Scope\)$"):
+            validate_refinement(self.root, self.cfg, flow.task, detail, incomplete)
+
+    def test_new_file_allows_a_larger_insertion_than_an_existing_file(self):
+        path = legacy.TEST_PATH.replace("T.kt", "NewTest.kt")
+        content = "x" * 20_341
+        insertion = {"path": path, "before": "", "after": content}
+        self.assertEqual(apply_edit_contract(self.root, {}, [insertion], [path]),
+                         [{"path": path, "content": content}])
+
+        with self.assertRaisesRegex(Blocked, r"32769 characters \(limit 32768\)"):
+            apply_edit_contract(self.root, {}, [{**insertion, "after": "x" * 32_769}], [path])
+        with self.assertRaisesRegex(Blocked, r"20341 characters \(limit 16000\)"):
+            apply_edit_contract(self.root, {path: "existing candidate"}, [insertion], [path])
+        with self.assertRaisesRegex(Blocked, r"16001 characters \(limit 16000\)"):
+            existing = {"path": legacy.TEST_PATH, "before": "x", "after": "x" * 16_000}
+            apply_edit_contract(self.root, {}, [existing], [legacy.TEST_PATH])
+
     def test_red_suite_must_be_the_qualified_class_surefire_reports(self):
         # Live regression: the refiner gave the test file path, and a bare class name would have passed
         # refinement only to fail the RED gate, which matches Surefire's package.ClassName.
@@ -195,9 +225,15 @@ class PhaseThreeTest(unittest.TestCase):
         prompts = {call[0]: prompt for call, prompt in zip(self.providers.calls, self.providers.inputs)}
         for stage in ("refine", "plan", "review", "tests", "implement"):
             self.assertIn("user:password@host", prompts[stage])
-        self.assertIn("Pipelines: " + ", ".join(sorted(self.cfg["pipelines"])), prompts["refine"])
-        self.assertIn("fast needs risk low", prompts["refine"])
-        self.assertIn("needs one of: deep, security.", prompts["refine"])
+        self.assertIn("Pipelines: fast, standard. ", prompts["refine"])
+        self.assertNotIn("medium-implementation", prompts["refine"])
+        self.assertIn("needs a pipeline with a plan stage: standard. The controller then adds an independent "
+                      "security review", prompts["refine"])
+        self.assertIn("fast has no plan stage and needs risk low", prompts["refine"])
+        # F002 was one typealias at risk low and still went through nine planning calls: the refiner was told that
+        # fast existed, never when to prefer it.
+        self.assertIn("Recommend fast for a simple, well-defined low-risk task", prompts["refine"])
+        self.assertIn("Recommend a pipeline with a plan stage when the task needs a design decision", prompts["refine"])
         self.assertIn("At most 16 entries", prompts["refine"])
         for stage in ("tests", "implement"):
             self.assertIn("At most 24 changes", prompts[stage])
@@ -330,10 +366,12 @@ class PhaseThreeTest(unittest.TestCase):
     def test_failed_scope_validation_reuses_safe_delivery(self):
         flow = self.approved_flow()
         self.providers.invalid_anchor = True
+        # The refused proposal returns to the test writer within the correction limit (1 + 2 proposals).
+        # The second run replays the saved proposals: a resume buys no further model call.
         for _ in range(2):
             with self.assertRaisesRegex(Blocked, "one exact anchor"):
                 flow.advance()
-        self.assertEqual(sum(stage == "tests" for stage, _, _ in self.providers.calls), 1)
+            self.assertEqual(sum(stage == "tests" for stage, _, _ in self.providers.calls), 3)
         self.assertFalse(flow.data["edits"])
         self.assertTrue(list((flow.state.directory / "deliverables").glob("*.json")))
 
@@ -362,13 +400,70 @@ class PhaseThreeTest(unittest.TestCase):
             validate_refinement(self.root, self.cfg, {**flow.task, "kind": "security"},
                                 {**self.providers.detail, "pipeline": "fast"}, flow.spec_path.read_text())
 
-    def test_security_pipeline_has_additional_independent_review(self):
-        self.providers.detail.update(risk="security", pipeline="security")
+    def test_security_risk_gets_its_security_review_in_standard(self):
+        # There is no security pipeline to choose any more: the review follows the risk the scope approval binds.
+        self.providers.detail.update(risk="security", pipeline="standard")
         flow = self.approved_flow()
+        self.assertEqual(flow.data["pipeline"], "standard")
+        self.assertEqual([call["role"] for call in flow.planned_calls() if call["stage"] == "final-review"],
+                         ["security_reviewer", "code_reviewer"])
         flow.advance()
         self.assertIn(("review", "security_reviewer", "claude-fable-5-2"), self.providers.calls)
         self.assertIn(("final-review", "security_reviewer", "claude-fable-5-2"), self.providers.calls)
+        self.assertLess(self.providers.calls.index(("final-review", "security_reviewer", "claude-fable-5-2")),
+                        self.providers.calls.index(("final-review", "code_reviewer", "claude-fable-5-2")))
         flow.approve("final", self.fixture.confirm)
+        self.assertTrue(flow.data["approvals"]["final"]["binding"]["security_review"])
+
+    def test_the_final_approval_of_security_work_needs_the_security_review(self):
+        self.providers.detail.update(risk="deep", pipeline="standard")
+        flow = self.approved_flow()
+        flow.advance()
+        self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
+        flow.data.pop("security_final_review")
+        with self.assertRaises((Blocked, KeyError)):
+            flow.approve("final", self.fixture.confirm)
+        self.assertNotIn("final", flow.data["approvals"])
+
+    def test_other_risk_gets_no_security_review_and_no_call_for_one(self):
+        self.providers.detail.update(risk="normal", pipeline="standard")
+        flow = self.approved_flow()
+        flow.advance()
+        self.assertFalse(flow.security_review())
+        self.assertNotIn("security_reviewer", [role for _, role, _ in self.providers.calls])
+        flow.approve("final", self.fixture.confirm)
+        self.assertNotIn("security_review", flow.data["approvals"]["final"]["binding"])
+
+    def test_a_retired_pipeline_takes_no_new_work(self):
+        self.assertEqual(offered(self.cfg), ["fast", "standard"])
+        self.providers.detail.update(risk="security", pipeline="security")
+        flow = self.flow(self.register())
+        with self.assertRaisesRegex(Blocked, "Pipeline security is retired and takes no new work. Use fast or standard"):
+            flow.refine()
+        self.assertNotIn("refinement", flow.data)
+        for name, risk in (("deep", "deep"), ("medium-implementation", "normal")):
+            with self.subTest(pipeline=name), self.assertRaisesRegex(Blocked, f"Pipeline {name} is retired"):
+                validate_refinement(self.root, self.cfg, flow.task,
+                                    {**self.providers.detail, "risk": risk, "pipeline": name}, flow.spec_path.read_text())
+
+    def test_a_task_already_on_a_retired_pipeline_runs_as_it_was_approved(self):
+        # Made while the pipeline was offered: the configuration keeps it, with the security review for every
+        # task and the model and effort it carried.
+        self.providers.detail.update(risk="normal", pipeline="security")
+        self.cfg["pipelines"]["security"]["retired"] = False
+        flow = self.flow(self.register())
+        flow.refine()
+        self.cfg["pipelines"]["security"]["retired"] = True
+        flow.approve("baseline", self.fixture.confirm)
+        flow.advance()
+        flow.approve("plan", self.fixture.confirm)
+        flow.advance()
+        self.assertEqual(flow.data["pipeline"], "security")
+        self.assertIn(("final-review", "security_reviewer", "claude-fable-5-2"), self.providers.calls)
+        self.assertIn(("review", "tester", "gemini-4-carbon-high"), self.providers.calls)
+        self.assertEqual(profile(self.cfg, "security", "developer")["effort"], "high")
+        flow.approve("final", self.fixture.confirm)
+        self.assertEqual(flow.data["stage"], "COMPLETED")
 
     def test_quality_checkpoint_reused_for_identical_source_only(self):
         flow = self.approved_flow()
@@ -442,7 +537,7 @@ class PhaseThreeTest(unittest.TestCase):
         overrides = "".join(f'[roles.{role}]\nprovider="codex"\nmodel="gpt-6.2-sol"\n' for role in roles)
         for name in ("standard", "fast", "security", "deep", "medium-implementation"):
             overrides += f'[pipelines.{name}]\nindependence="session"\n'
-            if name in {"fast", "security", "deep"}:
+            if name in {"security", "deep"}:  # the retired pipelines still carry a model of their own
                 overrides += f'[pipelines.{name}.overrides.tester]\nmodel="gpt-6.2-sol"\n'
         local.write_text(overrides)
         self.assertEqual(load_config(config)["pipelines"]["standard"]["independence"], "session")

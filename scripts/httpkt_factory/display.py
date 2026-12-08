@@ -14,9 +14,14 @@ import sys
 TOOLS = {"glow": ("glow",), "delta": ("delta",), "bat": ("bat", "batcat")}
 PURPOSE = {"glow": "Markdown rendering", "delta": "diff rendering", "bat": "syntax highlighting"}
 PACKAGES = {"glow": "glow", "delta": "git-delta", "bat": "bat"}
-DEFAULTS = {"markdown": "auto", "diff": "auto", "syntax_highlighting": "auto", "theme": "auto", "width": "auto"}
+# Where the owner reviews a candidate: this terminal, an editor's own comparison, or a tool of their choice.
+VIEWERS = {"terminal": "this terminal", "intellij": "IntelliJ IDEA", "vscode": "VS Code",
+           "custom": "your own diff tool", "manual": "two folders you open yourself"}
+DEFAULTS = {"markdown": "auto", "diff": "auto", "syntax_highlighting": "auto", "theme": "auto", "width": "auto",
+            "diff_viewer": "terminal", "diff_viewer_command": [], "worktree": "off"}
 CHOICES = {"markdown": ("auto", "glow", "plain"), "diff": ("auto", "delta", "plain"),
-           "syntax_highlighting": ("auto", "never"), "theme": ("auto", "light", "dark")}
+           "syntax_highlighting": ("auto", "never"), "theme": ("auto", "light", "dark"),
+           "diff_viewer": tuple(VIEWERS), "worktree": ("off", "on")}
 MAX_AUTO_WIDTH = 120
 
 
@@ -39,6 +44,12 @@ def settings(configured=None, env=None):
                 options[key] = value
             else:
                 problems.append('display width must be "auto" or a number from 40 to 400')
+        elif key == "diff_viewer_command":
+            if isinstance(value, list) and all(isinstance(word, str) and word for word in value):
+                options[key] = value
+            else:
+                problems.append('display diff_viewer_command must be a list of words, '
+                                'such as ["meld", "{before}", "{after}"]')
         elif value in CHOICES[key]:
             options[key] = value
         else:
@@ -60,6 +71,38 @@ def install_hint(missing, which=shutil.which, platform=sys.platform):
     if platform == "darwin":
         return f"Install Homebrew (https://brew.sh), then: brew install {packages}"
     return f"Install with your package manager: {packages}"
+
+
+def intellij(which=shutil.which, platform=sys.platform):
+    """How IntelliJ IDEA is started here: its launcher on the PATH, or the application on macOS."""
+    return [which("idea")] if which("idea") else (
+        ["open", "-na", "IntelliJ IDEA.app", "--args"] if platform == "darwin" else None)
+
+
+def project_commands(choice, folder, which=shutil.which, platform=sys.platform):
+    """The command that opens a folder as a project in the owner's editor; empty when there is none."""
+    launcher = {"intellij": intellij(which, platform), "vscode": [which("code")] if which("code") else None}.get(choice)
+    return [[*launcher, str(folder)]] if launcher else []
+
+
+def viewer_commands(choice, before, after, names, command=(), which=shutil.which, platform=sys.platform):
+    """The commands that show the before and after folders in an external viewer; empty when there is none.
+
+    Nothing is rendered here. IntelliJ IDEA compares the two folders itself. VS Code has no folder
+    comparison, so it gets one comparison per file. A custom command is run as configured, with {before}
+    and {after} replaced by the folders, or with both appended when it names neither.
+    """
+    if choice == "intellij":
+        launcher = intellij(which, platform)
+        return [[*launcher, "diff", str(before), str(after)]] if launcher else []
+    if choice == "vscode":
+        code = which("code")
+        return [[code, "--diff", str(before / name), str(after / name)] if (before / name).is_file()
+                else [code, str(after / name)] for name in names] if code else []
+    if choice == "custom" and command:
+        words = [word.replace("{before}", str(before)).replace("{after}", str(after)) for word in command]
+        return [words if words != list(command) else [*words, str(before), str(after)]]
+    return []
 
 
 class Display:
@@ -113,6 +156,21 @@ class Display:
             return False
         return True
 
+    def open_viewer(self, viewer, before, after, names):
+        """Start an external viewer on the two folders. False when it is not installed or did not start."""
+        return self.launch(viewer_commands(viewer, before, after, names,
+                                           self.options["diff_viewer_command"], self.which))
+
+    def open_project(self, viewer, folder):
+        """Open a folder as a project in the owner's editor. False when that editor is not available."""
+        return self.launch(project_commands(viewer, folder, self.which))
+
+    def launch(self, commands):
+        try:
+            return bool(commands) and all(self.run(argv).returncode == 0 for argv in commands)
+        except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
+            return False
+
     def bat(self, text, language):
         path = self.tool("bat") if self.options["syntax_highlighting"] == "auto" else None
         if not path:
@@ -158,3 +216,8 @@ class Display:
             return "bat"
         self.write(text)
         return "plain"
+
+
+def effort_text(effort):
+    """How a role's reasoning effort is shown. Some providers have no such setting: the model name carries it."""
+    return f"effort {effort}" if effort else "model preset"

@@ -2,13 +2,16 @@ package io.github.httpkt.functions
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
+import java.net.URI
 import java.net.http.HttpClient
+import java.nio.file.Path
 import java.time.Duration
 
 class RequestConfigTest {
@@ -270,5 +273,70 @@ class RequestConfigTest {
         assertThrows(IllegalArgumentException::class.java) {
             RequestConfig(url = "http://localhost", requestTimeout = Duration.ofSeconds(-5))
         }
+    }
+
+    @Test
+    fun `HttpKt is a type alias for RequestConfig`() {
+        val baseUrl = URI("http", null, "localhost", -1, "/v1", null, null).toString()
+        fun same(client: HttpKt): RequestConfig = client
+
+        val api: HttpKt = RequestConfig(url = baseUrl)
+        val cfg: RequestConfig = HttpKt(url = baseUrl)
+        assertSame(api, same(api))
+        assertEquals(api.url, cfg.url)
+        assertEquals(api.headers, cfg.headers)
+        assertEquals(api.requestTimeout, cfg.requestTimeout)
+        assertSame(api.httpClient, cfg.httpClient)
+        assertNotSame(api.objectMapper, cfg.objectMapper)
+
+        val sharedMapper = defaultObjectMapper()
+        assertEquals(
+            RequestConfig(url = baseUrl, objectMapper = sharedMapper),
+            HttpKt(url = baseUrl, objectMapper = sharedMapper),
+        )
+
+        assertThrows(IllegalArgumentException::class.java) {
+            HttpKt(url = baseUrl, requestTimeout = Duration.ZERO)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            HttpKt(url = baseUrl, requestTimeout = Duration.ofSeconds(-5))
+        }
+        val missingHost = assertThrows(IllegalArgumentException::class.java) {
+            HttpKt(url = "/relative").resolveUri("/ping")
+        }
+        assertEquals("RequestConfig.url must include scheme and host, got '/relative'", missingHost.message)
+
+        val acme: RequestConfig = api.copy(headers = mapOf("X-Tenant" to "acme"), requestTimeout = Duration.ofSeconds(10))
+        assertEquals(RequestConfig::class.java, acme::class.java)
+        assertSame(api.objectMapper, acme.objectMapper)
+
+        val summary = acme.toString()
+        assertTrue(summary.startsWith("RequestConfig(url=$baseUrl,"), summary)
+        assertTrue(summary.contains("headers=[X-Tenant]"), summary)
+        assertTrue(summary.contains("requestTimeout=PT10S"), summary)
+        assertFalse(summary.contains("acme"), summary)
+
+        val calls: (HttpKt) -> Unit = { client ->
+            client.get<String>("/orders/{id}", pathParams = mapOf("id" to "o-1"))
+            client.getOrNull<String>("/orders/{id}", pathParams = mapOf("id" to "o-1"))
+            client.post<Unit>("/orders", body = mapOf("id" to "o-1"))
+            client.put<Unit>("/orders/{id}", body = mapOf("id" to "o-1"), pathParams = mapOf("id" to "o-1"))
+            client.patch<Unit>("/orders/{id}", body = mapOf("id" to "o-1"), pathParams = mapOf("id" to "o-1"))
+            client.delete<Unit>("/orders/{id}", pathParams = mapOf("id" to "o-1"))
+            client.exchange<String>(Method.GET, "/orders/{id}", pathParams = mapOf("id" to "o-1"))
+            client.downloadFile("/orders/{id}", Path.of("out.bin"), pathParams = mapOf("id" to "o-1"))
+        }
+        assertNotNull(calls)
+
+        val request = acme.buildRequest(
+            method = Method.GET,
+            body = null,
+            path = "/orders/{id}",
+            pathParams = mapOf("id" to "o-1"),
+        )
+        assertEquals(URI("http", null, "localhost", -1, "/v1/orders/o-1", null, null), request.uri())
+        assertEquals(listOf("application/json"), request.headers().allValues("Accept"))
+        assertEquals(listOf("acme"), request.headers().allValues("X-Tenant"))
+        assertEquals(emptyList<String>(), request.headers().allValues("Content-Type"))
     }
 }
