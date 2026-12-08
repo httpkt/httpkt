@@ -10,8 +10,6 @@ Call HTTP APIs from Kotlin with typed results, on the JDK's own `java.net.http.H
 - **Typed in, typed out.** You send and receive your own `data class`es. The return type of your function decides how the response is read.
 - **Made for other people's APIs.** Tokens that expire, error bodies, unknown JSON fields and timeouts are handled in a line each.
 
-> **This README describes 1.2.0, which is not released yet.** `HttpKt` in httpkt-functions arrives in that version; with 1.1.2, write `RequestConfig` instead.
-
 Working on httpkt itself? The repository includes an [AI Software Factory (preview)](#ai-software-factory-preview) for preparing changes with AI agents.
 
 ## Get started
@@ -64,7 +62,7 @@ Authentication works the same way in both.
 
 ## Installation
 
-Requires **Java 11** or newer. Current version: **`1.1.2`**, available on [Maven Central](https://central.sonatype.com/namespace/io.github.httpkt).
+Requires **Java 11** or newer. Current version: **`1.2.0`**, available on [Maven Central](https://central.sonatype.com/namespace/io.github.httpkt).
 
 ### Maven
 
@@ -75,7 +73,7 @@ Add **one** of the two modules:
 <dependency>
     <groupId>io.github.httpkt</groupId>
     <artifactId>httpkt-dsl</artifactId>
-    <version>1.1.2</version>
+    <version>1.2.0</version>
 </dependency>
 ```
 
@@ -84,7 +82,7 @@ Add **one** of the two modules:
 <dependency>
     <groupId>io.github.httpkt</groupId>
     <artifactId>httpkt-functions</artifactId>
-    <version>1.1.2</version>
+    <version>1.2.0</version>
 </dependency>
 ```
 
@@ -92,8 +90,8 @@ Add **one** of the two modules:
 
 ```kotlin
 // Pick one:
-implementation("io.github.httpkt:httpkt-dsl:1.1.2")
-// implementation("io.github.httpkt:httpkt-functions:1.1.2")
+implementation("io.github.httpkt:httpkt-dsl:1.2.0")
+// implementation("io.github.httpkt:httpkt-functions:1.2.0")
 ```
 
 <details>
