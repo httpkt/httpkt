@@ -1,0 +1,1 @@
+Echo these exact JSON identity fields: ${binding}

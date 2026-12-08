@@ -1,0 +1,1 @@
+Approved context paths (inspect targeted ranges): ${paths}

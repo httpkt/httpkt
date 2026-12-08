@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 
 from .core import INTERRUPTED, Blocked, identity, json_sha, now, profile, require, safe_path, sha
+from .prompts import prompt_files
 from .providers import SCHEMA, redact
 
 
@@ -60,7 +61,7 @@ class Rules:
     def policy_hash(self):
         """Identity of everything an approval relies on besides the source and the specification.
 
-        Inside: the policy and instruction files, the gates and scope the configuration sets, and the
+        Inside: the policy, instruction and prompt files, the gates and scope the configuration sets, and the
         controller modules that enforce them (GUARDED). Outside: stage sequencing, the CLI, which
         provider or model runs a role, and operational settings such as timeouts.
         """
@@ -68,6 +69,7 @@ class Rules:
         paths += [f".ai-factory/policies/{name}.md" for name in ("architecture", "quality", "security", "cost")]
         paths += sorted({f".ai-factory/{profile(self.cfg, role)['instructions']}"
                          for role in self.cfg["roles"]})
+        paths += prompt_files(self.root)
         pipeline = self.cfg["pipelines"][self.pipeline]
         policy = {
             "budget": self.cfg["budget"],

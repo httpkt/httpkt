@@ -1,0 +1,1 @@
+${name} has no plan stage and needs risk low. Recommend ${name} for a simple, well-defined low-risk task: one module, clear acceptance criteria and no design decision to make. Recommend a pipeline with a plan stage when the task needs a design decision, spans modules or is not low risk.
