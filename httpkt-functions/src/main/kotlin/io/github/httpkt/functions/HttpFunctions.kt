@@ -1,7 +1,7 @@
 package io.github.httpkt.functions
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
+import com.fasterxml.jackson.module.kotlin.jacksonTypeRef
 import io.github.httpkt.functions.Method.DELETE
 import io.github.httpkt.functions.Method.GET
 import io.github.httpkt.functions.Method.PATCH
@@ -360,7 +360,7 @@ internal inline fun <reified T> String.asType(objectMapper: ObjectMapper = mappe
         if (null is T) return null as T
         throw IllegalStateException("Cannot deserialize empty response body to ${T::class.simpleName}")
     }
-    val decoded = objectMapper.readValue<T>(this)
+    val decoded = objectMapper.readValue(this, jacksonTypeRef<T>())
     check(decoded != null || null is T) {
         "Response body deserialized to null for non-nullable ${T::class.simpleName}"
     }
