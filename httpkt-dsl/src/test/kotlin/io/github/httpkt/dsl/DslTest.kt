@@ -1411,6 +1411,101 @@ class DslTest {
         wiremock.verify(1, headRequestedFor(urlEqualTo("/head-secure")).withHeader("Authorization", equalTo("Bearer tok-2")))
     }
 
+    @Test
+    internal fun `options sends OPTIONS without body or Content-Type and returns status and headers`() {
+        wiremock.stubFor(options(urlEqualTo("/orders/42?include=summary"))
+            .willReturn(aResponse()
+                .withStatus(204)
+                .withHeader("Allow", "GET, HEAD, OPTIONS")))
+
+        val http = HttpClientDsl("http://localhost:${wiremock.port()}")
+        val response = http.options("/orders/{id}", 42) {
+            queryParam("include", "summary")
+            header("Accept", "application/json")
+        }
+
+        assertEquals(204, response.statusCode())
+        assertEquals("GET, HEAD, OPTIONS", response.header("Allow"))
+        assertEquals("", response.body())
+        wiremock.verify(
+            1,
+            optionsRequestedFor(urlEqualTo("/orders/42?include=summary"))
+                .withHeader("Accept", equalTo("application/json"))
+                .withoutHeader("Content-Type"),
+        )
+        val recorded = wiremock.findAll(optionsRequestedFor(urlEqualTo("/orders/42?include=summary")))
+        assertEquals(1, recorded.size)
+        assertEquals(0, recorded.single().body.size)
+    }
+
+    @Test
+    internal fun `options returns non-2xx status without throwing`() {
+        wiremock.stubFor(options(urlEqualTo("/orders/999"))
+            .willReturn(aResponse().withStatus(405)))
+
+        val http = HttpClientDsl("http://localhost:${wiremock.port()}")
+        val response = http.options("/orders/{id}", 999)
+
+        assertEquals(405, response.statusCode())
+        wiremock.verify(1, optionsRequestedFor(urlEqualTo("/orders/999")))
+    }
+
+    @Test
+    internal fun `options rejects body, json and form before sending`() {
+        var authCalls = 0
+        val http = HttpClientDsl("http://localhost:${wiremock.port()}")
+
+        val bodyError = assertFailsWith<IllegalStateException> {
+            http.options("/options-with-body") {
+                body("raw", "text/plain")
+            }
+        }
+        val jsonError = assertFailsWith<IllegalStateException> {
+            http.options("/options-with-body") {
+                authorization { authCalls++; "Bearer tok-1" }
+                json(mapOf("x" to 1))
+            }
+        }
+        val formError = assertFailsWith<IllegalStateException> {
+            http.options("/options-with-body") {
+                form("a" to "b")
+            }
+        }
+
+        assertEquals("OPTIONS requests cannot have a body", bodyError.message)
+        assertEquals("OPTIONS requests cannot have a body", jsonError.message)
+        assertEquals("OPTIONS requests cannot have a body", formError.message)
+        assertEquals(0, authCalls)
+        wiremock.verify(0, optionsRequestedFor(urlEqualTo("/options-with-body")))
+    }
+
+    @Test
+    internal fun `options resends once after 401 with CachedAuthorization`() {
+        wiremock.stubFor(options(urlEqualTo("/options-secure")).inScenario("options-401")
+            .whenScenarioStateIs(STARTED)
+            .willReturn(aResponse().withStatus(401))
+            .willSetStateTo("refreshed"))
+        wiremock.stubFor(options(urlEqualTo("/options-secure")).inScenario("options-401")
+            .whenScenarioStateIs("refreshed")
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Allow", "GET, OPTIONS")))
+
+        var fetches = 0
+        val http = HttpClientDsl(
+            baseUrl = "http://localhost:${wiremock.port()}",
+            authorization = CachedAuthorization { "Bearer tok-${++fetches}" },
+        )
+
+        val response = http.options("/options-secure")
+
+        assertEquals(200, response.statusCode())
+        assertEquals("GET, OPTIONS", response.header("Allow"))
+        assertEquals(2, fetches)
+        wiremock.verify(1, optionsRequestedFor(urlEqualTo("/options-secure")).withHeader("Authorization", equalTo("Bearer tok-1")))
+        wiremock.verify(1, optionsRequestedFor(urlEqualTo("/options-secure")).withHeader("Authorization", equalTo("Bearer tok-2")))
+    }
+
     private fun fakeRequest(
         methodValue: String?,
         uriValue: java.net.URI?,

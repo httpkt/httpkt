@@ -25,6 +25,7 @@ internal enum class HttpMethod(val allowsBody: Boolean) {
     PATCH(allowsBody = true),
     DELETE(allowsBody = false),
     HEAD(allowsBody = false),
+    OPTIONS(allowsBody = false),
 }
 
 /**
@@ -41,8 +42,8 @@ internal fun requireOrdinaryHeader(name: String, setWith: String) {
 }
 
 /**
- * The receiver of the block passed to [HttpClientDsl.get], [HttpClientDsl.head], [HttpClientDsl.post]
- * and the others.
+ * The receiver of the block passed to [HttpClientDsl.get], [HttpClientDsl.head], [HttpClientDsl.options],
+ * [HttpClientDsl.post] and the others.
  * Everything here applies to that one request only. The block runs once, before the request is
  * sent, and an instance is not meant to be kept or shared.
  */

@@ -3,6 +3,15 @@
 All notable changes to httpkt. Versions follow [semantic versioning](https://semver.org/): a
 patch release (the last number) never changes a public signature.
 
+## Unreleased
+
+### Added
+
+- **`options()`** in `httpkt-dsl` sends an OPTIONS request, written like `get()`:
+  `http.options("/orders/{id}", 42)`. It returns the response for every status, so you can read
+  headers such as `Allow` to see which methods a resource supports. Like GET, it rejects `body`,
+  `json` and `form` with `IllegalStateException` before anything is sent.
+
 ## 1.2.0 (2026-12-08)
 
 Additions and one fix. Code written against 1.1.x compiles and runs unchanged, except for the

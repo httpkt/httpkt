@@ -9,7 +9,7 @@ import java.time.Duration
 
 /**
  * A client for one API: a base URL plus what every request to it shares. Each of [get], [head],
- * [post], [put], [patch] and [delete] sends one request and returns the JDK's own `HttpResponse<String>`;
+ * [options], [post], [put], [patch] and [delete] sends one request and returns the JDK's own `HttpResponse<String>`;
  * read it with [bodyAs], [bodyAsOrNull] or [header]. A client is safe to share between threads.
  *
  * ```
@@ -115,6 +115,14 @@ class HttpClientDsl(
      */
     fun head(path: String, vararg uriVariables: Any, configure: RequestDsl.() -> Unit = {}): HttpResponse<String> =
         send(HttpMethod.HEAD, path, uriVariables, configure)
+
+    /**
+     * Sends an OPTIONS, to find out which methods a resource allows (the `Allow` header) or what
+     * the server supports. Like GET it cannot have a body. Read the result with `statusCode()`,
+     * `headers()` or [header]. Otherwise as [get].
+     */
+    fun options(path: String, vararg uriVariables: Any, configure: RequestDsl.() -> Unit = {}): HttpResponse<String> =
+        send(HttpMethod.OPTIONS, path, uriVariables, configure)
 
     private fun send(
         method: HttpMethod,

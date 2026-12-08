@@ -37,7 +37,7 @@ independent of each other.
 
 ### DSL module
 
-`HttpClientExtensions.kt`: `HttpClientDsl.get/head/post/put/patch/delete` (member functions)
+`HttpClientExtensions.kt`: `HttpClientDsl.get/head/options/post/put/patch/delete` (member functions)
 → `UriExpander.expand` (`internal`)
 → receiver configuration on `RequestDsl`
 → `RequestDsl.exchange`
@@ -60,7 +60,7 @@ independent of each other.
 - The default `ObjectMapper` is the shared `dslObjectMapper` (Kotlin module and Java time
   registered). `defaultObjectMapper()` returns a copy of it for callers to adjust; never
   reconfigure the shared instance.
-- GET, HEAD and DELETE reject a body (`json`, `form` or `body`) with `IllegalStateException` before sending;
+- GET, HEAD, OPTIONS and DELETE reject a body (`json`, `form` or `body`) with `IllegalStateException` before sending;
   POST, PUT and PATCH allow a body.
 - `Authorization` is a `fun interface` (`Authorization.kt`): `headerValue()` returns the
   full header value and is called in `exchange`, once per sent request, never when the
@@ -104,7 +104,7 @@ independent of each other.
 - `bodyAsOrNull<T>()` returns `null` for a `404` and otherwise behaves as `bodyAs<T?>()`.
 - `HttpResponse<*>.header(name)` returns the first value or `null`; `HttpResponse<String>.toStatusException()`
   builds the exception `bodyAs` would throw (method, uri and the client's mapper included).
-- `get/head/post/put/patch/delete` return the `HttpResponse<String>` for every HTTP status without
+- `get/head/options/post/put/patch/delete` return the `HttpResponse<String>` for every HTTP status without
   throwing. `bodyAs<T>()` throws `HttpStatusException` when the status is
   outside `200..299`, returns `Unit` when `T` is `Unit`, returns the raw text unparsed when
   `T` is `String` (empty and blank text included; `String?` gives `null` only for an empty body),
