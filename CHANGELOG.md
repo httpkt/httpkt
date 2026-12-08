@@ -46,6 +46,10 @@ star-import case noted below.
   field value, so a lazy or single-use `Iterable` was consumed by a request that was never sent.
   `json(...)` already checked first. POST, PUT and PATCH are unchanged.
 
+### Dependencies
+
+- Upgrade Jackson from 2.18.11 to 2.23.0, with `jackson-annotations` 2.23 as specified by the Jackson BOM.
+
 ## 1.1.2 (2026-12-04)
 
 ### Fixed
