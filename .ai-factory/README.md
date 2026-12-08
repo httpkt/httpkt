@@ -42,6 +42,8 @@ If Claude is one of the models, add `--authorize-claude` to the command. The com
 
 Every command ends with a `Next` line holding the exact command to run next, including the flags this machine needs. Keep following it. The factory stops and asks whenever something needs your approval. You answer at the terminal: `y` approves, Enter or `n` declines.
 
+Run `./factory status ID` in a second terminal to see the current step, whether Factory is working or waiting, and the time so far. Active time covers the running pipeline, including Maven checks and model calls. It stops at approval prompts and between runs, then continues from the saved total on resume. Recorded model time sums the individual calls, so parallel calls can add up to more than the active time. Tasks from before the timer was added have active timings only for subsequent runs. The same measurements are available in `status ID --json` and in the task report.
+
 ### The whole flow
 
 This is what the `Next` lines take you through:

@@ -26,6 +26,7 @@ from httpkt_factory import onboarding, rules, views, worktree
 from httpkt_factory.core import Blocked, FactoryError, State, identity, load_config
 from httpkt_factory.intake import load_tasks
 from httpkt_factory.display import Display, find_tool, install_hint, project_commands, settings, viewer_commands
+from httpkt_factory.timing import TaskTimer, read_timing
 from httpkt_factory.workflow import Workflow
 
 HASH = re.compile(r"\b[0-9a-f]{64}\b")
@@ -987,7 +988,89 @@ class WorktreeTest(Presentation):
         self.assertTrue(flow.has_approval("baseline"), "a display setting never invalidates an approval")
 
 
+class TimingTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.task = {"id": "F001"}
+        self.clock = 100.0
+        self.wall = 1767225600.0  # 2026-01-01 00:00:00 UTC
+        self.enterContext(patch("httpkt_factory.timing.monotonic", side_effect=lambda: self.clock))
+        self.enterContext(patch("httpkt_factory.timing.wall_time", side_effect=lambda: self.wall))
+
+    def state(self):
+        return State(self.directory, self.task)
+
+    def test_active_time_is_visible_during_work_and_carries_over_on_resume(self):
+        state = self.state()
+        with TaskTimer(state).work():
+            self.clock += 10
+            state.data["runs"] = [{"seconds": 8}, {"seconds": 9}]  # concurrent reviewers
+            state.save()
+            current = read_timing(self.state().data, None)
+            self.assertEqual((current["activity"], current["active_seconds"], current["model_seconds"]),
+                             ("working", 10, 17))
+        self.clock += 30
+        resumed = self.state()
+        self.assertEqual(read_timing(resumed.data, None)["active_seconds"], 10)
+        with TaskTimer(resumed).work():
+            self.clock += 4
+        self.assertEqual(read_timing(self.state().data, None)["active_seconds"], 14)
+
+    def test_extra_call_prompt_suspends_the_active_clock(self):
+        state = self.state()
+        timer = TaskTimer(state)
+
+        def confirm():
+            self.clock += 120
+            self.wall += 120
+            current = read_timing(self.state().data, None)
+            self.assertEqual((current["approval"], current["approval_wait_seconds"], current["active_seconds"]),
+                             ("extra model calls", 120, 8))
+            return True
+
+        with timer.work():
+            self.clock += 8
+            self.assertTrue(timer.confirm_extra_calls(confirm))
+            self.clock += 6
+        current = read_timing(self.state().data, None)
+        self.assertEqual((current["activity"], current["active_seconds"]), ("idle", 14))
+
+    def test_approval_duration_is_available_for_old_state_without_inventing_active_time(self):
+        data = self.state().data
+        data["stage"] = "FINAL_APPROVAL_REQUIRED"
+        data["events"] = [{"to": data["stage"], "at": "2026-01-01T00:00:00+00:00"}]
+        self.wall += 90
+        timing = read_timing(data, "final")
+        self.assertEqual((timing["activity"], timing["approval_wait_seconds"]), ("waiting_for_approval", 90))
+        self.assertIsNone(timing["active_seconds"])
+
+    def test_stale_live_marker_does_not_keep_counting_after_a_dead_controller(self):
+        data = self.state().data
+        data["timing"] = {"active_seconds": 12, "active": {"since": self.clock, "pid": 123}}
+        self.clock += 600
+        with patch("httpkt_factory.timing.os.kill", side_effect=ProcessLookupError):
+            timing = read_timing(data, None)
+        self.assertEqual((timing["activity"], timing["active_seconds"]), ("idle", 12))
+
+
 class StatusTest(Presentation):
+    def test_live_status_reads_new_model_results_without_writing_state(self):
+        self.refined()
+        self.ok("approve", "F001")
+        flow = self.flow()
+        with flow.state.lock(), flow.timer.work():
+            result = flow.state.directory / "finished-review" / "result.json"
+            result.parent.mkdir()
+            result.write_text(json.dumps({"stage": "review", "seconds": 7}))
+            saved = flow.state.file.read_bytes()
+            status = json.loads(self.ok("status", "F001", "--json"))["tasks"][0]
+            self.assertEqual(status["timing"]["activity"], "working")
+            self.assertEqual(status["model_calls"]["by_stage"]["review"], 1)
+            self.assertEqual(status["next"]["commands"], ["./factory status F001"])
+            self.assertEqual(flow.state.file.read_bytes(), saved)
+
     def test_status_reads_as_text_and_ends_with_the_exact_next_command(self):
         self.ok("new", "bug", "Keep path encoding stable")
         status = self.ok("status")
@@ -1001,6 +1084,10 @@ class StatusTest(Presentation):
         self.ok("refine", "F001")
         status = self.ok("status", "F001")
         self.assertIn("Specification refined, waiting for your approval", status)
+        self.assertIn("Waiting for approval · scope", status)
+        timing = json.loads(self.ok("status", "F001", "--json"))["tasks"][0]["timing"]
+        self.assertEqual((timing["activity"], timing["approval"]), ("waiting_for_approval", "scope"))
+        self.assertGreaterEqual(timing["active_seconds"], 0)
         self.assertIn("Approve     the scope is waiting for you", status)
         self.assertIn("./factory show F001\n", status)
         self.assertIn("./factory approve F001\n", status)

@@ -144,6 +144,7 @@ class ExtraCallsTest(FastFlow):
         self.assertRegex(question, r"correct\s+developer\s+codex/gpt-6.2-sol · effort medium\s+corrects the change")
         self.assertIn("Stopped     Waiting for your yes to 1 model call beyond the 3 approved with the scope: "
                       "correct by developer on codex/gpt-6.2-sol", output)
+        self.assertIn("Waiting for approval · extra model calls", output)
         self.assertIn("./factory resume F001", output)
 
         self.models["extra"], self.answer = True, True

@@ -159,6 +159,34 @@ class PhaseThreeTest(unittest.TestCase):
                          ["APPROVED", "BLOCKED", "CHANGES_REQUIRED", "UNVERIFIED"])
         self.assertEqual(self.providers.verdict_enums["plan"], ["DELIVERED"])
 
+    def test_refinement_accepts_parenthetical_headings_and_names_missing_sections(self):
+        flow = self.flow(self.register())
+        with redirect_stdout(StringIO()):
+            flow.refine()
+        detail = flow.data["refinement"]
+        spec = flow.spec_path.read_text().replace("## Uncertainties\n",
+                                                 "## Uncertainties (non-blocking; for the plan)\n")
+        self.assertEqual(validate_refinement(self.root, self.cfg, flow.task, detail, spec), detail)
+
+        incomplete = spec.replace("## Examples\n", "## More examples\n").replace("## Scope\n", "### Scope\n")
+        with self.assertRaisesRegex(Blocked, r"missing required sections \(Examples, Scope\)$"):
+            validate_refinement(self.root, self.cfg, flow.task, detail, incomplete)
+
+    def test_new_file_allows_a_larger_insertion_than_an_existing_file(self):
+        path = legacy.TEST_PATH.replace("T.kt", "NewTest.kt")
+        content = "x" * 20_341
+        insertion = {"path": path, "before": "", "after": content}
+        self.assertEqual(apply_edit_contract(self.root, {}, [insertion], [path]),
+                         [{"path": path, "content": content}])
+
+        with self.assertRaisesRegex(Blocked, r"32769 characters \(limit 32768\)"):
+            apply_edit_contract(self.root, {}, [{**insertion, "after": "x" * 32_769}], [path])
+        with self.assertRaisesRegex(Blocked, r"20341 characters \(limit 16000\)"):
+            apply_edit_contract(self.root, {path: "existing candidate"}, [insertion], [path])
+        with self.assertRaisesRegex(Blocked, r"16001 characters \(limit 16000\)"):
+            existing = {"path": legacy.TEST_PATH, "before": "x", "after": "x" * 16_000}
+            apply_edit_contract(self.root, {}, [existing], [legacy.TEST_PATH])
+
     def test_red_suite_must_be_the_qualified_class_surefire_reports(self):
         # Live regression: the refiner gave the test file path, and a bare class name would have passed
         # refinement only to fail the RED gate, which matches Surefire's package.ClassName.
