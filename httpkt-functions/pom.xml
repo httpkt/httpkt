@@ -1,0 +1,72 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+   <modelVersion>4.0.0</modelVersion>
+
+   <parent>
+      <groupId>io.github.httpkt</groupId>
+      <artifactId>httpkt-parent</artifactId>
+      <version>1.1.3-SNAPSHOT</version>
+   </parent>
+
+   <artifactId>httpkt-functions</artifactId>
+   <name>httpkt-functions</name>
+   <description>Typed Kotlin functions for calling HTTP APIs on the JDK's own HttpClient, with Jackson for JSON.</description>
+   <!-- Stated here because Maven would otherwise append the module name to the inherited values. -->
+   <url>https://github.com/httpkt/httpkt</url>
+   <scm>
+      <connection>scm:git:https://github.com/httpkt/httpkt.git</connection>
+      <developerConnection>scm:git:ssh://git@github.com/httpkt/httpkt.git</developerConnection>
+      <url>https://github.com/httpkt/httpkt</url>
+   </scm>
+   <packaging>jar</packaging>
+
+   <properties>
+      <automatic.module.name>io.github.httpkt.functions</automatic.module.name>
+   </properties>
+
+   <dependencies>
+      <dependency>
+         <groupId>org.jetbrains.kotlin</groupId>
+         <artifactId>kotlin-stdlib</artifactId>
+      </dependency>
+      <dependency>
+         <groupId>com.fasterxml.jackson.core</groupId>
+         <artifactId>jackson-databind</artifactId>
+      </dependency>
+      <dependency>
+         <groupId>com.fasterxml.jackson.module</groupId>
+         <artifactId>jackson-module-kotlin</artifactId>
+      </dependency>
+      <dependency>
+         <groupId>com.fasterxml.jackson.datatype</groupId>
+         <artifactId>jackson-datatype-jsr310</artifactId>
+      </dependency>
+
+      <!-- test deps -->
+      <dependency>
+         <groupId>org.jetbrains.kotlin</groupId>
+         <artifactId>kotlin-test-junit5</artifactId>
+         <scope>test</scope>
+      </dependency>
+      <dependency>
+         <groupId>org.junit.jupiter</groupId>
+         <artifactId>junit-jupiter</artifactId>
+         <scope>test</scope>
+      </dependency>
+      <dependency>
+         <groupId>com.github.tomakehurst</groupId>
+         <artifactId>wiremock</artifactId>
+         <scope>test</scope>
+      </dependency>
+      <dependency>
+         <groupId>ch.qos.logback</groupId>
+         <artifactId>logback-classic</artifactId>
+         <scope>test</scope>
+      </dependency>
+      <dependency>
+         <groupId>commons-logging</groupId>
+         <artifactId>commons-logging</artifactId>
+         <scope>test</scope>
+      </dependency>
+   </dependencies>
+</project>
+

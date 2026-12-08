@@ -1,0 +1,295 @@
+# AI Software Factory (preview)
+
+Describe a change in one sentence. AI agents on your own subscriptions write the tests and the code, Maven proves that it works, and you approve each step at the terminal. Nothing touches your code until you apply the result yourself.
+
+The factory is a development tool for this repository. It is not part of the published httpkt jars, and you do not need it to use the library.
+
+## Quick start
+
+Run these from the repository root.
+
+**1. Check your machine**
+
+```sh
+./factory setup
+```
+
+It tells you what is installed and what is missing, and offers to write your personal settings. Nothing is installed or written without a yes.
+
+**2. Describe what you want**
+
+```sh
+./factory new feature "Support HTTP HEAD requests"
+```
+
+This registers a task and prints its ID, `F001` in a fresh clone. No model is called yet.
+
+At a terminal the same command then goes on, and stops at every question:
+
+1. It shows the one model call that turns your sentence into a specification, with provider, model and purpose, and asks `Run this model? [y/N]`.
+2. It shows the specification and asks you to approve the scope. The same screen lists the model calls the task plans to make, three in the Fast pipeline: test writer, implementation writer and independent reviewer. Your yes covers exactly those.
+3. Tests, code, the Maven checks and the review run. It asks for the final approval; `c` approves and commits the result on a branch of its own.
+
+That is one command and three answers. Enter or `n` at any question stops there with the task saved, and the commands under "The whole flow" continue from wherever it stopped. Without a terminal, or with `interactive = false`, `new` only registers the task as before.
+
+If Claude is one of the models, add `--authorize-claude` to the command. The command tells you when it is missing, before any model is called.
+
+**3. Follow the `Next` line**
+
+```sh
+./factory status
+```
+
+Every command ends with a `Next` line holding the exact command to run next, including the flags this machine needs. Keep following it. The factory stops and asks whenever something needs your approval. You answer at the terminal: `y` approves, Enter or `n` declines.
+
+Run `./factory status ID` in a second terminal to see the current step, whether Factory is working or waiting, and the time so far. Active time covers the running pipeline, including Maven checks and model calls. It stops at approval prompts and between runs, then continues from the saved total on resume. Recorded model time sums the individual calls, so parallel calls can add up to more than the active time. Tasks from before the timer was added have active timings only for subsequent runs. The same measurements are available in `status ID --json` and in the task report.
+
+### The whole flow
+
+This is what the `Next` lines take you through:
+
+```sh
+./factory refine F001     # one model call: your sentence becomes a specification
+./factory show F001       # read the specification
+./factory approve F001    # explains what you approve, then asks
+./factory run F001        # tests, code, build checks and review; asks at each approval
+./factory diff F001       # the finished change, for you to read in the terminal
+./factory diff F001 --open   # the same change in your own diff viewer
+./factory commit F001     # the approved change as one commit on its own branch, factory/F001
+```
+
+### Model calls need your yes
+
+Lines that start with `[MODEL]` are model calls on your subscriptions. Lines that start with `[MAVEN]` or `[FACTORY]` are local work: Maven, Git, reports and cleanup never call a model. Before a model runs you see which one, in which role and for what. After it you see the result, the time it took and the path of its Markdown report from the repository root. `--verbose` adds prompt sizes and token counts.
+
+A model call that was not in the group you approved asks first, with the reason: a correction after a failed build, a proposal the controller refused, a review that wants changes. A correction and the new final review it leads to are one question. If you say no, or there is no terminal to ask at, the task pauses and `./factory resume ID` asks again. `max_correction_iterations` still limits how many corrections there can be.
+
+**Required:** Python 3.11+, Git, Maven, JDK 11 and 21, and at least one signed-in official CLI (`codex`, `claude` or `agy`). macOS and Linux terminals work directly; Windows contributors can use WSL.
+
+**Recommended:** [Glow](https://github.com/charmbracelet/glow) for Markdown, [Delta](https://github.com/dandavison/delta) for diffs, [Bat](https://github.com/sharkdp/bat) for highlighting. The factory works without them and never installs anything unasked.
+
+```sh
+brew install glow git-delta bat
+```
+
+`./factory doctor` shows what is installed and what is missing, required and recommended apart.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `setup`, `doctor [--json]` | Check tools, providers and configuration. `setup` can create your personal settings and offers to install the display tools, each only after a yes. |
+| `list [--json]` | All tasks, one line each, generated from the task registrations and their saved state. |
+| `status [ID] [--verbose] [--json]` | Where each task is, why it stopped, what is waiting for your approval, and the exact next command. |
+| `new KIND "description"`, `intake FILE [--kind KIND]` | Register a feature, bug, improvement, security task, refactor or docs task. Optional `--priority P0`–`P3` and repeatable `--depends-on ID`. `intake` calls no model. At a terminal `new` goes on to the refinement, the scope approval and the run, asking before the first model call; it takes `--subscription-only` and `--authorize-claude` for that. |
+| `refine ID [--provider NAME] [--pipeline NAME]` | Check the request against the repository and write the canonical specification. `--pipeline` is your choice and replaces the refiner's recommendation; the risk rule applies to what you chose. |
+| `show ID [--plan] [--verbose] [--json]` | The task's status and its specification, or with `--plan` the current plan. |
+| `approve ID [--baseline] [--verbose]` | Explain what is being approved and why, then ask. `y`, `yes` or `approve` typed at the terminal approves; Enter, `n` and anything else decline. |
+| `run ID`, `resume ID` | Execute or continue the pipeline. `--provider NAME [--model NAME]` moves the remaining model stages to another signed-in provider, `--dry-run` only looks, `--non-interactive` stops at approval boundaries, `--retry-agent` asks for a fresh result. |
+| `diff ID [--side-by-side] [--stat] [--json]` | The candidate's actual changes with files and line counts. Redirected, it prints exactly the patch. |
+| `diff ID --open`, `diff ID --viewer NAME` | The same changes in your preferred diff viewer, or in the named one for this command. See [Reviewing a candidate](#reviewing-a-candidate). |
+| `config`, `config diff-viewer NAME`, `config worktree on\|off` | Show your personal settings, choose where you review a candidate, or turn the IDE worktree on. |
+| `commit ID [--message "first line"]` | Put the approved candidate on its own branch, `factory/ID`, as one local commit. Nothing is merged or pushed. See [Committing an approved candidate](#committing-an-approved-candidate). |
+| `worktree ID [--open] [--remove]` | Show or update the task's IDE worktree, open it in your editor, or remove it. See [Following a task in your IDE](#following-a-task-in-your-ide). |
+| `report ID [--verbose] [--json]` | Progress, changes, model calls, build checks, approvals and history as one document. |
+| `run-all --dry-run`, `run-all --priority P1` | Inspect or process tasks sequentially, with dependency checks. A pending approval or unusable task stops the batch. |
+| `plan ID`, `review-plan ID` | Use the planning or review stages separately, in a pipeline that has them. |
+| `models [--pipeline NAME] [--catalog]` | Who runs each role (provider, model, effort) and the steps of each pipeline, as two separate lists. Catalog checks use provider metadata without inference. |
+| `pause ID`, `cancel ID` | Mark an idle task checkpoint. |
+| `backlog` | The historical findings R1–R12 and the task list. `show R1`–`show R12` print one finding. |
+
+`./factory` in the repository root forwards to `scripts/factory`, and `python3 scripts/factory.py` is equivalent.
+
+`--verbose` adds hashes, paths and timings. `--json` prints one JSON document and nothing else. Output that is redirected or piped is plain text: no colours, no pager, no display tools.
+
+## Approvals
+
+Each screen says what you approve, why, what earlier approvals are kept, and what happens next:
+
+| Approval | When | What it covers |
+| --- | --- | --- |
+| Scope | After refinement | The specification, the files that may change, risk, pipeline and review independence. For a change under `src/main` the factory adds `CHANGELOG.md` to those files, so the entry is written, reviewed and approved with the code |
+| Plan | After independent plan review. Not in `fast`, which has no plan stage | The exact reviewed plan |
+| Final | After the build checks and final review | The exact verified candidate diff |
+| New baseline | When the source, the specification or the factory rules changed after an approval | The current working tree as the new starting point. Lists what changed, keeps the refined specification, resets earlier approvals of that task |
+
+The text you read is built from the same identity that is stored with the approval. `--verbose` prints that identity as well. Nothing approves on your behalf, and approving the final candidate does not apply it: use `./factory commit ID` for a local commit on its own branch, or `./factory diff ID` and `git apply`, when you want the change.
+
+You answer with `y`, `yes` or `approve`, in any letter case. Enter, `n` and anything else decline. The question is read from the terminal itself, never from a pipe or an agent, and keys pressed before the question appeared are discarded, so a `y` typed by habit during a long run approves nothing.
+
+At the final approval, `c` or `commit` approves and makes the local commit described below in one answer. It is offered only when that commit can be made, and the reason is printed when it cannot. If the commit then fails, the approval stands.
+
+### Reviewing a candidate
+
+A candidate is never written into your working tree, so your editor does not show it as a change there. Before the final approval the factory therefore offers to show it where you prefer to read code. With the [IDE worktree](#following-a-task-in-your-ide) on, the IntelliJ IDEA and VS Code viewers open that worktree instead of the two folders below.
+
+| Viewer | What happens |
+| --- | --- |
+| `terminal` (default) | The diff is shown in the terminal, through Delta when it is installed and as plain text otherwise. |
+| `intellij` | IntelliJ IDEA compares the two folders in its own diff viewer. Uses `idea` from your `PATH`, or the IntelliJ IDEA application on macOS. |
+| `vscode` | VS Code opens one comparison per changed file with `code --diff`. |
+| `custom` | Your own command, for example `./factory config diff-viewer custom meld`. `{before}` and `{after}` are replaced by the two folders; a command that names neither gets them as its last arguments. |
+| `manual` | Nothing is opened. The two folders are named so you can compare them in any tool. |
+
+Choose one with `./factory config diff-viewer NAME`, or answer the question in `./factory setup`. `./factory diff ID --open` shows a candidate the same way at any time.
+
+The editor viewers work from two folders under `.ai-factory/local/ID/review/`: `before` holds the changed files as they are in your working tree, `after` as the candidate would leave them. They are read-only copies, rewritten each time. Editing one changes nothing: the candidate, its build evidence and the hash your approval is bound to all come from the task state. Looking is not approving, and approving is not applying.
+
+### Committing an approved candidate
+
+```sh
+./factory commit F001
+```
+
+shows the branch, the files and the first line of the message, asks once, and then creates the branch `factory/F001` with one commit. What that commit is:
+
+- The approved baseline commit plus exactly the files of the approved candidate, taken from the task state. Its parent is the baseline commit, not wherever `HEAD` is now.
+- Built without your working tree, your index or the IDE worktree. Uncommitted, staged and untracked files of yours are neither included nor touched, and the branch you are on does not move.
+- Checked first: the candidate's hash must be the one in your final approval and the one the build checks passed. No model is called and nothing is built again.
+- Described by a generated message: `fix(dsl): <the task's title>` from the kind of task and the module it changes, the task, the approval time, and the trailers `Factory-Task` and `Factory-Candidate`. `--message` replaces the first line.
+- Yours to bring in. Nothing is merged, pushed or published. The command says whether `HEAD` is still the baseline (`git merge --ff-only factory/F001`) or has moved on, and whether the commits since then change the candidate's files.
+
+It refuses, and creates nothing, when:
+
+- the task has no final approval, or the stored candidate is not the approved one;
+- your source files were not committed when you approved the scope. The build checks then ran on something the baseline commit does not hold, so that commit plus the candidate is not what they verified. The files are named, and `git apply` remains;
+- the baseline commit is gone from the repository;
+- the candidate is already committed somewhere, found by its `Factory-Candidate` trailer, or `factory/F001` exists and is anything but the baseline commit plus exactly the candidate. A commit added on top of it counts: that was never verified. Running the command again after a successful commit says so and changes nothing, and `./factory status` then names the commit instead of the command.
+
+Git hooks do not run for this commit and it is not signed.
+
+After the commit the task's IDE worktree is removed, with the same check as `./factory worktree ID --remove`: it stays, and its files are named, when it holds anything the factory did not write. A worktree that could not be removed never undoes the commit.
+
+### Following a task in your IDE
+
+To see the tests and the code arrive while the factory works, turn the IDE worktree on once:
+
+```sh
+./factory config worktree on
+```
+
+From the next `run`, the factory creates a Git worktree for the task beside the repository, in `../<repository>-factory/<ID>`, names the folder and offers to open it in IntelliJ IDEA or VS Code when that is your diff viewer. Open that folder as a project. Its local changes are the candidate: the test files appear while the RED check runs, the implementation while the GREEN check runs, and corrections after each round. Your editor's own Local Changes, side-by-side diff, navigation, colours and keyboard settings apply.
+
+The worktree is a view. What it means in practice:
+
+- The candidate is still the edit set in the task state. The build checks run on that, in their own temporary copy, and your approval is bound to its hash. Nothing is read back from the worktree.
+- Only the factory controller writes there. No provider sees the folder or gets Git access.
+- Your working tree is not touched. Your uncommitted and untracked source files are the task's starting point; in the worktree they are one local commit on no branch, so the local changes show the candidate alone.
+- A file you change there is left as you changed it and is not part of the candidate. The factory says so, and the final approval screen says whether the worktree shows exactly what you approve.
+- `./factory worktree ID --remove` removes it, unless it holds anything the factory did not write. Files Git ignores count too, such as a local `.env` or a notes folder. Then it lists them and removes nothing. The same check runs before a worktree is replaced after a new baseline. Editor and build output that Git ignores (`.idea`, `*.iml`, `target`, `.DS_Store`) does not count and is deleted with the worktree.
+- A file the candidate adds is new to Git, so IntelliJ IDEA lists it under Unversioned Files in the Commit window, not among the changed files, and `git diff HEAD` there does not show it. `git status` does.
+- Do not commit or stage in the worktree. Answering yes when an IDE offers to add new files to Git stages them. After a commit or staging there, its local changes are no longer the candidate, so the factory stops writing it, never calls it the candidate, does not remove it, and names the one `git reset` command that puts it back and keeps every file.
+- The factory keeps a record of what it wrote, in `.ai-factory/local/ID/worktree.json`. If that file is missing or unreadable while the folder exists, the factory leaves the folder alone and says so. Delete the folder and the file yourself and it is written again. None of this stops a task.
+- `./factory worktree ID` and `./factory diff ID --open` do not write the worktree while a run of the same task is working. The run keeps it up to date.
+- A worktree is not a sandbox. Building or running tests there runs the generated code as you, like any other code you open.
+
+`./factory worktree ID` creates or updates the worktree for one task without the setting, and `--open` opens it in your editor. A task that needs a new baseline gets a new worktree after you approve the baseline.
+
+### What invalidates an approval
+
+A changed source file in scope, a changed specification, a changed policy or instruction file, changed gate or scope configuration, and a change to the controller modules that enforce them (`core.py`, `providers.py`, `quality.py`, `intake.py`, `rules.py`). Stage sequencing, prompts, the CLI, how output looks (`display.py`, `views.py`, `onboarding.py`, the `[display]` settings), timeouts and the provider or model behind a role are outside: fixing the controller, changing the presentation or switching provider does not restart a task. After a new approval of an unchanged task, earlier agent deliverables are reused, and `status` counts them as avoided model calls.
+
+## Personal settings
+
+`./factory setup` asks which signed-in providers you use and writes `factory.local.toml` (gitignored) after showing it to you. With fewer than three providers it moves the other roles to one you have and switches the affected pipelines to separate review sessions, which it says plainly and every scope approval repeats. It never rewrites an existing file: choosing a diff viewer, there or with `./factory config`, sets that one line and keeps every other. [factory.local.example.toml](factory.local.example.toml) shows the same settings for editing by hand: executable paths, models per role, JDK homes.
+
+Subscription use is confirmed either once in that file (`subscription_confirmed = true`, which `setup` writes only after an explicit yes) or per command with `--subscription-only`. Claude additionally needs `--authorize-claude`, or `--provider claude` for the task. The `Next` line already contains the flags that apply. No local setting grants employer-account authorization, and no token or account identifier belongs in any factory file.
+
+### Display
+
+`[display]` in [factory.toml](factory.toml) sets `markdown`, `diff`, `syntax_highlighting`, `theme` and `width`, all `auto` by default, `diff_viewer`, which is `terminal` by default, and `worktree`, which is `off` by default. The same section in your `factory.local.toml` overrides them for you. `auto` leaves theme and width to each tool and the terminal. If that gives poor contrast, set `theme = "light"` or `"dark"`, or export `FACTORY_THEME=light` for your own shell. `NO_COLOR=1` turns the tools off. The factory changes no global Git or terminal configuration.
+
+## When a provider runs out of quota
+
+The factory saves the checkpoint, stays on subscription usage and prints the command to continue:
+
+```sh
+./factory resume F001 --provider claude
+```
+
+The remaining model stages of F001 then run on Claude. The interrupted stage starts again, completed stages and approvals are kept, and the next `resume` remembers the choice. Add `--model NAME` for a model other than the provider's `default_model` in [factory.toml](factory.toml). A pipeline with `independence = "provider"` refuses a switch that would give a writer and its reviewer the same provider, before any model is called.
+
+## Pipelines and models
+
+These are two separate settings. A **pipeline** is the steps a task goes through. A **model** is who runs a role: provider, model and reasoning effort. Choosing a pipeline never changes a model or its effort, and changing a model never changes the steps.
+
+### Two pipelines
+
+| | `fast` | `standard` |
+| --- | --- | --- |
+| For | Low-risk features and bug fixes: one module, clear acceptance criteria, no design decision | Changes that need a design decision, span modules or are not low risk |
+| Before tests and code | Your approval of the specification | Your approval of the specification, a plan, two independent plan reviews, your approval of the plan |
+| Model calls after the specification is approved | 3: test writer, implementation writer, independent final review | 6: plan, two plan reviews, then the same three |
+| Security or deep risk | Not accepted | Adds an independent security review of the plan and of the final candidate (8 calls) |
+| Build checks, final review, final approval | The same | The same |
+
+The refinement recommends one per task from the risk it finds, and `./factory refine ID --pipeline fast|standard` is your choice. The scope approval shows the pipeline and every model call it plans. The security review follows the task's risk, which that approval binds, so there is no security pipeline to choose.
+
+`security`, `deep` and `medium-implementation` are retired. They take no new work and stay in [factory.toml](factory.toml) only so that a task already on one of them runs as it was approved.
+
+### Provider, model and effort per role
+
+```sh
+./factory models             # who runs each role, and the steps of each pipeline
+./factory models --catalog   # also checks the names against each provider's catalog, without inference
+```
+
+Each role has one provider, one model and one effort, set under `[roles.NAME]` and the same in both pipelines. The shared defaults are in [factory.toml](factory.toml): Codex for refinement, planning and implementation (medium effort for the implementation writer), Gemini Carbon Medium for test design, Gemini Hydrogen Medium for writing tests, and Claude for the independent architecture, security and final reviews. Your own choices go in `factory.local.toml`, which is not committed:
+
+```toml
+[roles.developer]
+provider = "claude"
+model = "claude-opus-5-5"
+effort = "medium"
+```
+
+A pipeline cannot set a provider, model or effort; the configuration is refused if one tries. Gemini has no effort setting: the model name carries the level, shown as `model preset`. Every `[MODEL]` line of a run, every scope approval and `./factory status` show provider, model and effort for the call in question.
+
+A pipeline may explicitly choose `independence = "session"` to use fewer providers. This gives separate review sessions. It does not give cross-provider review. The owner sees the mode at approval.
+
+Provider scope and availability are verified with their official CLI capabilities where exposed. API keys, alternate gateways and paid fallback are excluded. Model names and provider billing choices never fall back silently. [Cost policy](policies/cost.md)
+
+## Measuring Factory versions
+
+`report ID --json` has a `benchmark` object, and `report ID` has a matching "Measurements" section. They show:
+
+- **Code:** the task's base commit and the engine, a digest of the controller code recorded with each model call. Calls made before the engine was recorded have none.
+- **Time:** active time, summed model time, the current approval wait and the total time spent at extra-call questions. Time between terminal sessions, including the wait for scope, plan and final approvals, is not measured.
+- **Model calls:** actual calls per stage and role, failed attempts included. Reused results and build checks are listed separately and never count as calls. Corrections are counted on their own.
+- **Tokens:** usage per provider, as reported. Thinking is shown as part of the output, never added to it. Input, cache reads and cache writes are kept apart. Cache reads count per call, not as unique tokens. Each provider shows how many of its calls reported usage.
+- **Files:** the unique files of the final candidate diff, by production, tests, documentation and other.
+
+A value that was never recorded is `null` in JSON and "not measured" in the text. Active time is never rebuilt from timestamps or from the summed model time. `report` saves `REPORT.md` and checks the task first. For a historical task, read its `state.json` and `*/result.json` instead.
+
+### Comparing two versions (M1B, not run yet)
+
+Historical runs, read from their saved state. None has active time or an engine, so they show cost, not speed:
+
+| Scenario | Pipeline | Calls | Model time | Files (prod / test / docs) |
+| --- | --- | ---: | ---: | --- |
+| F005, small Fast feature | fast | 9 | 431.55 s | 2 / 1 / 3 |
+| F006, known compatibility break | standard | 15 | 1754.344 s | 2 / 1 / 1 |
+| F007, repair of that break | standard | 9 | 1302.418 s | 2 / 2 / 2 |
+
+- **Small Fast feature (like F005):** one module, no plan stage. Expected: tests and change in one pass, GREEN, final review approves. Evidence: the new regression test in the module's test suite and a passing GREEN.
+- **Known compatibility break (like F006):** new final methods on `HttpException` can collide with an existing user subclass. Expected: a reviewer or a test finds the collision before final approval. Evidence: a review finding or a failing compatibility test. That test belongs in httpkt, not in the Factory suite.
+- **Repair (like F007):** expected: RED shows the subclass compatibility test failing, then GREEN after the fix.
+
+Each comparison holds everything fixed except the variable under test: the same base commit and specification per scenario, a fresh task state per run, the same providers, models and effort levels, and the same cache conditions. For the same cache conditions, start each run at least an hour after the previous one, or alternate the order of the versions. Record each run with `report ID --json` and compare the engine fields first.
+
+Start with a pilot: the Fast scenario once per version. That is 2 task runs and about 8 to 18 model calls. Cap it at 20 calls. The full plan has three scenarios, two versions and two repetitions. That is 12 task runs. At historical rates it is about 132 model calls and 3.9 hours of summed model time, and at least 72 calls when no stage has to run twice (4 per Fast run, 7 per standard run). M1B needs the owner's separate approval. Historical numbers alone do not show that a version is faster.
+
+## Where things are
+
+| Path | Content | In Git |
+| --- | --- | --- |
+| `factory` | Entry point in the repository root | yes |
+| `.ai-factory/factory.toml`, `README.md`, `policies/`, `agents/`, `PROJECT.md`, `WORKFLOW.md` | Shared configuration, rules and role instructions | yes |
+| `.ai-factory/factory.local.toml` | Your personal settings | no |
+| `.ai-factory/local/tasks/ID/SPEC.md` | The one canonical specification of a task | no |
+| `.ai-factory/local/ID/` | State, agent reports, build evidence, `candidate.diff`, `REPORT.md` | no |
+| `.ai-factory/local/cache/consumers/` | Third-party dependencies of the consumer tests, kept between tasks. Safe to delete | no |
+| `../<repository>-factory/ID/` | The task's IDE worktree, when you turned it on. Outside the repository | no |
+| `scripts/factory.py`, `scripts/httpkt_factory/`, `scripts/factory_tests/` | The controller and its tests | yes |
+
+See [architecture](../docs/architecture/AI-FACTORY-ARCHITECTURE.md) for state and security, and the [publication manifest](../docs/assessments/AI-FACTORY-PUBLICATION.md) for local and public files.

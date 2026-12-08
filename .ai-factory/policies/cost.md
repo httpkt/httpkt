@@ -1,0 +1,11 @@
+# Cost policy
+
+The additional API budget is **USD 0**. Use the owner's existing authenticated subscription sessions and deterministic local tools. API keys, paid API calls, additional subscriptions and automatic overages are outside the budget.
+
+When quota ends or a provider asks to enable extra usage, stop the assignment and record `BLOCKED`. Keep control with the owner: the controller never switches provider or billing mode by itself, and prints the `resume --provider` command for another signed-in subscription. Future CLI automation requires provider support for the precise authentication, execution mode and subscription being used. Keep credentials with the official client and use manual dispatch whenever that support is unclear.
+
+## Automated runs
+
+The controller accepts only subscription mode. Use `--subscription-only` after checking that the signed-in accounts are authorized for this repository and that paid fallback, on-demand spend, credits or extra usage are off at the account or workspace level. This flag records your assertion for the invocation; a program cannot infer those dashboard settings from an absent API key. Always use a personal Google subscription session for Antigravity. Check any employer-provided workspace authorization before invoking it. The CLI additionally requires `--authorize-claude` on each live run that could use Claude, including Teams. Choosing `--provider claude` for a task is the same explicit authorization for that task. Neither replaces the owner's own check that the account may be used for this work.
+
+Subprocesses inherit a small allowlist. The factory does not read authentication stores. Codex is pinned to first-party ChatGPT login and has fast modes disabled. Claude is checked for first-party `claude.ai` subscription login, with restricted mode and fast mode off. Antigravity uses the signed-in account with Gemini API mode and `useG1Credits` disabled for the run. Pay-as-you-go Google Cloud sessions are outside this policy even when they use OAuth. Authentication, model or quota errors stop the run. [Codex configuration](https://developers.openai.com/codex/config-reference/) · [Claude subscription usage](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) · [Google CLI reference](https://antigravity.google/docs/cli/reference/)

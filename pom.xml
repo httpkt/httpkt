@@ -1,14 +1,40 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
    <modelVersion>4.0.0</modelVersion>
 
-   <groupId>io.httpdsl</groupId>
-   <artifactId>kotlin-jdk-httpclient-samples</artifactId>
-   <version>0.0.1-SNAPSHOT</version>
+   <groupId>io.github.httpkt</groupId>
+   <artifactId>httpkt-parent</artifactId>
+   <version>1.1.3-SNAPSHOT</version>
    <packaging>pom</packaging>
 
+   <name>httpkt</name>
+   <description>Small Kotlin libraries for calling HTTP APIs on the JDK's own HttpClient, with Jackson as the only dependency.</description>
+   <url>https://github.com/httpkt/httpkt</url>
+
+   <licenses>
+      <license>
+         <name>Apache License, Version 2.0</name>
+         <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+         <distribution>repo</distribution>
+      </license>
+   </licenses>
+
+   <developers>
+      <developer>
+         <id>thomasandersen77</id>
+         <name>Thomas Andersen</name>
+         <url>https://github.com/thomasandersen77</url>
+      </developer>
+   </developers>
+
+   <scm>
+      <connection>scm:git:https://github.com/httpkt/httpkt.git</connection>
+      <developerConnection>scm:git:ssh://git@github.com/httpkt/httpkt.git</developerConnection>
+      <url>https://github.com/httpkt/httpkt</url>
+   </scm>
+
    <modules>
-      <module>kotlin-httpclient-dsl</module>
-      <module>kotlin-httpclient-functions</module>
+      <module>httpkt-dsl</module>
+      <module>httpkt-functions</module>
    </modules>
 
    <properties>
@@ -17,12 +43,15 @@
       <maven.compiler.source>${java.version}</maven.compiler.source>
       <maven.compiler.target>${java.version}</maven.compiler.target>
       <kotlin.version>2.1.10</kotlin.version>
-      <jackson.version>2.18.2</jackson.version>
+      <kotlin.api.version>1.9</kotlin.api.version>
+      <jackson.version>2.18.11</jackson.version>
       <junit-jupiter.version>5.10.1</junit-jupiter.version>
-      <wiremock.version>2.27.2</wiremock.version>
+      <wiremock.version>3.0.1</wiremock.version>
       <logback.version>1.6.8</logback.version>
       <commons-logging.version>1.2</commons-logging.version>
       <maven-surefire-plugin.version>3.5.2</maven-surefire-plugin.version>
+      <maven-jar-plugin.version>3.4.2</maven-jar-plugin.version>
+      <dokka.version>2.3.0</dokka.version>
    </properties>
 
    <dependencyManagement>
@@ -103,6 +132,20 @@
             </configuration>
          </plugin>
          <plugin>
+            <!-- A stable module name for anyone on the Java module path. Without it the name is
+                 derived from the jar's file name. Each module sets automatic.module.name. -->
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-jar-plugin</artifactId>
+            <version>${maven-jar-plugin.version}</version>
+            <configuration>
+               <archive>
+                  <manifestEntries>
+                     <Automatic-Module-Name>${automatic.module.name}</Automatic-Module-Name>
+                  </manifestEntries>
+               </archive>
+            </configuration>
+         </plugin>
+         <plugin>
             <groupId>org.jetbrains.kotlin</groupId>
             <artifactId>kotlin-maven-plugin</artifactId>
             <version>${kotlin.version}</version>
@@ -124,10 +167,88 @@
             </executions>
             <configuration>
                <jvmTarget>${java.version}</jvmTarget>
+               <!-- A build that manages Kotlin, such as Spring Boot 3, compiles with Kotlin 1.9 and puts
+                    kotlin-stdlib 1.9 on the classpath. apiVersion makes the compiler reject any stdlib
+                    API newer than that. languageVersion makes it write Kotlin 1.9 metadata into the
+                    jar: a Kotlin 1.9 compiler refuses to read classes marked 2.1. -->
+               <apiVersion>${kotlin.api.version}</apiVersion>
+               <languageVersion>${kotlin.api.version}</languageVersion>
+               <args>
+                  <arg>-Xjdk-release=${java.version}</arg>
+               </args>
             </configuration>
          </plugin>
       </plugins>
    </build>
+
+   <profiles>
+      <!--
+         Everything Maven Central asks for beyond the plain build: a sources jar, a javadoc jar,
+         GPG signatures and the upload itself. Used as: mvn -Prelease deploy
+         It needs a GPG key and a Central Portal token (server id "central") in ~/.m2/settings.xml.
+      -->
+      <profile>
+         <id>release</id>
+         <build>
+            <plugins>
+               <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-source-plugin</artifactId>
+                  <version>3.3.1</version>
+                  <executions>
+                     <execution>
+                        <id>attach-sources</id>
+                        <goals>
+                           <goal>jar-no-fork</goal>
+                        </goals>
+                     </execution>
+                  </executions>
+               </plugin>
+               <plugin>
+                  <!-- The javadoc jar Central requires, generated from the KDoc. -->
+                  <groupId>org.jetbrains.dokka</groupId>
+                  <artifactId>dokka-maven-plugin</artifactId>
+                  <version>${dokka.version}</version>
+                  <executions>
+                     <execution>
+                        <id>javadoc-jar</id>
+                        <phase>package</phase>
+                        <goals>
+                           <goal>javadocJar</goal>
+                        </goals>
+                     </execution>
+                  </executions>
+                  <configuration>
+                     <jdkVersion>${java.version}</jdkVersion>
+                  </configuration>
+               </plugin>
+               <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-gpg-plugin</artifactId>
+                  <version>3.2.7</version>
+                  <executions>
+                     <execution>
+                        <id>sign-artifacts</id>
+                        <phase>verify</phase>
+                        <goals>
+                           <goal>sign</goal>
+                        </goals>
+                     </execution>
+                  </executions>
+               </plugin>
+               <plugin>
+                  <groupId>org.sonatype.central</groupId>
+                  <artifactId>central-publishing-maven-plugin</artifactId>
+                  <version>0.8.0</version>
+                  <extensions>true</extensions>
+                  <configuration>
+                     <publishingServerId>central</publishingServerId>
+                  </configuration>
+               </plugin>
+            </plugins>
+         </build>
+      </profile>
+   </profiles>
 </project>
 
 

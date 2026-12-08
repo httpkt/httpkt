@@ -1,380 +1,626 @@
-# kotlin-httpclient-dsl
+# httpkt
 
-A small Kotlin library for calling HTTP APIs. It is built on the JDK's own `java.net.http.HttpClient`
-and uses Jackson for JSON. Requires **Java 11** or newer.
+[![Maven Tests](https://github.com/httpkt/httpkt/actions/workflows/maven-test.yml/badge.svg)](https://github.com/httpkt/httpkt/actions/workflows/maven-test.yml)
+[![Java 11+](https://img.shields.io/badge/Java-11%2B-blue)](#installation)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-The aim is that an outgoing call reads like what it does, and that adding the library costs you nothing else:
+Call HTTP APIs from Kotlin with typed results, on the JDK's own `java.net.http.HttpClient` and Jackson.
 
-- **One dependency to add.** Pick one of the two modules below. They do not depend on each other.
-- **Jackson is the only thing it brings along**, besides the Kotlin standard library. There is no
-  third-party HTTP client, no logging framework, no annotation processing and no framework integration.
-- **It keeps to itself.** No service loading, no logging binding, no framework hooks, and no shared
-  configuration you can change by accident: each client or config carries its own settings,
-  its own `ObjectMapper` included.
+- **One dependency to add.** Kotlin stdlib and Jackson are all it brings along: no third-party HTTP client, no logging framework, no Spring.
+- **Typed in, typed out.** You send and receive your own `data class`es. The return type of your function decides how the response is read.
+- **Made for other people's APIs.** Tokens that expire, error bodies, unknown JSON fields and timeouts are handled in a line each.
 
-| Module | Style | Package |
+> **This README describes 1.2.0, which is not released yet.** `HttpKt` in httpkt-functions arrives in that version; with 1.1.2, write `RequestConfig` instead.
+
+Working on httpkt itself? The repository includes an [AI Software Factory (preview)](#ai-software-factory-preview) for preparing changes with AI agents.
+
+## Get started
+
+```kotlin
+import io.github.httpkt.dsl.*
+
+data class Product(val id: String, val name: String, val price: BigDecimal)
+data class Order(val id: String, val status: String)
+
+val shop = HttpKt("https://api.shop.example")
+
+val product = shop.get("/products/{id}", "p-1").bodyAs<Product>()
+val order = shop.post("/orders") { json(mapOf("productId" to product.id)) }.bodyAs<Order>()
+val maybe = shop.get("/orders/{id}", "o-404").bodyAsOrNull<Order>()     // null on 404
+```
+
+That is the whole setup. A status outside `2xx` throws an exception that carries the status and the error body.
+
+**Jump to:** [Two styles](#two-styles-pick-one) · [Installation](#installation) · [The web shop with httpkt-dsl](#the-web-shop-with-httpkt-dsl) · [The web shop with httpkt-functions](#the-web-shop-with-httpkt-functions) · [Someone else's API](#calling-someone-elses-api) · [Authentication and Maskinporten](#authentication) · [Reference](#reference) · [Changelog](CHANGELOG.md)
+
+---
+
+## Two styles, pick one
+
+There are two independent modules. They do the same job in two styles, and you add **one** of them.
+
+```kotlin
+// httpkt-dsl: shape the request in a block, read the response afterwards
+val shop = HttpKt("https://api.shop.example")
+val order = shop.get("/orders/{id}", "o-1").bodyAs<Order>()
+val created = shop.post("/orders") { json(newOrder) }.bodyAs<Order>()
+
+// httpkt-functions: one call, the result type is the return type
+val shop = HttpKt("https://api.shop.example")
+val order: Order = shop.get("/orders/{id}", pathParams = mapOf("id" to "o-1"))
+val created: Order = shop.post("/orders", body = newOrder)
+```
+
+| | `httpkt-dsl` | `httpkt-functions` |
 | --- | --- | --- |
-| `kotlin-httpclient-dsl` | A receiver-lambda DSL: `http.post("/orders") { json(order) }` | `io.httpdsl` |
-| `kotlin-httpclient-functions` | Typed functions on a config: `config.get<Order>("/orders/{id}", ...)` | `io.httpdsl.functions` |
+| **You get back** | The JDK's `HttpResponse<String>`, read with `bodyAs<T>()` | Your type `T` directly, or `HttpResult<T>` from `exchange()` |
+| **Good at** | Shaping each request, reading status and headers, your own DSL words | Short typed calls, multipart uploads, file downloads, `copy()` per tenant |
+| **Errors** | `HttpStatusException`, with `e.bodyAs<ApiError>()` | `HttpClientException` (4xx) and `HttpServerException` (5xx), with `e.bodyAs<ApiError>()` |
+| **Package** | `io.github.httpkt.dsl` | `io.github.httpkt.functions` |
 
-Use the DSL when you want to shape each request and look at the response; use the functions when you
-mostly want a typed result back in one line.
+Authentication works the same way in both.
 
-## Installing
+---
 
-The library is not published to a public repository yet. Build it into your local repository with
-`mvn install`, then add **one** of:
+## Installation
+
+Requires **Java 11** or newer. Current version: **`1.1.2`**, available on [Maven Central](https://central.sonatype.com/namespace/io.github.httpkt).
+
+### Maven
+
+Add **one** of the two modules:
 
 ```xml
+<!-- DSL module -->
 <dependency>
-    <groupId>io.httpdsl</groupId>
-    <artifactId>kotlin-httpclient-dsl</artifactId>
-    <version>0.0.1-SNAPSHOT</version>
+    <groupId>io.github.httpkt</groupId>
+    <artifactId>httpkt-dsl</artifactId>
+    <version>1.1.2</version>
 </dependency>
 ```
 
 ```xml
+<!-- Functions module -->
 <dependency>
-    <groupId>io.httpdsl</groupId>
-    <artifactId>kotlin-httpclient-functions</artifactId>
-    <version>0.0.1-SNAPSHOT</version>
+    <groupId>io.github.httpkt</groupId>
+    <artifactId>httpkt-functions</artifactId>
+    <version>1.1.2</version>
 </dependency>
 ```
 
-### What it adds to your classpath
+### Gradle (Kotlin DSL)
 
-Both modules have the same runtime dependencies (`mvn dependency:tree -Dscope=runtime`):
+```kotlin
+// Pick one:
+implementation("io.github.httpkt:httpkt-dsl:1.1.2")
+// implementation("io.github.httpkt:httpkt-functions:1.1.2")
+```
+
+<details>
+<summary>What it adds to your classpath (runtime dependencies)</summary>
+
+Both modules share the exact same runtime dependency tree (`mvn dependency:tree -Dscope=runtime`):
 
 | Dependency | Why |
 | --- | --- |
-| `kotlin-stdlib` (with `org.jetbrains:annotations`) | The library is written in Kotlin |
-| `jackson-databind` (with `jackson-core`, `jackson-annotations`) | JSON |
-| `jackson-module-kotlin` (with `kotlin-reflect`) | Kotlin data classes as JSON |
+| `kotlin-stdlib` (with `org.jetbrains:annotations`) | Library written in Kotlin |
+| `jackson-databind` (`jackson-core`, `jackson-annotations`) | JSON serialization |
+| `jackson-module-kotlin` (with `kotlin-reflect`) | Kotlin data classes |
 | `jackson-datatype-jsr310` | `java.time` types as ISO strings |
 
-If your build already manages Jackson or Kotlin versions (Spring Boot's BOM does), your versions win
-and the library follows them; it is built against Jackson 2.18 and Kotlin 2.1.
+If your build manages Jackson or Kotlin versions (for example through Spring Boot's BOM), check
+the versions resolved by your application. The 1.1.2 build uses Jackson 2.18.11 and Kotlin compiler
+2.1.10 with Kotlin 1.9 metadata. The packaged jars are tested with separate Kotlin 1.9.25 and
+2.1.10 consumers. Published versions through 1.1.0 carry Kotlin 2.1 metadata and fail to compile
+in a Kotlin 1.9 project.
 
-JSON is the only format with built-in support. Anything else, XML included, goes through as text:
-send it with `body(xml, "application/xml")` and read it with `response.body()` (DSL), or pass a
-`String` body with `contentType = "application/xml"`, `headers = mapOf("Accept" to "application/xml")`
-and ask for a `String` back (functions).
-That keeps an XML library off your classpath unless you add one yourself.
+JSON is the only built-in format. Other formats (such as XML) go through as text so no XML library is pulled onto your classpath unless you add one yourself.
+
+</details>
 
 ---
 
-## 1. DSL Module (`kotlin-httpclient-dsl`)
+## The web shop with httpkt-dsl
+
+One example runs through this README: a web shop with products, a customer's cart and orders. Wrap the API in one small class, so the rest of your code sees your own types and never an `HttpResponse`.
 
 ```kotlin
-val http = HttpClientDsl("http://localhost:8080")
+data class Product(val id: String, val name: String, val price: BigDecimal)
+data class CartLine(val productId: String, val quantity: Int)
+data class Cart(val customerId: String, val lines: List<CartLine>)
+data class Address(val street: String, val postalCode: String, val city: String)
+data class NewOrder(val customerId: String, val deliveryAddress: Address)
+data class Order(val id: String, val status: String, val total: BigDecimal, val deliveryAddress: Address, val createdAt: Instant)
+data class ShopError(val code: String, val message: String)
 
-val response = http.post("/persons/{id}", 42) {
-    requestTimeout = Duration.ofSeconds(20)
-    bearerToken(login("user", "password"))
-    header("Accept", "application/json")
-    queryParam("notify", true)
-    json(PersonDto(firstname = "Bill", lastname = "Anderson"))
+sealed interface PlaceOrderResult {
+    data class Placed(val order: Order) : PlaceOrderResult
+    data class OutOfStock(val error: ShopError) : PlaceOrderResult
 }
-
-val person = response.bodyAs<PersonDto>()
 ```
 
-Authorization is a function you supply, so the library does not lock you into one scheme.
-Give it once to the client; it is asked for the header value every time a request is sent.
-`CachedAuthorization` (or `Authorization.cachedBearer`) fetches once, and after a 401 it fetches again and resends the request once:
+```kotlin
+import io.github.httpkt.dsl.*
+
+class ShopClient(private val http: HttpKt) {
+
+    fun searchProducts(category: String, inStock: Boolean = true): List<Product> =
+        http.get("/products") {
+            queryParam("category", category)
+            queryParam("inStock", inStock)
+        }.bodyAs()
+
+    fun addToCart(customerId: String, productId: String, quantity: Int): Cart =
+        http.put("/customers/{customerId}/cart/items/{productId}", customerId, productId) {
+            json(mapOf("quantity" to quantity))
+        }.bodyAs()
+
+    fun placeOrder(order: NewOrder): PlaceOrderResult {
+        val response = http.post("/orders") { json(order) }
+        return when (response.statusCode()) {
+            409 -> PlaceOrderResult.OutOfStock(response.toStatusException().bodyAs())
+            else -> PlaceOrderResult.Placed(response.bodyAs())    // throws unless 2xx
+        }
+    }
+
+    fun changeDeliveryAddress(orderId: String, address: Address): Order =
+        http.patch("/orders/{id}", orderId) { json(mapOf("deliveryAddress" to address)) }.bodyAs()
+
+    fun findOrder(orderId: String): Order? =
+        http.get("/orders/{id}", orderId).bodyAsOrNull()          // null on 404
+
+    fun cancelOrder(orderId: String) {
+        http.delete("/orders/{id}", orderId).requireSuccess()     // throws unless 2xx
+    }
+}
+
+val shop = ShopClient(HttpKt("https://api.shop.example"))
+```
+
+What to notice:
+
+- **The return type does the work.** `bodyAs()` needs no type argument when the function already says `List<Product>` or `Order`.
+- **`{placeholders}` are filled in order** and URL-encoded, so an id with a slash or a space is safe.
+- **"Out of stock" is a result, not an exception.** The calls never throw on a status. `bodyAs` is what throws, so you can branch on `statusCode()` first.
+- **`Instant`, `LocalDate` and `BigDecimal` just work**, as ISO strings and numbers.
+
+This is runnable: [`ShopExampleTest.kt`](httpkt-dsl/src/test/kotlin/io/github/httpkt/dsl/examples/ShopExampleTest.kt) runs every method against WireMock.
+
+---
+
+## The web shop with httpkt-functions
+
+The same shop, seen from the customer's side: the profile, the order history, a photo and a receipt.
+
+`HttpKt` in this module is the same type as `RequestConfig` (a type alias), so the two names can be mixed; the examples below use `RequestConfig`.
 
 ```kotlin
-val tokenClient = HttpClientDsl("https://auth.example.com")
-val http = HttpClientDsl(
-    baseUrl = "https://api.example.com",
-    authorization = Authorization.cachedBearer {
-        tokenClient.post("/oauth/token") {
-            form("grant_type" to "client_credentials")
-        }.body()
-    },
+data class CustomerProfile(val id: String, val name: String, val email: String, val memberSince: LocalDate)
+data class NewCustomer(val name: String, val email: String)
+data class OrderSummary(val id: String, val status: String, val total: BigDecimal)
+data class Page<T>(val items: List<T>, val page: Int, val totalPages: Int)
+data class ShopError(val code: String, val message: String)
+
+sealed interface RegisterResult {
+    data class Registered(val profile: CustomerProfile) : RegisterResult
+    data class EmailTaken(val error: ShopError) : RegisterResult
+}
+```
+
+```kotlin
+import io.github.httpkt.functions.*
+
+class CustomerClient(private val shop: RequestConfig) {
+
+    fun register(customer: NewCustomer): RegisterResult = try {
+        RegisterResult.Registered(shop.post("/customers", body = customer))
+    } catch (e: HttpClientException) {
+        if (e.status != 409) throw e
+        RegisterResult.EmailTaken(e.bodyAs())
+    }
+
+    fun find(id: String): CustomerProfile? =
+        shop.getOrNull("/customers/{id}", pathParams = mapOf("id" to id))      // null on 404
+
+    fun changeEmail(id: String, email: String): CustomerProfile =
+        shop.patch("/customers/{id}", body = mapOf("email" to email), pathParams = mapOf("id" to id))
+
+    fun orders(customerId: String, page: Int = 0, status: String? = null): Page<OrderSummary> =
+        shop.get(
+            "/customers/{id}/orders",
+            queryParams = mapOf("page" to page, "status" to status),            // a null filter is left out
+            pathParams = mapOf("id" to customerId),
+        )
+
+    fun uploadPhoto(customerId: String, photo: Path) {
+        shop.put<Unit>(
+            "/customers/{id}/photo",
+            body = multipart { file("photo", photo, contentType = "image/jpeg") },
+            pathParams = mapOf("id" to customerId),
+        )
+    }
+
+    fun downloadReceipt(orderId: String, destination: Path): Path =
+        shop.downloadFile("/orders/{id}/receipt", destination, pathParams = mapOf("id" to orderId))
+
+    fun delete(id: String): Unit =
+        shop.delete("/customers/{id}", pathParams = mapOf("id" to id))
+}
+
+val customers = CustomerClient(RequestConfig("https://api.shop.example"))
+```
+
+What to notice:
+
+- **A call is one expression.** The function's return type, generics included (`Page<OrderSummary>`), decides how the JSON is read.
+- **`pathParams` are named**, must match the placeholders exactly, and are URL-encoded.
+- **Files are built in.** `multipart { }` uploads, and `downloadFile` streams to disk and only replaces the destination after a `2xx`.
+- **`RequestConfig` is a `data class`**, so a variant is a `copy` away: `shop.copy(headers = shop.headers + ("X-Tenant" to "acme"))`.
+
+This is runnable too: [`ShopExampleTest.kt`](httpkt-functions/src/test/kotlin/io/github/httpkt/functions/examples/ShopExampleTest.kt).
+
+---
+
+## Calling someone else's API
+
+For an external API, set the base URL, transport, JSON mapper, request timeout and token provider
+once. Here are the two module variants for a payments API:
+
+```kotlin
+val transport = HttpClient.newBuilder()
+    .connectTimeout(Duration.ofSeconds(5))
+    .followRedirects(HttpClient.Redirect.NEVER)
+    .build()
+
+// httpkt-dsl
+val payments = HttpKt(
+    baseUrl = "https://api.payments.example/v2",                          // the path prefix is kept on every call
+    httpClient = transport,
+    objectMapper = defaultObjectMapper(ignoreUnknownProperties = true),   // they may add JSON fields at any time
+    requestTimeout = Duration.ofSeconds(5),
+    defaultHeaders = mapOf("Accept" to "application/json"),
+    authorization = Authorization.bearer { tokens.accessToken() },
 )
 
-http.get("/orders")                                       // cached token, refreshed on 401
-http.get("/admin") { basicAuth("admin", "secret") }       // replaces it for this request
+// httpkt-functions
+val payments = RequestConfig(
+    url = "https://api.payments.example/v2",
+    httpClient = transport,
+    objectMapper = defaultObjectMapper(ignoreUnknownProperties = true),
+    requestTimeout = Duration.ofSeconds(5),
+    authorization = Authorization.bearer { tokens.accessToken() },
+)
+```
+
+Keep one small client class per remote API, as `ShopClient` and `CustomerClient` above, and translate at the edge:
+
+- **Their types stay in the client class.** Map their DTOs and their error codes to your own types there, so a change on their side changes one file.
+- **Their expected errors become your results.** A `409` or `422` that means something in your domain is a `sealed interface` case; everything else stays an exception.
+- **The exceptions are safe to log.** Their messages never contain the query string, headers or body. Those are on the exception when you ask for them.
+
+---
+
+## Authentication
+
+Give the client an `Authorization` once. The provider supplies the header value for each send.
+Choose how it obtains and refreshes credentials.
+
+```kotlin
+// 1. A fixed credential
+authorization = Authorization.bearer(token)
+authorization = Authorization.basic(username, password)
+authorization = Authorization { "ApiKey $key" }                  // any other scheme is a lambda
+
+// 2. A token that is fetched once, and again when the server answers 401
+authorization = Authorization.cachedBearer { fetchToken() }
+
+// 3. A token with a known lifetime: fetched again shortly before it expires, and after a 401
+authorization = Authorization.expiringBearer { fetchToken() }    // returns ExpiringToken(token, expiresIn)
+```
+
+With `cachedBearer` and `expiringBearer`, a request that gets a `401` is sent once more. This also
+applies to write requests. For operations where a duplicate would be unsafe, use
+`Authorization.bearer { tokenProvider() }`. This obtains a token before each call and returns
+the `401` to your application without an authentication replay. Use your application's token
+provider to manage expiry and cache the token as needed.
+
+For authenticated integrations, supply a JDK client that disables automatic redirects. The
+library's built-in clients use `Redirect.NORMAL`, which can follow redirects across origins.
+Header forwarding depends on the JDK build and header name, and some redirects preserve the
+request body. `Redirect.NEVER` lets the application handle the redirect response.
+
+```kotlin
+val transport = HttpClient.newBuilder()
+    .connectTimeout(Duration.ofSeconds(10))
+    .followRedirects(HttpClient.Redirect.NEVER)
+    .build()
+
+// Choose the constructor and Authorization type from the module you use.
+val api = HttpKt(baseUrl, httpClient = transport, authorization = Authorization.bearer { tokenProvider() })
+// val api = RequestConfig(baseUrl, httpClient = transport, authorization = Authorization.bearer { tokenProvider() })
+```
+
+In the DSL module a single request can also step outside the client's setting:
+
+```kotlin
+http.get("/admin") { basicAuth("admin", "secret") }       // another credential for this call
 http.get("/public") { withoutAuthorization() }            // no Authorization header
 ```
 
-A plain lambda (`authorization = { "Basic ..." }` or `Authorization.basic(...)`) never retries; implement `Authorization`
-yourself if you need other refresh rules, for example expiry-based.
+### Maskinporten
 
-Settings that apply to every request go on the client; a request can still replace them:
+[Maskinporten](https://docs.digdir.no/docs/Maskinporten/maskinporten_protocol_jwtgrant) is the Norwegian public sector's machine-to-machine login: you sign a short-lived JWT with your own key, exchange it for an access token, and send that token to the API. With `expiringBearer` the API client is this:
 
 ```kotlin
-val http = HttpClientDsl(
-    baseUrl = "https://api.example.com",
-    defaultHeaders = mapOf("Accept" to "application/json", "X-Tenant" to "acme"),
-    requestTimeout = Duration.ofSeconds(5),                                  // default is 30 s
-    objectMapper = defaultObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES),
+val spk = HttpKt(
+    baseUrl = "https://api.spk.example",
+    httpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
+    authorization = Authorization.expiringBearer { maskinporten.fetchToken() },
 )
 
+val membership = spk.get("/pensjon/v1/medlemskap").bodyAs<Membership>()
+```
+
+The token is fetched on the first call, reused, and replaced 30 seconds before it expires. `fetchToken` is the part you write once, and it needs nothing but the JDK:
+
+```kotlin
+@JsonIgnoreProperties(ignoreUnknown = true)
+data class TokenResponse(
+    @JsonProperty("access_token") val accessToken: String,
+    @JsonProperty("expires_in") val expiresIn: Long,
+)
+
+class Maskinporten(
+    baseUrl: String,                       // "https://test.maskinporten.no"
+    private val audience: String,          // "https://test.maskinporten.no/", production "https://maskinporten.no/"
+    private val clientId: String,
+    private val scope: String,
+    private val keyId: String,
+    private val privateKey: PrivateKey,
+) {
+    // No authorization on this client: the signed grant is what identifies us.
+    private val http = HttpKt(
+        baseUrl = baseUrl,
+        httpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
+    )
+
+    fun fetchToken(): ExpiringToken {
+        val response = http.post("/token") {
+            form(
+                "grant_type" to "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                "assertion" to signedGrant(),
+            )
+        }.bodyAs<TokenResponse>()
+        return ExpiringToken(response.accessToken, expiresIn = Duration.ofSeconds(response.expiresIn))
+    }
+
+    /** An RS256-signed JWT, made with the JDK alone. */
+    private fun signedGrant(): String {
+        val now = Instant.now().epochSecond
+        val header = mapOf("alg" to "RS256", "kid" to keyId)
+        val claims = mapOf(
+            "aud" to audience,
+            "iss" to clientId,
+            "scope" to scope,
+            "iat" to now,
+            "exp" to now + 120,
+            "jti" to UUID.randomUUID().toString(),
+        )
+        val unsigned = base64Url(http.objectMapper.writeValueAsBytes(header)) + "." +
+            base64Url(http.objectMapper.writeValueAsBytes(claims))
+        val signature = Signature.getInstance("SHA256withRSA").run {
+            initSign(privateKey)
+            update(unsigned.toByteArray(StandardCharsets.US_ASCII))
+            sign()
+        }
+        return unsigned + "." + base64Url(signature)
+    }
+
+    private fun base64Url(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+}
+```
+
+In `httpkt-functions` only the token call differs:
+
+```kotlin
+private val maskinporten = RequestConfig(
+    url = baseUrl,
+    httpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
+)
+
+val response: TokenResponse = maskinporten.post(
+    "/token",
+    body = formBody(
+        "grant_type" to "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        "assertion" to signedGrant(),
+    ),
+)
+```
+
+Both versions run as tests with a generated key, and the tests verify the signature: [DSL](httpkt-dsl/src/test/kotlin/io/github/httpkt/dsl/examples/MaskinportenExampleTest.kt), [functions](httpkt-functions/src/test/kotlin/io/github/httpkt/functions/examples/MaskinportenExampleTest.kt). Three things from Digdir's documentation are worth knowing before you adapt it:
+
+- A grant may live at most 180 seconds, and Maskinporten rejects a grant with claims it does not know.
+- `kid` is for a key you have registered on the client. With a business certificate you send `x5c` instead.
+- The example shows the test environment. Take the production token endpoint from Maskinporten's own metadata rather than from this README.
+
+The same shape fits any OAuth 2.0 token endpoint that answers with `expires_in`, such as Entra ID client credentials: only the form fields change.
+
+---
+
+## Reference
+
+More small examples live in [`DslUsageExamplesTest.kt`](httpkt-dsl/src/test/kotlin/io/github/httpkt/dsl/DslUsageExamplesTest.kt) and [`FunctionsUsageExamplesTest.kt`](httpkt-functions/src/test/kotlin/io/github/httpkt/functions/FunctionsUsageExamplesTest.kt).
+
+### httpkt-dsl: building a request
+
+```kotlin
 http.get("/orders/export") {
-    header("Accept", "text/csv")                 // replaces the default Accept for this request
-    requestTimeout = Duration.ofSeconds(60)
+    header("Accept", "text/csv")                               // replaces a default header of the same name
+    requestTimeout = Duration.ofSeconds(60)                    // for this request only
+    queryParam("id", listOf(1, 2, 3))                          // ?id=1&id=2&id=3
+    queryParam("note", null)                                   // skipped
+}
+
+http.post("/oauth/token") {
+    form("grant_type" to "client_credentials", "scope" to "orders:read orders:write")
+}
+
+http.post("/webhooks") {
+    body("<event id=\"1\"/>", "application/xml")               // any text body
 }
 ```
 
-`objectMapper` serializes `json(...)` bodies and deserializes `bodyAs` results for that client. Every client has its own: without the argument it gets a fresh copy of the library's default (Kotlin module, Java time, ISO dates), which is also what `defaultObjectMapper()` returns.
+- `header(...)` and `defaultHeaders` reject `Content-Type` and `Authorization` (`IllegalArgumentException`), so a request can never carry two values. Use `contentType(...)` and `authorization`, `bearerToken` or `basicAuth`.
+- `GET`, `HEAD` and `DELETE` reject a body (`IllegalStateException`) before anything is sent.
 
-`baseUrl` may carry a path prefix and a query string that is sent with every request: `HttpClientDsl("https://api.example.com/v1?api-version=2").get("/orders")` calls `/v1/orders?api-version=2`.
-
-`json(...)` sets `Content-Type: application/json`, `form("name" to value, ...)` sends an encoded `application/x-www-form-urlencoded` body, and `body(content, contentType)` sets a raw request body; an explicit `contentType(...)` overrides any of these defaults.
-`queryParam` and `form` skip `null`, and repeat the name for each element of an `Iterable` or array (`queryParam("id", listOf(1, 2))` gives `?id=1&id=2`).
-`header(...)` and `defaultHeaders` reject `Content-Type` and `Authorization` with an `IllegalArgumentException`, so a request never carries two values; use `contentType(...)` and `authorization { }`, `bearerToken(...)` or `basicAuth(...)`.
-GET and DELETE requests reject a body with an `IllegalStateException` before anything is sent.
-
-`get`, `post`, `put`, `patch` and `delete` always return `HttpResponse<String>` without throwing on HTTP error statuses.
-Calling `response.bodyAs<T>()` deserializes `2xx` responses, returns the raw text for `bodyAs<String>()` (empty or blank text included), returns `Unit` for `bodyAs<Unit>()`, returns `null` for an empty body when `T` is nullable, and throws `HttpStatusException` when the status is outside `200..299`.
-`response.bodyAsOrNull<T>()` does the same, except that a `404` gives `null`.
-`HttpStatusException` carries `status`, `body`, `method` and `uri`; its message names the request (`HTTP status 422 for POST https://api.example.com/orders`) but never contains the query string or the body, so it is safe to log. `e.bodyAs<ApiError>()` reads the error body with the client's `ObjectMapper`, by the same rules as `response.bodyAs`.
-
----
-
-## 2. Functions Module (`kotlin-httpclient-functions`)
-
-Create a `RequestConfig` and build typed domain clients (such as the `FooHttpClient` example in the tests) using `get`, `getOrNull`, `post`, `put`, `patch`, `delete`, `exchange`, and `downloadFile`:
+`head` checks that a resource exists or reads its headers without downloading a body:
 
 ```kotlin
-val config = RequestConfig(
-    url = "https://api.example.com",
-    authorization = Authorization.cachedBearer { tokenService.getToken() },
-)
-
-class FooHttpClient(private val config: RequestConfig) {
-    fun getFoo(name: String): Foo =
-        config.get("/api/foo", queryParams = mapOf("name" to name))
-
-    fun getFooOrNull(name: String): Foo? =
-        config.getOrNull("/api/foo", queryParams = mapOf("name" to name))
-
-    fun updateFoo(id: String, body: Foo): Foo =
-        config.put("/api/foo/{id}", body = body, pathParams = mapOf("id" to id))
-}
+val response = http.head("/orders/{id}", 42) { header("Accept", "application/json") }
+response.statusCode()                                          // 200, or 404 without throwing
+response.header("ETag")                                        // "\"v7\""
 ```
 
-- **Authorization:** one `authorization` on the config, asked for the header value on every request. `Authorization.basic(user, password)` and `Authorization.bearer(token)` are static, `Authorization.bearer { token() }` asks for a token each time, and `Authorization.cachedBearer { fetchToken() }` fetches once and, after a `401`, fetches again and resends the request once. Any other scheme is a lambda: `authorization = { "ApiKey $key" }`. An `Authorization` entry in `headers` takes its place.
-- **Path placeholders:** `{name}` in a path is replaced with the URL-encoded value from `pathParams`. A placeholder without a value, or a value without a placeholder, is an `IllegalArgumentException`.
-- **Status and headers:** `config.exchange<T>(Method.POST, path, body)` returns `HttpResult(status, headers, body)`; `result.header("Location")` reads a response header.
-- **Headers sent:** `Accept: application/json` (`*/*` for `ByteArray` results and `downloadFile`), and `Content-Type` only when the request has a body: `application/octet-stream` for a `ByteArray`, the multipart type for `multipart { }`, otherwise `application/json` unless you pass `contentType`.
-- **Downloads:** `downloadFile` writes to the destination only after a `2xx`; a failed download leaves an existing file as it was.
-- The top-level `httpGet`, `httpPost`, ... helpers are deprecated in favour of the extension functions.
-
-- **Raw text, binary, and multipart uploads:** Pass `contentType = "text/plain"` or `"application/x-www-form-urlencoded"` for raw `String` bodies, `ByteArray` for binary payloads/downloads (`config.get<ByteArray>(...)` / `config.downloadFile(path, destination)`), or `multipart { field(...); file(...) }` for `multipart/form-data`.
-- **Error handling:** Responses outside `200..299` throw `HttpException` (`HttpClientException` for `4xx`, `HttpServerException` for `5xx`), retaining `status` and `body`. `getOrNull` returns `null` on `404` and `204`.
-
----
-
-## 3. More usage examples
-
-The snippets below come from runnable tests, which also show what goes over the wire:
-[`DslUsageExamplesTest.kt`](kotlin-httpclient-dsl/src/test/kotlin/io/httpdsl/DslUsageExamplesTest.kt) and
-[`FunctionsUsageExamplesTest.kt`](kotlin-httpclient-functions/src/test/kotlin/io/httpdsl/functions/FunctionsUsageExamplesTest.kt).
-
-### DSL: a small typed client
-
-Keep `HttpResponse` inside one class per remote API and give callers domain types:
-
-```kotlin
-class OrderClient(private val http: HttpClientDsl) {
-
-    fun find(id: Long): OrderDto? =
-        http.get("/orders/{id}", id).bodyAsOrNull()                 // {id} is URL-encoded, 404 gives null
-
-    fun search(status: String, page: Int = 0): List<OrderDto> =
-        http.get("/orders") {
-            queryParam("status", status)
-            queryParam("page", page)
-        }.bodyAs()
-
-    fun create(order: NewOrderDto): URI {
-        val response = http.post("/orders") { json(order) }
-        response.bodyAs<Unit>()                                     // throws HttpStatusException unless 2xx
-        return URI.create(response.headers().firstValue("Location").orElseThrow())
-    }
-
-    fun cancel(id: Long) {
-        http.delete("/orders/{id}", id).bodyAs<Unit>()              // any 2xx is fine, otherwise throw
-    }
-}
-```
-
-A base URL may carry a path prefix: `HttpClientDsl("https://api.example.com/api/v1/").get("orders/{id}", 7)`
-calls `/api/v1/orders/7`.
-
-### DSL: your own DSL words
-
-`RequestDsl` is an ordinary class, so headers you repeat become extension functions:
+Repeated conventions become your own DSL words, as plain extension functions:
 
 ```kotlin
 fun RequestDsl.tenant(id: String) = header("X-Tenant", id)
-fun RequestDsl.acceptJson() = header("Accept", "application/json")
 
-http.get("/orders") {
-    tenant("acme")
-    acceptJson()
-    queryParam("status", "OPEN")
-}
+http.get("/orders") { tenant("acme") }
 ```
 
-### DSL: text, JSON and error bodies
+### httpkt-dsl: reading a response
+
+`get`, `head`, `post`, `put`, `patch` and `delete` return the response whatever its status. How you read it decides what happens:
+
+| Call | 2xx behavior | Non-2xx behavior |
+| --- | --- | --- |
+| `response.body()` | Raw response text | Raw response text (never throws) |
+| `response.bodyAs<Order>()` | Deserializes JSON | Throws `HttpStatusException` |
+| `response.bodyAsOrNull<Order>()` | Deserializes JSON (`null` for an empty body or JSON `null`) | `null` on `404`, otherwise throws |
+| `response.bodyAs<String>()` | Raw text unparsed (empty/blank included) | Throws `HttpStatusException` |
+| `response.requireSuccess()` | Returns the response, for headers or chaining | Throws `HttpStatusException` |
+| `response.bodyAs<Unit>()` | Ignores body, returns `Unit` | Throws `HttpStatusException` |
+
 
 ```kotlin
-http.get("/health").body()                       // "UP" for any status
-http.get("/health").bodyAs<String>()             // "UP", unparsed; throws HttpStatusException outside 2xx
-
-// An error body as a domain error: read it from the exception ...
 try {
-    http.post("/orders") { json(order) }.bodyAs<OrderDto>()
+    http.post("/orders") { json(order) }.bodyAs<Order>()
 } catch (e: HttpStatusException) {
-    val error = e.bodyAs<ApiErrorDto>()          // e.message: "HTTP status 422 for POST https://api.example.com/orders"
-}
-
-// ... or branch on the status before deserializing, with the client's ObjectMapper
-val response = http.post("/orders") { json(order) }
-when (response.statusCode()) {
-    201 -> response.bodyAs<OrderDto>()
-    422 -> http.objectMapper.readValue<ApiErrorDto>(response.body())
-    else -> response.bodyAs<Unit>()              // throws HttpStatusException, naming the request
+    // e.message: "HTTP status 422 for POST https://api.shop.example/orders"
+    val error = e.bodyAs<ShopError>()
 }
 ```
 
-By default `bodyAs` fails on JSON fields your DTO does not have. Either annotate the DTO with
-`@JsonIgnoreProperties(ignoreUnknown = true)`, or give the client an `ObjectMapper` that ignores them:
+String interpolation and `toString()` show the HTTP status together with the request's method,
+scheme, host, explicit port and raw path. After a followed redirect, they describe the final
+request. The string omits the query, user info, fragment, headers and bodies. Path segments
+can still contain application data, and `uri()`, `request()` and `previousResponse()` can expose
+raw data.
+
+### httpkt-functions: status, headers and raw content
 
 ```kotlin
-val http = HttpClientDsl(
-    baseUrl = "https://api.example.com",
-    objectMapper = defaultObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES),
+// The status and the response headers, when the body is not enough
+val created = shop.exchange<Order>(Method.POST, "/orders", body = newOrder)
+val location = created.header("Location")
+
+// Raw bytes and raw text
+val logo: ByteArray = shop.get("/assets/logo.png")
+val xml: String = shop.post(
+    "/webhooks",
+    body = "<event id=\"1\"/>",
+    contentType = "application/xml",
+    headers = mapOf("Accept" to "application/xml"),
 )
 ```
 
-### DSL: forms, repeated query parameters and timeouts
+A status outside `2xx` throws `HttpClientException` (`4xx`), `HttpServerException` (`5xx`) or `HttpException` (anything else). All three carry `status` and `body`, and `e.bodyAs<ShopError>()` reads the body as your error type. `e.header("Retry-After")` gives the first value of a response header (case-insensitive) and `e.headers` all of them; both are extensions in `io.github.httpkt.functions`, and from Java they are `RequestConfigKt.header(e, name)` and `RequestConfigKt.getHeaders(e)`. A subclass's own member of the same name wins in Kotlin, so read through a reference typed as `HttpException` there.
 
-```kotlin
-http.post("/oauth/token") {
-    withoutAuthorization()
-    form("grant_type" to "client_credentials", "scope" to "orders:read orders:write")
-}                                     // body: grant_type=client_credentials&scope=orders%3Aread+orders%3Awrite
+### httpkt-functions: header defaults and precedence
 
-http.get("/orders") { queryParam("id", listOf(1, 2, 3)) }                     // ?id=1&id=2&id=3
-
-http.get("/slow") { requestTimeout = Duration.ofMillis(100) }                 // throws HttpTimeoutException
-```
-
-### DSL: your own Authorization, for example expiry-based
-
-```kotlin
-class ExpiringTokenAuthorization(
-    private val now: () -> Instant,
-    private val margin: Duration = Duration.ofSeconds(30),
-    private val fetch: () -> IssuedToken,
-) : Authorization {
-    private var current: IssuedToken? = null
-
-    @Synchronized
-    override fun headerValue(): String {
-        val token = current?.takeIf { now() < it.expiresAt.minus(margin) } ?: fetch().also { current = it }
-        return "Bearer ${token.value}"
-    }
-
-    @Synchronized
-    override fun onUnauthorized(rejectedHeaderValue: String): Boolean {      // also refresh, and resend once, after a 401
-        current = null
-        return true
-    }
-}
-
-val http = HttpClientDsl(
-    baseUrl = "https://api.example.com",
-    authorization = ExpiringTokenAuthorization(now = Instant::now) { tokenService.issue() },
-)
-```
-
-### Functions: a typed client with paging and expected errors
-
-```kotlin
-sealed interface CreateCustomerResult {
-    data class Created(val customer: Customer) : CreateCustomerResult
-    data class AlreadyExists(val problem: Problem) : CreateCustomerResult
-}
-
-class CustomerClient(private val config: RequestConfig) {
-
-    fun find(id: String): Customer? =
-        config.getOrNull("/customers/{id}", pathParams = mapOf("id" to id))      // {id} is URL-encoded
-
-    fun list(page: Int = 0, size: Int = 20, nameFilter: String? = null): Page<Customer> =
-        config.get("/customers", queryParams = mapOf("page" to page, "size" to size, "name" to nameFilter))  // null is skipped
-
-    fun create(customer: NewCustomer): CreateCustomerResult = try {
-        CreateCustomerResult.Created(config.post("/customers", body = customer))
-    } catch (e: HttpClientException) {
-        if (e.status != 409) throw e
-        CreateCustomerResult.AlreadyExists(config.objectMapper.readValue(e.body))
-    }
-
-    fun rename(id: String, name: String): Customer =
-        config.patch("/customers/{id}", body = mapOf("name" to name), pathParams = mapOf("id" to id))
-
-    fun remove(id: String): Unit =
-        config.delete("/customers/{id}", pathParams = mapOf("id" to id))
-
-    fun createAndLocate(customer: NewCustomer): Pair<Customer, String?> {
-        val created = config.exchange<Customer>(Method.POST, "/customers", body = customer)   // status, headers, body
-        return created.body to created.header("Location")
-    }
-}
-```
-
-### Functions: deriving configurations
-
-`RequestConfig` is a data class, so variants are a `copy` away:
-
-```kotlin
-val base = RequestConfig(url = "https://api.example.com/api/v1", headers = mapOf("Accept-Language" to "nb"))
-
-val acme = base.copy(headers = base.headers + ("X-Tenant" to "acme"))                 // per tenant
-val tolerant = base.copy(                                                              // ignore unknown JSON fields
-    objectMapper = defaultObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES),
-)
-val impatient = base.copy(requestTimeout = Duration.ofSeconds(2))
-
-// The token request uses its own config without authorization.
-val authServer = RequestConfig(url = "https://auth.example.com")
-val authenticated = base.copy(
-    authorization = Authorization.cachedBearer {                                       // fetched once, again after a 401
-        authServer.post<String>("/oauth/token", body = "grant_type=client_credentials",
-            contentType = "application/x-www-form-urlencoded")
-    },
-)
-```
-
-A list (or array) in `queryParams` repeats the parameter:
-`config.get<Page<Customer>>("/customers", queryParams = mapOf("id" to listOf("c-1", "c-2"), "size" to 2))` calls `/customers?id=c-1&id=c-2&size=2`.
+- **`Accept`** defaults to `application/json`, or `*/*` for `ByteArray` results and `downloadFile`. Override it via `headers`.
+- **`Content-Type`** is only sent when the request has a body (any `Content-Type` in `headers` is dropped for bodyless calls):
+  - Default: `application/octet-stream` for `ByteArray`, `multipart/form-data; boundary=...` for `multipart { }`, `application/x-www-form-urlencoded` for `formBody(...)`, otherwise `application/json` (including `String` bodies).
+  - Precedence (weakest to strongest): body default → `config.headers` → call `contentType` → call `headers`. A `MultipartBody` always keeps its own type and boundary.
+- An `Authorization` entry in `headers` takes precedence over `config.authorization`.
 
 ---
 
-## 4. Good to know
+## Debug logging
 
-Behaviour that is easy to trip over:
+Both modules log each request at `DEBUG` via the JDK's `System.Logger`, keeping zero logging dependencies. Nothing is logged until you enable `DEBUG`:
+
+```text
+POST https://api.example.com/orders -> 201 in 48 ms
+GET https://api.example.com/orders/42 -> 401 in 12 ms
+GET https://api.example.com/orders/42 -> 401, sending again with a new Authorization
+GET https://api.example.com/orders/42 -> 200 in 31 ms
+GET https://api.example.com/slow failed after 5003 ms: HttpTimeoutException
+```
+
+Log lines include only method, URL (scheme/host/port/path), and outcome — **never** query strings, user info, headers, or bodies.
+
+Logger names are `io.github.httpkt.dsl` and `io.github.httpkt.functions`, so their parent **`io.github.httpkt`** covers both:
+
+| Your logging setup | What to do |
+| --- | --- |
+| **SLF4J 2 + Logback** | Add `org.slf4j:slf4j-jdk-platform-logging`, then set `io.github.httpkt` to `DEBUG` *(checked with Logback 1.5)* |
+| **Log4j 2** | Add `org.apache.logging.log4j:log4j-jpl`, then set `io.github.httpkt` to `DEBUG` |
+| **Spring Boot** | Set `logging.level.io.github.httpkt=DEBUG`. Nothing to add: Boot bridges `java.util.logging` to Logback *(checked with the default starter on Boot 3.5 and 4.2)* |
+| **Plain JDK (`java.util.logging`)** | Set both `io.github.httpkt.level = FINE` and `java.util.logging.ConsoleHandler.level = FINE` |
+
+Without a bridge, `<logger name="io.github.httpkt" level="DEBUG"/>` in `logback.xml` will not show output because `System.Logger` defaults to `java.util.logging`.
+
+A request is logged on the thread that makes the call, so the lines carry your MDC fields, such as a trace or correlation id, like any other log line from that thread *(checked under Spring Boot 3.5 and 4.2, and with the SLF4J bridge)*.
+
+For low-level wire diagnostics from the JDK itself, pass `-Djdk.httpclient.HttpClient.log=requests,errors`.
+
+---
+
+## Good to know
 
 **DSL module**
-- `bodyAs` fails on unknown JSON fields unless the DTO has `@JsonIgnoreProperties(ignoreUnknown = true)` or the client has an `ObjectMapper` that ignores them.
-- No `Accept` header is sent unless you set one, with `defaultHeaders` or `header(...)`.
-- `bodyAs` uses the client's `ObjectMapper` only for responses returned by `HttpClientDsl`; for any other `HttpResponse<String>` it uses the default.
-- There is no multipart upload or file download in this module; the functions module has both.
+- Unknown JSON fields fail by default. Pass `defaultObjectMapper(ignoreUnknownProperties = true)` or annotate a type with `@JsonIgnoreProperties(ignoreUnknown = true)`.
+- No `Accept` header is sent unless you set one via `defaultHeaders` or `header(...)`.
+- `contentType(...)` describes the body, so a request without a body sends no `Content-Type` (from 1.0.1).
+- `bodyAs` uses the client's `ObjectMapper` for responses returned by `HttpKt` and falls back to the library default for any other `HttpResponse<String>`.
 
 **Functions module**
-- `Accept: application/json` is sent unless you ask for a `ByteArray` or use `downloadFile`, which send `Accept: */*`. Override it in `headers`.
-- A `String` body is sent as `application/json` unless you pass `contentType`.
-- `Authorization.bearer { ... }` and a plain lambda never retry; only `cachedBearer` (or your own `onUnauthorized`) resends after a `401`.
-- The default `HttpClient` is shared between configs. Do not `close()` `config.httpClient` unless you passed that client in yourself.
-- There is no `form(...)` helper here; pass an encoded `String` body with `contentType = "application/x-www-form-urlencoded"`.
+- A `String` body is sent with `Content-Type: application/json` unless you pass `contentType`.
+- For `ByteArray` results, only `204` counts as empty (`getOrNull` returns `null`); an empty `200` returns an empty `ByteArray`.
+- The destination directory for `downloadFile` must exist before calling; a failed download leaves any existing file untouched. The exception carries at most the first 64 KB of the error body.
+- Response text is decoded with the `charset` of the response's `Content-Type`, and as UTF-8 when there is none (from 1.0.1; earlier always UTF-8).
+- The default `HttpClient` is shared across configs — do not `close()` `config.httpClient` unless you supplied your own instance.
+- `RequestConfig` keeps the `headers` map you pass in — do not mutate it afterwards.
+- Custom multipart boundaries may only contain letters, digits, and `' + _ - .` (1–70 characters).
 
 **Both modules**
-- The token fetch inside `cachedBearer` runs while a lock is held, so concurrent requests wait for one token instead of each fetching one. Do not hand the fetch to another thread that uses the same authorization.
-- The two modules have their own exception types: `HttpStatusException` (DSL) and `HttpException` with `HttpClientException` / `HttpServerException` (functions).
+- Request paths must be relative to `baseUrl` / `url`: `scheme://...`, `//host...`, and `http:`/`https:` are rejected. A leading `/` is optional (`orders:cancel` and `/orders:cancel` resolve identically).
+- JSON `null` is accepted for nullable JSON result and error types. For a non-nullable JSON type it throws `IllegalStateException`. Raw `String` results still return the text `"null"`, and `Unit` ignores the body. Recompile existing Kotlin callers to pick up the updated inline conversion.
+- Inside `Authorization.cachedBearer` and `expiringBearer`, the token fetch runs while holding a lock so concurrent requests share one refresh — do not dispatch the fetch to another thread that uses the same `Authorization`.
+- Each client or config gets its own copy of the default `ObjectMapper`, so reconfiguring it never affects other clients.
+- `requestTimeout` must be positive and applies to each send. Token acquisition and an authentication replay can extend the total call duration. With the tested JDK 17, 21 and 25 builds, a body could continue arriving after the timeout if headers arrived in time. JDK 26's built-in client applies the timeout through body consumption. Apply an application-level deadline when the whole operation must finish within a fixed time.
+- On the Java module path the modules are named `io.github.httpkt.dsl` and `io.github.httpkt.functions` (`Automatic-Module-Name`, from 1.0.1).
+- The API documentation (KDoc) ships in the `-javadoc` jar from 1.0.1, and your IDE shows it from the `-sources` jar.
+
+---
+
+## AI Software Factory (preview)
+
+From 1.1.2 this repository also contains the development tool used to prepare changes to httpkt. Agents on your own signed-in Codex, Claude or Gemini subscription propose scoped edits, Maven verifies them on Java 11 and 21, and you approve each step at the terminal. The response redaction fix in 1.1.2 was prepared this way.
+
+You do not need it to use the library. It is not part of the published jars and has no version of its own.
+
+```sh
+./factory setup     # checks this machine and offers personal settings
+./factory status    # where each task is, and the exact next command
+```
+
+It needs Python 3.11+, Git, Maven, JDK 11 and 21. [Glow](https://github.com/charmbracelet/glow), [Delta](https://github.com/dandavison/delta) and [Bat](https://github.com/sharkdp/bat) are optional and only improve how output looks. See the [Quick Start](.ai-factory/README.md), the [architecture](docs/architecture/AI-FACTORY-ARCHITECTURE.md) and the [known limitations](docs/assessments/AI-FACTORY-IMPLEMENTATION-REPORT.md#known-limitations).
+
+---
+
+## License
+
+[Apache License 2.0](LICENSE). Changes between versions are in the [changelog](CHANGELOG.md).

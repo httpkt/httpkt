@@ -1,0 +1,34 @@
+# Copy to factory.local.toml. Never store tokens or account identifiers here.
+# Attest manually that existing subscriptions permit the work and overages are off.
+[factory]
+subscription_confirmed = false
+interactive = true
+
+# Optional defaults for this machine
+# [quality.jdk_homes]
+# "11" = "/path/to/jdk-11"
+# "21" = "/path/to/jdk-21"
+# [providers.gemini]
+# executable = "agy"
+# [roles.test_writer]
+# model = "gemini-4-hydrogen-medium"
+#
+# Example for a smaller provider set: assign every role an available provider/model
+# and opt into separate sessions (not cross-provider independence) in every pipeline.
+# Claude + Gemini without Codex: move the Codex roles to Claude.
+# [roles.refiner]
+# provider = "claude"
+# model = "claude-opus-5-5"
+# effort = "high"
+# Repeat for planner and orchestrator (high) and developer and release_manager (medium).
+# [pipelines.standard]
+# independence = "session"
+# Repeat for fast, and for the retired security, deep and medium-implementation, which are still checked.
+# Provider, model and effort are set per role, as above. A pipeline cannot set them.
+
+# Where you review a candidate before the final approval: terminal, intellij, vscode, custom or manual.
+# ./factory config diff-viewer NAME writes this for you.
+[display]
+diff_viewer = "terminal"
+# diff_viewer_command = ["meld", "{before}", "{after}"]   # together with diff_viewer = "custom"
+# worktree = "on"   # follow each task as local changes in your IDE: ../<repository>-factory/<ID>
