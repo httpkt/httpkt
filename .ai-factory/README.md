@@ -187,7 +187,7 @@ The worktree is a view. What it means in practice:
 
 ### What invalidates an approval
 
-A changed source file in scope, a changed specification, a changed policy or instruction file, changed gate or scope configuration, and a change to the controller modules that enforce them (`core.py`, `providers.py`, `quality.py`, `intake.py`, `rules.py`). Stage sequencing, prompts, the CLI, how output looks (`display.py`, `views.py`, `onboarding.py`, the `[display]` settings), timeouts and the provider or model behind a role are outside: fixing the controller, changing the presentation or switching provider does not restart a task. After a new approval of an unchanged task, earlier agent deliverables are reused, and `status` counts them as avoided model calls.
+A changed source file in scope, a changed specification, a changed policy, instruction or prompt file, changed gate or scope configuration, and a change to the controller modules that enforce them (`core.py`, `providers.py`, `quality.py`, `intake.py`, `rules.py`). The wording of every model prompt is in `.ai-factory/prompts/`, one plain text file per part with named `$placeholders`; the controller only chooses the parts and fills in the values. Stage sequencing, the CLI, how output looks (`display.py`, `views.py`, `onboarding.py`, the `[display]` settings), timeouts and the provider or model behind a role are outside: fixing the controller, changing the presentation or switching provider does not restart a task. After a new approval of an unchanged task, earlier agent deliverables are reused, and `status` counts them as avoided model calls.
 
 ## Personal settings
 
@@ -251,7 +251,7 @@ Provider scope and availability are verified with their official CLI capabilitie
 
 `report ID --json` has a `benchmark` object, and `report ID` has a matching "Measurements" section. They show:
 
-- **Code:** the task's base commit and the engine, a digest of the controller code recorded with each model call. Calls made before the engine was recorded have none.
+- **Code:** the task's base commit, the policy hash its approvals bind, prompt files included, and the engine, a digest of the controller code recorded with each model call. Calls made before the engine was recorded have none.
 - **Time:** active time, summed model time, the current approval wait and the total time spent at extra-call questions. Time between terminal sessions, including the wait for scope, plan and final approvals, is not measured.
 - **Model calls:** actual calls per stage and role, failed attempts included. Reused results and build checks are listed separately and never count as calls. Corrections are counted on their own.
 - **Tokens:** usage per provider, as reported. Thinking is shown as part of the output, never added to it. Input, cache reads and cache writes are kept apart. Cache reads count per call, not as unique tokens. Each provider shows how many of its calls reported usage.
@@ -282,7 +282,7 @@ Start with a pilot: the Fast scenario once per version. That is 2 task runs and 
 | Path | Content | In Git |
 | --- | --- | --- |
 | `factory` | Entry point in the repository root | yes |
-| `.ai-factory/factory.toml`, `README.md`, `policies/`, `agents/`, `PROJECT.md`, `WORKFLOW.md` | Shared configuration, rules and role instructions | yes |
+| `.ai-factory/factory.toml`, `README.md`, `policies/`, `agents/`, `prompts/`, `PROJECT.md`, `WORKFLOW.md` | Shared configuration, rules, role instructions and prompt wording | yes |
 | `.ai-factory/factory.local.toml` | Your personal settings | no |
 | `.ai-factory/local/tasks/ID/SPEC.md` | The one canonical specification of a task | no |
 | `.ai-factory/local/ID/` | State, agent reports, build evidence, `candidate.diff`, `REPORT.md` | no |

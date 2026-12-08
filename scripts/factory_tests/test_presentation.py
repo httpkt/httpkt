@@ -1185,17 +1185,21 @@ class BenchmarkTest(unittest.TestCase):
         result = self.measure(data)
         self.assertEqual(result["time"], {"active_seconds": None, "model_seconds": 2.0, "approval_wait_seconds": None,
                                           "extra_call_wait_seconds": None})
-        self.assertEqual(result["code"], {"task_base": "c0ffee", "engine": None, "runs_with_engine": 0})
+        self.assertEqual(result["code"], {"task_base": "c0ffee", "policy": None, "engine": None,
+                                          "runs_with_engine": 0})
         text = "\n".join(metrics.benchmark_lines(result))
         self.assertIn("not measured", text)
+        self.assertIn("- Policy: not measured", text)
         self.assertNotIn("M0", text)
 
     def test_the_engine_is_named_only_by_runs_that_recorded_it(self):
         runs = [run("plan", "planner", "claude", 1, engine="aaa"), run("review", "tester", "gemini", 1),
                 run("tests", "test_writer", "gemini", 1, engine="bbb")]
-        data = self.data(runs, timing={"active_seconds": 3.0, "extra_call_wait_seconds": 0.0})
+        data = self.data(runs, timing={"active_seconds": 3.0, "extra_call_wait_seconds": 0.0}, policy_hash="ab" * 32)
         result = self.measure(data, {"active_seconds": 3.0, "approval_wait_seconds": None})
-        self.assertEqual(result["code"], {"task_base": "c0ffee", "engine": ["aaa", "bbb"], "runs_with_engine": 2})
+        self.assertEqual(result["code"], {"task_base": "c0ffee", "policy": "ab" * 32, "engine": ["aaa", "bbb"],
+                                          "runs_with_engine": 2})
+        self.assertIn("- Policy: " + "ab" * 6, metrics.benchmark_lines(result))
         self.assertEqual(result["time"]["extra_call_wait_seconds"], 0.0, "a known zero stays zero")
 
     def test_measuring_is_stable_and_never_changes_the_state(self):
@@ -1398,7 +1402,8 @@ class CandidateTest(Presentation):
         first = json.loads(self.ok("report", "F001", "--json"))["benchmark"]
         self.assertEqual(json.loads(self.ok("report", "F001", "--json"))["benchmark"], first)
         self.assertEqual(first["calls"]["total"], len(state["runs"]))
-        self.assertEqual(first["code"], {"task_base": state["baseline"]["commit"], "engine": [metrics.engine_identity()],
+        self.assertEqual(first["code"], {"task_base": state["baseline"]["commit"], "policy": state["policy_hash"],
+                                         "engine": [metrics.engine_identity()],
                                          "runs_with_engine": len(state["runs"])})
         self.assertEqual({kind: first["files"][kind] for kind in ("production", "test", "documentation", "other")},
                          {"production": 1, "test": 1, "documentation": 0, "other": 0})

@@ -15,7 +15,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-from httpkt_factory.core import State
+from httpkt_factory.core import Blocked, State, load_config
 from httpkt_factory.workflow import Workflow
 
 GOLDEN = Path(__file__).resolve().parent / "golden" / "prompts"
@@ -147,6 +147,55 @@ class GoldenPromptTest(PromptFixture):
         self.assertNotIn("Refinement evidence", prompts["implement-without-findings"])
         self.assertNotIn("Refinement evidence", prompts["plan-without-refinement"])
         self.assertIn("Current plan:\n", prompts["review"])
+
+
+class RecordingProviders:
+    def __init__(self):
+        self.calls = []
+
+    def invoke(self, *arguments):
+        self.calls.append(arguments)
+        raise AssertionError("no model may be called")
+
+
+class PromptFileTest(PromptFixture):
+    def prompt_file(self, name):
+        return self.root / ".ai-factory/prompts" / f"{name}.txt"
+
+    def test_a_missing_prompt_file_blocks_before_any_model_call(self):
+        self.prompt_file("planning").unlink()
+        flow = self.flow("standard", refinement())
+        flow.providers = RecordingProviders()
+        flow.data["baseline"] = {"commit": "0" * 40, "fingerprint": "f" * 64}
+        with self.assertRaises(Blocked) as raised:
+            flow.invoke("plan", "planner")
+        self.assertIn(".ai-factory/prompts/planning.txt", str(raised.exception))
+        self.assertEqual(flow.providers.calls, [])
+
+    def test_an_unknown_placeholder_blocks_and_names_the_file(self):
+        path = self.prompt_file("review")
+        path.write_text(path.read_text().replace("this stage", "${unknown_value} stage"))
+        with self.assertRaises(Blocked) as raised:
+            self.render("review")
+        message = str(raised.exception)
+        self.assertIn(".ai-factory/prompts/review.txt", message)
+        self.assertIn("unknown_value", message)
+
+    def test_every_prompt_file_is_part_of_the_policy_hash(self):
+        cfg = load_config(self.root / ".ai-factory/factory.toml", include_local=False)
+        task = {"id": "F900", "directory": "tasks/F900", "spec": "SPEC.md"}
+        flow = Workflow(self.root, cfg, task, State(self.root / ".ai-factory/local/F900", task), None, None)
+        names = sorted(path.stem for path in (self.root / ".ai-factory/prompts").glob("*.txt"))
+        self.assertIn("planning", names)
+        before = flow.policy_hash()
+        for name in names:
+            with self.subTest(prompt=name):
+                path = self.prompt_file(name)
+                original = path.read_bytes()
+                path.write_bytes(original + b"!")
+                self.assertNotEqual(flow.policy_hash(), before)
+                path.write_bytes(original)
+                self.assertEqual(flow.policy_hash(), before)
 
 
 if __name__ == "__main__":

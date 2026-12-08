@@ -95,7 +95,8 @@ def benchmark(data, timing, found, changes=None):
     return {
         "task": data["task_id"],
         "pipeline": data.get("pipeline"),
-        "code": {"task_base": data.get("baseline", {}).get("commit"), "engine": engines or None,
+        "code": {"task_base": data.get("baseline", {}).get("commit"), "policy": data.get("policy_hash"),
+                 "engine": engines or None,
                  "runs_with_engine": sum(bool(record.get("engine")) for record in runs)},
         "time": {"active_seconds": timing.get("active_seconds"),
                  "model_seconds": round(sum(record.get("seconds") or 0 for record in runs), 3),
@@ -125,6 +126,7 @@ def benchmark_lines(result):
     lines = [f"- Task base: {code['task_base'] or 'not measured'} · pipeline {result['pipeline']}",
              "- Engine: " + (", ".join(code["engine"]) + f" ({code['runs_with_engine']} of {calls['total']} calls)"
                              if code["engine"] else "not measured"),
+             f"- Policy: {code['policy'][:12] if code['policy'] else 'not measured'}",
              f"- Active time: {seconds_text(time['active_seconds'])} · model time {seconds_text(time['model_seconds'])} "
              "(sum across calls)",
              f"- Waiting for approval now: {seconds_text(time['approval_wait_seconds'])} · extra-call questions in "
