@@ -17,6 +17,9 @@ from .providers import redact
 KINDS = {"feature", "bug", "improvement", "security", "refactor", "docs"}
 PRIORITIES = {"P0", "P1", "P2", "P3"}
 CHANGELOG = "CHANGELOG.md"
+MAX_EDIT_HUNKS = 24
+MAX_EDIT_CHARS = 16_000
+MAX_NEW_FILE_CHARS = 32_768
 HEADINGS = ("Problem", "User value", "Current behavior", "Desired behavior", "Requirements",
             "Acceptance criteria", "Examples", "Scope", "Security and compatibility", "Dependencies",
             "Out of scope", "Uncertainties")
@@ -187,8 +190,10 @@ def validate_refinement(root, cfg, task, detail, spec):
                 "RED suite must be the fully qualified test class: " + " or ".join(sorted(declared)))
     require(len(spec.encode()) <= 32768 and redact(spec) == spec and task["id"] in spec,
             "Invalid or oversized refined specification")
-    headings = {line[3:].strip().casefold() for line in spec.splitlines() if line.startswith("## ")}
-    require({h.casefold() for h in HEADINGS} <= headings, "Refined specification is missing required sections")
+    headings = {re.sub(r"\s+\([^()]+\)$", "", line[3:].strip()).casefold()
+                for line in spec.splitlines() if line.startswith("## ")}
+    missing = [heading for heading in HEADINGS if heading.casefold() not in headings]
+    require(not missing, f"Refined specification is missing required sections ({', '.join(missing)})")
     if (detail["outcome"] == "ready" and any("/src/main/" in p for p in prod) and CHANGELOG not in prod
             and len(prod) < 16 and selected(cfg, CHANGELOG) and safe_path(root, CHANGELOG).is_file()):
         # A change to shipped code has its changelog entry in the scope the owner approves, so the entry is
@@ -207,16 +212,25 @@ def declared_suite(root, path):
     return f"{match.group(1)}.{file.stem}" if match else None
 
 
-def apply_edit_contract(root, edits, changes, allowed):
-    require(isinstance(changes, list) and len(changes) <= 24, "Too many edit hunks")
-    grouped = {}
+def validate_edit_changes(root, edits, changes, allowed):
+    require(isinstance(changes, list) and len(changes) <= MAX_EDIT_HUNKS, "Too many edit hunks")
     for change in changes:
         require(isinstance(change, dict) and set(change) == {"path", "before", "after"},
                 "Use exactly path, before and after for edits")
         path, before, after = (change[key] for key in ("path", "before", "after"))
         require(isinstance(path, str) and path in allowed and isinstance(before, str) and isinstance(after, str)
-                and "\0" not in before + after and len(before) + len(after) <= 16000,
-                "Invalid, oversized or out-of-scope edit hunk")
+                and "\0" not in before + after, "Invalid or out-of-scope edit hunk")
+        new_file = not before and path not in edits and not safe_path(root, path).exists()
+        limit = MAX_NEW_FILE_CHARS if new_file else MAX_EDIT_CHARS
+        size = len(before) + len(after)
+        require(size <= limit, f"Patch for {path} has {size} characters (limit {limit})")
+
+
+def apply_edit_contract(root, edits, changes, allowed):
+    validate_edit_changes(root, edits, changes, allowed)
+    grouped = {}
+    for change in changes:
+        path, before, after = (change[key] for key in ("path", "before", "after"))
         if before == after:
             continue  # Valid and without effect: nothing to apply, and nothing worth a new model call.
         grouped.setdefault(path, []).append((before, after))

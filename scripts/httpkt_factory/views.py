@@ -12,6 +12,7 @@ import subprocess
 from . import commit
 from .core import Blocked, FactoryError, INTERRUPTED, State, identity
 from .display import effort_text
+from .timing import read_timing
 
 
 # The owner's view of the pipeline: one step per thing that happens, in order.
@@ -293,6 +294,11 @@ def status(flow, attention=None):
     reused = data.get("reused", [])
     pipeline = flow.cfg["pipelines"][flow.pipeline]
     stage = effective_stage(data)
+    approval = pending_approval(data, flow.registered, attention)
+    timing = read_timing(data, approval)
+    following = ({"text": "Factory is working. Refresh this view to follow the running task.",
+                  "commands": [command(flow, "status")]}
+                 if timing["activity"] == "working" and not attention else next_step(flow, attention))
     return {
         "id": flow.task["id"],
         "title": task_title(flow.root, flow.task),
@@ -309,14 +315,15 @@ def status(flow, attention=None):
                    ("outcome", "risk", "verification", "test_files", "implementation_files")}
                   if "refinement" in data else None),
         "done": done, "now": current, "left": left,
+        "timing": timing,
         "model_calls": {"total": len(data.get("runs", [])), "by_stage": calls,
                         "this_run": len(getattr(flow, "session", [])), "approved": data.get("model_calls"),
                         "reused_results": sum(not item.startswith("check:") for item in reused),
                         "reused_checks": sum(item.startswith("check:") for item in reused)},
         "stopped": stopped_reason(data, attention),
         "approvals": {APPROVAL_NAMES.get(kind, kind): item.get("at") for kind, item in data["approvals"].items()},
-        "needs_approval": pending_approval(data, flow.registered, attention),
-        "next": next_step(flow, attention),
+        "needs_approval": approval or timing["approval"],
+        "next": following,
     }
 
 
@@ -350,9 +357,33 @@ def rows(pairs, minimum=0):
     return lines
 
 
+def duration(seconds):
+    hours, rest = divmod(round(seconds), 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes:02}m {seconds:02}s"
+    return f"{minutes}m {seconds:02}s" if minutes else f"{seconds}s"
+
+
+def timing_rows(timing):
+    activity = timing["activity"]
+    if activity == "waiting_for_approval":
+        activity = f"Waiting for approval · {timing['approval']}"
+        if timing["approval_wait_seconds"] is not None:
+            activity += f" · {duration(timing['approval_wait_seconds'])} waiting"
+    elif activity == "idle":
+        activity = "Idle at the saved checkpoint"
+    else:
+        activity = activity.capitalize()
+    active = timing["active_seconds"]
+    recorded = "active time not recorded" if active is None else f"{duration(active)} active"
+    models = f"{duration(timing['model_seconds'])} in recorded model calls (sum across roles)"
+    return [("Activity", activity), ("Time", f"{recorded} · {models}")]
+
+
 def status_text(info, detail=None, *, full=False):
     """The status block. `full` adds the approved scope, `detail` the identities behind --verbose."""
-    pairs = [("Status", info["status"])]
+    pairs = [("Status", info["status"]), *timing_rows(info["timing"])]
     facts = [info["pipeline"] + (" (retired, kept for this task)" if info.get("pipeline_retired") else ""),
              *(value for value in (info["kind"], info["priority"]) if value),
              "reviews by separate providers" if info["review_independence"] == "provider"
@@ -647,6 +678,7 @@ def report_markdown(flow, info, *, verbose=False):
     data = flow.data
     lines = [f"# {info['id']} · {info['title']}".rstrip(" ·"), "",
              f"- **Status:** {info['status']}",
+             *(f"- **{label}:** {value}" for label, value in timing_rows(info["timing"])),
              f"- **Pipeline:** {info['pipeline']} ({info['review_independence']} review independence)"]
     if info["stopped"]:
         lines.append(f"- **Stopped:** {info['stopped']}")

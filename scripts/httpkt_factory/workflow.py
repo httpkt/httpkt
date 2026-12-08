@@ -13,10 +13,12 @@ import time
 from .core import (Blocked, FactoryError, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity, json_sha, now, offered, profile,
                    read_manifest, require, safe_path, sha, snapshot, tree_signature, write_json)
 from .display import effort_text
-from .intake import REFINEMENT, apply_edit_contract, discovery, validate_refinement
+from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
+                     validate_edit_changes, validate_refinement)
 from .providers import ProcessFailure, SCHEMA, failure_kind, redact
 from .quality import Quality
 from .rules import Rules, phase1, stage_verdicts, validate_result  # noqa: F401 (re-exported)
+from .timing import TaskTimer
 
 
 class Rejected(Blocked):
@@ -52,6 +54,7 @@ class Workflow(Rules):
         self.verbose = False  # presentation only: prompt sizes and token counts in the progress lines
         self.session = []  # the model calls this command has started, apart from the task's earlier ones
         self.counting = threading.Lock()
+        self.timer = TaskTimer(state)
 
     def model_for(self, role):
         """The role's configured profile, moved to the provider chosen for this task when one is set.
@@ -201,7 +204,7 @@ class Workflow(Rules):
                 (text.splitlines()[0][:200] for text in (self.data.get("red_feedback") if calls[0]["stage"] == "tests"
                                                          else None, self.data.get("correction_reason")) if text),
                 "an earlier call did not give a result that could be used")
-            if not (self.more_calls and self.more_calls(extra, reason, approved)):
+            if not self.timer.confirm_extra_calls(lambda: self.more_calls and self.more_calls(extra, reason, approved)):
                 names = ", ".join(f"{call['stage']} by {call['role']} on {call['provider']}/{call['model']}"
                                   for call in extra)
                 raise Unauthorized(f"Waiting for your yes to {len(extra)} model call{'s' * (len(extra) > 1)} beyond "
@@ -213,6 +216,10 @@ class Workflow(Rules):
         self.state.save()
 
     def refine(self, provider=None, pipeline=None):
+        with self.timer.work():
+            self._refine(provider, pipeline)
+
+    def _refine(self, provider, pipeline):
         require(self.registered and not self.data["approvals"], "Refinement is available before specification approval")
         if self.data["stage"] == "REFINED":
             require(self.data["refinement"]["outcome"] != "ready", "The canonical specification is already ready")
@@ -348,8 +355,10 @@ class Workflow(Rules):
                                  "Set it to false in every other case.")
             elif allowed:
                 contract = ("Return small changes as {path,before,after}, with exact unique anchors. "
-                            "Use empty before only for a new file. At most 24 changes, each at most 16000 "
-                            "characters. No trailing whitespace: git diff --check must pass."
+                            f"At most {MAX_EDIT_HUNKS} changes. A new file is one change with empty before and at "
+                            f"most {MAX_NEW_FILE_CHARS} characters. For existing files, before and after together "
+                            f"may contain at most {MAX_EDIT_CHARS} characters per change. "
+                            "No trailing whitespace: git diff --check must pass."
                             if self.registered else "Use {path,content} with full contents for legacy task settings.")
                 parts.append("Edit only: " + ", ".join(allowed) + ". " + contract)
                 if stage == "tests":
@@ -425,6 +434,22 @@ class Workflow(Rules):
                 return context
         return contexts[0]
 
+    def review_context(self, role, context, former):
+        """The final review input for one reviewer: the evidence summary, or the raw gate records it replaced.
+
+        A review saved before the summary existed is reused only when the exact former prompt has a saved
+        deliverable for this candidate, stage, role profile, scope and schema. --retry-agent always asks again.
+        """
+        if not self.registered or getattr(self.providers, "retry_agent", False):
+            return context
+        binding = {**self.binding(diff=True), "stage": "final-review"}
+        model, schema_definition = self.model_for(role), self.schema_for("final-review", ())
+        for candidate in (context, former):
+            prompt = self.compact_prompt("final-review", role, binding, (), candidate, report=False)
+            if self.deliverable(binding, model, prompt, schema_definition, ()).exists():
+                return candidate
+        return context
+
     def invoke(self, stage, role, allowed=(), context=None, edited=False, provider=None, because=None,
                reserved=False):
         context = context or {}
@@ -487,27 +512,7 @@ class Workflow(Rules):
             artifact = self.artifact(f"{label}/report.md", report)
             if self.registered:
                 payload["report"] = report
-                # Cache only scan-clean data for this scope. Redaction stays in the logs.
-                expected = set(schema_definition["required"])
-                require(set(payload) == expected and all(payload.get(k) == v for k, v in binding.items()),
-                        "Deliverable fields or task/input hashes differ")
-                changes = payload["changes"]
-                require(isinstance(changes, list) and len(changes) <= 24
-                        and all(isinstance(change, dict) and set(change) == {"path", "before", "after"}
-                                and change["path"] in allowed and all(isinstance(v, str) and len(v) <= 16000
-                                                                      for v in change.values())
-                                for change in changes), "Invalid or out-of-scope patch data")
-                for change in changes:
-                    for key in ("before", "after"):
-                        for index, line in enumerate(change[key].splitlines(), start=1):
-                            require(redact(line) == line,
-                                    f"Credential-shaped patch data: {change['path']} ({key}, line {index})")
-                if "refinement" in payload:
-                    require(redact(json.dumps(payload["refinement"], ensure_ascii=False))
-                            == json.dumps(payload["refinement"], ensure_ascii=False), "Credential-shaped refinement metadata")
-                # A verdict this stage may not return makes the deliverable unusable: never replay it.
-                if payload.get("verdict") in stage_verdicts(stage) - {"BLOCKED", "UNVERIFIED"}:
-                    write_json(cached, {"digest": json_sha(payload), "result": payload, "artifact": artifact})
+                self.cache_deliverable(cached, payload, artifact, binding, schema_definition, allowed)
             item = self.check_delivery(payload, report, binding, stage, allowed, artifact)
             record.update(verdict=item["verdict"], artifact=artifact)
             # The result line is read from the saved answer: no model summarises a model.
@@ -534,6 +539,23 @@ class Workflow(Rules):
                 atomic_write(native_log, redact(native_log.read_text(errors="replace")).encode())
             write_json(run_dir / "result.json", record)
             shutil.rmtree(work)
+
+    def cache_deliverable(self, cached, payload, artifact, binding, schema_definition, allowed):
+        # Cache only scan-clean data for this scope. Redaction stays in the logs.
+        require(set(payload) == set(schema_definition["required"]) and all(payload.get(k) == v for k, v in binding.items()),
+                "Deliverable fields or task/input hashes differ")
+        validate_edit_changes(self.root, self.data["edits"], payload["changes"], allowed)
+        for change in payload["changes"]:
+            for key in ("before", "after"):
+                for index, line in enumerate(change[key].splitlines(), start=1):
+                    require(redact(line) == line,
+                            f"Credential-shaped patch data: {change['path']} ({key}, line {index})")
+        if "refinement" in payload:
+            metadata = json.dumps(payload["refinement"], ensure_ascii=False)
+            require(redact(metadata) == metadata, "Credential-shaped refinement metadata")
+        # A verdict this stage may not return makes the deliverable unusable.
+        if payload.get("verdict") in stage_verdicts(binding["stage"]) - {"BLOCKED", "UNVERIFIED"}:
+            write_json(cached, {"digest": json_sha(payload), "result": payload, "artifact": artifact})
 
     def check_delivery(self, payload, report, binding, stage, allowed, artifact, *, cached=False):
         payload = dict(payload)
@@ -629,18 +651,23 @@ class Workflow(Rules):
         self.data["reviews"].pop("rereview", None)
         self.data.pop("plan_review_round", None)
 
+    def checked_quality_records(self, checkpoint):
+        for path, digest in checkpoint["evidence"].items():
+            evidence = safe_path(self.state.directory, path)
+            require(evidence.is_file() and sha(evidence.read_bytes()) == digest,
+                    "Cached verification evidence differs")
+        return checkpoint["records"]
+
     def quality_run(self, stage):
         options = self.cfg["quality"]
         runtime_identity = self.quality.runtime_identity(self.root) if isinstance(self.quality, Quality) else None
         key = json_sha([stage, self.candidate_hash(), options, runtime_identity])
         verified = self.data.get("quality_checkpoints", {}).get(key)
         if verified:
-            valid = all(sha(safe_path(self.state.directory, path).read_bytes()) == digest
-                        for path, digest in verified["evidence"].items())
-            require(valid, "Cached verification evidence differs")
+            records = self.checked_quality_records(verified)
             self.data.setdefault("reused", []).append("check:" + stage)
             print(f"[FACTORY] Reused {stage.upper()} evidence for identical candidate", flush=True)
-            return verified["records"]
+            return records
         with tempfile.TemporaryDirectory(prefix=f"{stage}-workspace-", dir=self.state.directory) as temporary:
             directory = Path(temporary)
             work, original = directory / "candidate", directory / "baseline"
@@ -732,6 +759,113 @@ class Workflow(Rules):
                   for test in self.failed_tests(records)]
         return "\n".join(lines)
 
+    def quality_summary(self):
+        """What the final reviewer reads about the checks: the latest GREEN that passed for the exact verified
+        candidate, and the approved RED of the tests before the fix. One run each, never a mix of attempts;
+        the full logs stay in the evidence directories named here."""
+        candidate, real = self.data["verified_candidate"], isinstance(self.quality, Quality)
+        batches = {}  # one quality run each, in the order they ran
+        for record in self.data["gates"]:
+            batches.setdefault((record.get("candidate"), str(record.get("evidence") or "")), []).append(record)
+
+        def passed_batch(stage, fingerprint, checkpoint_fingerprint):
+            def matches(key, records, expected):
+                identity, folder = key
+                return (identity and folder.startswith(f"{stage}-evidence-")
+                        and (expected is None or identity == expected) and all(record["passed"] for record in records))
+
+            for key, records in reversed(batches.items()):
+                if matches(key, records, fingerprint):
+                    return key, records
+
+            # A new approval clears the gate history but can reuse checkpoints of those exact inputs.
+            for checkpoint in reversed(self.data.get("quality_checkpoints", {}).values()):
+                records = checkpoint["records"]
+                if not records:
+                    continue
+                key = records[0]["candidate"], records[0]["evidence"]
+                if matches(key, records, checkpoint_fingerprint) and all(
+                        (record["candidate"], record["evidence"]) == key for record in records):
+                    return key, self.checked_quality_records(checkpoint)
+            return None
+
+        green = passed_batch("green", candidate, candidate)
+        require(green, "The final review needs the GREEN evidence of the verified candidate; inspect the local evidence")
+        (_, folder), records = green
+        names = [record["gate"] for record in records]
+        diffs = sum(name.startswith("DIFF-") for name in names)
+        directory = safe_path(self.state.directory, folder)
+        complete = len(names) == len(set(names)) and directory.is_dir()
+        if real:
+            expected = {f"MAVEN-JAVA-{major}" for major in self.cfg["quality"]["java_versions"]}
+            expected |= {"CONSUMERS"} if self.task.get("consumer_required") else set()
+            complete = complete and expected <= set(names) and diffs == len(self.data["edits"]) and all(
+                (directory / f"{record['gate']}.stdout.log").is_file() for record in records if record.get("command"))
+        require(complete, f"GREEN evidence {folder} is missing or inconsistent with the verified candidate; "
+                          "inspect the local evidence")
+        lines = [f"GREEN of the verified candidate {candidate[:12]}, full logs in {folder}:",
+                 f"Diff checks (git diff --check per changed file): {diffs} passed"]
+        lines += [self.gate_line(record, real) for record in records if not record["gate"].startswith("DIFF-")]
+        red_route = self.task.get("verification", "red") == "red" and self.task.get("test_files")
+        red = None
+        if red_route:
+            tests = {path: self.data["edits"][path] for path in self.task["test_files"] if path in self.data["edits"]}
+            test_candidate = json_sha({"baseline": self.data["baseline"]["fingerprint"], "edits": tests})
+            # The live history records the accepted RED. If it was cleared, only these pre-fix inputs can supply it.
+            red = passed_batch("red", None, test_candidate)
+        if red:
+            (before, folder), records = red
+            lines.append(f"RED before the fix, a separate candidate {before[:12]} with the tests only, "
+                         f"full logs in {folder}:")
+            lines += [self.red_line(record) for record in records]
+        elif red_route:
+            lines.append("RED: no approved result from before the fix is recorded.")
+        else:
+            lines.append("RED: not on this route; GREEN alone verifies the tests.")
+        return "\n".join(lines)
+
+    @staticmethod
+    def gate_line(record, real):
+        """One check of a passed GREEN: version labels and counts, held to the result they explain."""
+        gate = record["gate"]
+        if record.get("reason"):
+            return f"{gate} · not run: {record['reason']} · allowed by policy"
+        facts = [f"JDK {record['jdk']}"] if record.get("jdk") else []
+        if record.get("maven"):
+            facts.append(record["maven"].split(" (")[0])
+        if gate == "CONSUMERS" and (real or "modes" in record):
+            modes = record.get("modes") or {}
+            require(modes and all(type(counts.get("tests")) is int and counts["tests"] > 0
+                                  and not any(counts.get(key, 0) for key in ("failures", "errors", "skipped"))
+                                  for counts in modes.values())
+                    and (not real or record.get("expected_legacy_rejection") is True),
+                    "CONSUMERS passed with missing or contradicting evidence; inspect the local evidence")
+            facts += [f"{mode} {counts['tests']} tests" for mode, counts in modes.items()]
+        elif type(record.get("tests")) is int or (real and gate.startswith("MAVEN-")):
+            counts = {key: record.get(key, 0) for key in ("tests", "failures", "errors", "skipped")}
+            require(type(counts["tests"]) is int and counts["tests"] > 0
+                    and not any(counts[key] for key in ("failures", "errors", "skipped")),
+                    f"{gate} passed with contradicting test counts; inspect the local evidence")
+            facts.append(f"{counts['tests']} tests, 0 failed")
+            facts += [f"{module} {suite.get('tests')} tests" for module, suite in (record.get("modules") or {}).items()]
+        if record.get("missing"):
+            facts.append("runtime marked unavailable")
+        return " · ".join([gate, "passed", *facts])
+
+    def red_line(self, record):
+        """The approved RED: how many tests failed on the marker before the fix, and which."""
+        facts = [f"JDK {record['jdk']}"] if record.get("jdk") else []
+        facts += [f"{record[key]} {key}" for key in ("tests", "failures", "errors") if type(record.get(key)) is int]
+        failing = record.get("assertions") or [item.get("test") for item in record.get("failure_details") or []]
+        failing = [name for name in failing if name]
+        marker, suite = self.task.get("red_marker"), self.task.get("red_suite")
+        if marker:
+            facts.append(f"failures carry {marker}" + (f" in {suite}" if suite else ""))
+        if failing:
+            facts.append("failing: " + ", ".join(failing[:10])
+                         + (f" and {len(failing) - 10} more" if len(failing) > 10 else ""))
+        return " · ".join([record["gate"], "expected failure verified", *facts])
+
     def tests_back(self, reason, note):
         """Return the tests to their writer. Only the test writer changes tests: the rejected proposal leaves
         the candidate and the production changes stay, so the writer sees the implementation the tests run against."""
@@ -762,6 +896,10 @@ class Workflow(Rules):
         self.state.move("IMPLEMENTATION", f"Correction {self.data['corrections']}/{budget}")
 
     def advance(self, stop=None):
+        with self.timer.work():
+            self._advance(stop)
+
+    def _advance(self, stop):
         while True:
             self.prepare()
             if self.on_stage:
@@ -902,7 +1040,9 @@ class Workflow(Rules):
                                    f"Refused proposal {attempt} of {attempts}. {error}"}
             if failing and not result["changes"]:
                 report, names = self.read_artifact(result["artifact"]), ", ".join(test["test"] for test in failing)
-                require(any(test["test"].split("(")[0] in report for test in failing),
+                # Surefire can report an internal Kotlin method with its JVM module suffix, such as $httpkt_dsl.
+                reported_names = (test["test"].split("(", 1)[0] for test in failing)
+                require(any(re.sub(r"\$[A-Za-z_][A-Za-z0-9_]*$", "", name) in report for name in reported_names),
                         f"The implementation writer changed nothing and its report names none of the failing tests "
                         f"({names}). Read {result['artifact']['path']}. A resume replays this saved answer: "
                         "add --retry-agent to ask again.")
@@ -930,12 +1070,14 @@ class Workflow(Rules):
                 self.correction(self.green_evidence(records), failing=self.failed_tests(records))
         else:
             require(self.data.get("verified_candidate") == self.candidate_hash(), "Quality evidence is stale")
-            context = {"Candidate diff": self.diff_text(),
-                       "Quality results": json.dumps(self.data["gates"][-12:])}
+            context = {"Candidate diff": self.diff_text(), "Quality results": self.quality_summary()}
+            # The input a review saved before the summary was built from: reused only for that saved review.
+            former = {**context, "Quality results": json.dumps(self.data["gates"][-12:])}
             if self.security_review():
                 security = self.data.get("security_final_review")
                 if not security:
-                    security = self.invoke("final-review", "security_reviewer", context=context, edited=True)
+                    security = self.invoke("final-review", "security_reviewer", edited=True,
+                                           context=self.review_context("security_reviewer", context, former))
                     if security["verdict"] == "CHANGES_REQUIRED":
                         self.correction(self.read_artifact(security["artifact"]), tests=security.get("test_changes"),
                                         source="The final security review requires changes.")
@@ -943,7 +1085,8 @@ class Workflow(Rules):
                     require(security["verdict"] == "APPROVED", "Final security review requires more evidence")
                     self.data["security_final_review"] = security
                     self.state.save()
-            result = self.invoke("final-review", "code_reviewer", context=context, edited=True)
+            result = self.invoke("final-review", "code_reviewer", edited=True,
+                                 context=self.review_context("code_reviewer", context, former))
             result["binding"].pop("stage")
             self.data["final_review"] = result
             if result["verdict"] == "APPROVED":

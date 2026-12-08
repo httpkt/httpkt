@@ -730,6 +730,24 @@ class GreenFailureRouteTest(Fixture):
         self.assertIn("never weaken or drop a check of an approved criterion", writer)
         self.assertIn("points at a test defect", out.getvalue())
 
+    def test_a_saved_correction_can_name_a_kotlin_test_without_its_jvm_suffix(self):
+        name = "head sends HEAD without body or Content-Type and returns status and headers"
+        self.developer_report = f"The WireMock body matcher in `{name}` rejects a request with no body.\n"
+        failure = {**FAILED_TEST, "test": name + "$httpkt_dsl"}
+        flow = self.approved([[{**GREEN_FAILURE, "failure_details": [failure]}]])
+        # Stop after the developer's answer is saved, then recover with the same answer.
+        with patch.object(flow, "tests_back", side_effect=Blocked("interrupted before test hand-off")), \
+                redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "interrupted before test hand-off"):
+            flow.advance()
+        with redirect_stdout(StringIO()):
+            flow.advance()
+
+        self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
+        self.assertEqual(self.calls(), [2, 1, 1, 1], "the developer is called only once")
+        self.assertIn("correct", flow.data["reused"])
+        self.assertEqual(self.gates.calls, ["green", "green"])
+        self.assertEqual(flow.data["edits"][legacy.PROD_PATH], "implemented\n")
+
     def test_hand_overs_to_the_test_writer_stay_inside_the_correction_limit(self):
         flow = self.approved([[GREEN_FAILURE]] * 5)
         with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "Correction limit reached"):
@@ -777,6 +795,137 @@ class GreenFailureRouteTest(Fixture):
         self.assertEqual(self.calls(), [1, 1, 1, 0])
         self.assertEqual(self.gates.calls, ["red", "green"])
         self.assertNotIn("returns to the test writer", self.prompts("correct")[0])
+
+
+MAVEN_21 = {"gate": "MAVEN-JAVA-21", "passed": True, "exit_code": 0, "tests": 412, "failures": 0, "errors": 0,
+            "skipped": 0, "jdk": "21.0.5", "maven": "Apache Maven 3.9.9 (8e8579a9e76f7d015ee5ec7bfcdc97d260186937)",
+            "modules": {"httpkt-core": {"tests": 400}, "httpkt-dsl": {"tests": 12}}}
+CONSUMER_RUN = {"gate": "CONSUMERS", "passed": True, "exit_code": 0, "expected_legacy_rejection": True,
+                "modes": {"kotlin19": {"tests": 9}, "kotlin21": {"tests": 11}, "legacy-abi": {"tests": 2}}}
+JAVA_11 = {"gate": "MAVEN-JAVA-11", "passed": True, "reason": "Java 11 unavailable", "missing": True}
+
+
+class FinalReviewEvidenceTest(Fixture):
+    """The final reviewer reads a summary of the exact verified candidate's checks, not the raw gate records."""
+
+    def verified(self, java11=JAVA_11):
+        self.gates = self.base.gates = GreenGates([[dict(MAVEN_21), dict(CONSUMER_RUN), dict(java11)]])
+        def red(task, workspace, evidence):
+            (evidence / "MAVEN-RED.stdout.log").write_text("marked failure evidence\n")
+            return [
+                {"gate": "MAVEN-RED", "passed": True, "exit_code": 1, "tests": 14, "failures": 2, "errors": 0,
+                 "assertions": ["keeps a", "keeps b"]}]
+        self.gates.red = red
+        with redirect_stdout(StringIO()):
+            flow = self.base.approved_flow()
+            flow.advance(stop="FINAL_REVIEW")
+        self.assertEqual(flow.data["stage"], "FINAL_REVIEW")
+        return flow
+
+    def summary(self):
+        prompt, = [p for p in self.providers.inputs if '"stage": "final-review"' in p]
+        return prompt.split("Quality results:\n", 1)[1]
+
+    def test_the_summary_is_of_the_latest_passed_green_of_the_verified_candidate(self):
+        flow = self.verified()
+        candidate = flow.data["verified_candidate"]
+        green = next(gate["evidence"] for gate in flow.data["gates"] if gate["gate"] == "CONSUMERS")
+        stale = {**MAVEN_21, "tests": 98765, "candidate": "0" * 64, "evidence": "green-evidence-stale"}
+        rejected = {"gate": "MAVEN-RED", "passed": False, "tests": 14, "failures": 0, "errors": 0,
+                    "candidate": "1" * 64, "evidence": "red-evidence-rejected"}
+        failed = {**GREEN_FAILURE, "tests": 55555, "candidate": candidate, "evidence": "green-evidence-failed"}
+        flow.data["gates"] = [rejected, stale, *flow.data["gates"], failed]
+        with redirect_stdout(StringIO()):
+            flow.advance()
+        self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
+        summary = self.summary()
+        self.assertIn(f"GREEN of the verified candidate {candidate[:12]}, full logs in {green}:", summary)
+        self.assertIn("Diff checks (git diff --check per changed file): 1 passed", summary)
+        self.assertIn("MAVEN-JAVA-21 · passed · JDK 21.0.5 · Apache Maven 3.9.9 · 412 tests, 0 failed · "
+                      "httpkt-core 400 tests · httpkt-dsl 12 tests", summary)
+        self.assertIn("CONSUMERS · passed · kotlin19 9 tests · kotlin21 11 tests · legacy-abi 2 tests", summary)
+        self.assertIn("MAVEN-JAVA-11 · not run: Java 11 unavailable · allowed by policy", summary)
+        self.assertIn("MAVEN-RED · expected failure verified · 14 tests · 2 failures · 0 errors · "
+                      "failures carry [F001 regression] in pkg.T · failing: keeps a, keeps b", summary)
+        for excluded in ("98765 tests", "55555 tests", "green-evidence-stale", "green-evidence-failed",
+                         "red-evidence-rejected", '"command"'):
+            self.assertNotIn(excluded, summary)
+        self.assertLess(len(summary.encode()), 1200)
+
+    def test_missing_or_inconsistent_evidence_blocks_the_final_review(self):
+        flow = self.verified()
+        gates = list(flow.data["gates"])
+        folder = next(gate["evidence"] for gate in gates if gate["gate"] == "CONSUMERS")
+        maven = next(gate for gate in gates if gate["gate"] == "MAVEN-JAVA-21")
+        maven["failures"] = 1
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "MAVEN-JAVA-21 passed with contradicting"):
+            flow.advance()
+        maven["failures"] = 0
+        shutil.rmtree(flow.state.directory / folder)
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, f"GREEN evidence {folder} is missing"):
+            flow.advance()
+        # A RED that passed is never the GREEN of the candidate, even under its hash.
+        flow.data["quality_checkpoints"] = {}
+        flow.data["gates"] = [*(gate for gate in gates if gate["evidence"].startswith("red-evidence-")),
+                              {"gate": "MAVEN-RED", "passed": True, "candidate": flow.data["verified_candidate"],
+                               "evidence": "red-evidence-late"}]
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "needs the GREEN evidence"):
+            flow.advance()
+        self.assertEqual(self.providers.count("final-review"), 0)
+        self.assertEqual(flow.data["stage"], "FINAL_REVIEW")
+
+    def test_a_replayed_candidate_can_explain_cached_red_and_green_after_history_was_cleared(self):
+        java11 = {**MAVEN_21, "gate": "MAVEN-JAVA-11", "jdk": "11.0.26"}
+        flow = self.verified(java11)
+        expected = flow.quality_summary()
+        flow.data["gates"] = []
+        self.assertEqual(flow.quality_summary(), expected)
+        self.assertEqual(flow.data["gates"], [], "checkpoint reuse must not rewrite the gate history")
+        with redirect_stdout(StringIO()):
+            flow.advance()
+        self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
+        self.assertEqual(self.summary(), expected)
+
+    def test_red_checkpoint_requires_the_current_test_inputs_and_red_route(self):
+        java11 = {**MAVEN_21, "gate": "MAVEN-JAVA-11", "jdk": "11.0.26"}
+        flow = self.verified(java11)
+        checkpoints = flow.data["quality_checkpoints"]
+        accepted = next(entry for entry in checkpoints.values() if entry["records"][0]["gate"] == "MAVEN-RED")
+        old = {**accepted["records"][0], "candidate": "1" * 64, "evidence": "red-evidence-obsolete",
+               "assertions": ["obsolete failure"]}
+        checkpoints["old-red"] = {"records": [old], "evidence": {"missing-obsolete-log": "0" * 64}}
+        flow.data["gates"] = []
+        summary = flow.quality_summary()
+        self.assertIn("failing: keeps a, keeps b", summary)
+        self.assertNotIn("obsolete failure", summary)
+
+        flow.task["verification"] = "green"
+        self.assertIn("RED: not on this route", flow.quality_summary())
+        flow.task["verification"] = "red"
+        for path in accepted["evidence"]:
+            (flow.state.directory / path).write_text("altered")
+        with self.assertRaisesRegex(Blocked, "Cached verification evidence differs"):
+            flow.quality_summary()
+
+    def test_a_review_saved_with_the_raw_gate_records_is_reused_without_a_model_call(self):
+        flow = self.verified()
+        former = json.dumps(flow.data["gates"][-12:])
+        # The review answered the former input, and the task stopped before it moved on.
+        with patch.object(flow, "quality_summary", return_value=former), \
+                patch.object(flow.state, "move", side_effect=Blocked("interrupted")), \
+                redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "interrupted"):
+            flow.advance()
+        self.assertEqual(self.providers.count("final-review"), 1)
+        context = {"Candidate diff": flow.diff_text(), "Quality results": flow.quality_summary()}
+        self.providers.retry_agent = True
+        self.assertIs(flow.review_context("code_reviewer", context, {**context, "Quality results": former}), context,
+                      "--retry-agent asks again with the summary")
+        self.providers.retry_agent = False
+        with redirect_stdout(StringIO()):
+            flow.advance()
+        self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
+        self.assertEqual(self.providers.count("final-review"), 1, "the saved review is reused, not bought again")
+        self.assertIn("final-review", flow.data["reused"])
 
 
 class FastPipelineTest(Fixture):
