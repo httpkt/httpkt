@@ -1,7 +1,7 @@
 package io.github.httpkt.dsl
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
+import com.fasterxml.jackson.module.kotlin.jacksonTypeRef
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpResponse
@@ -262,7 +262,7 @@ internal inline fun <reified T> convertBody(content: String, status: Int, object
         if (null is T) return null as T
         throw IllegalStateException("Cannot deserialize empty response body (HTTP $status) to ${T::class.simpleName}")
     }
-    val decoded = objectMapper.readValue<T>(content)
+    val decoded = objectMapper.readValue(content, jacksonTypeRef<T>())
     check(decoded != null || null is T) {
         "Response body deserialized to null (HTTP $status) for non-nullable ${T::class.simpleName}"
     }
