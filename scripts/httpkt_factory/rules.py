@@ -196,7 +196,7 @@ class Rules:
                              stale=False, reviews={}, approvals={}, edits={},
                              gates=[], corrections=0, plan_revisions=0, stage="REFINED")
             for key in ("plan", "final_review", "verified_candidate", "exported_diff", "resume_stage",
-                        "correction_reason", "review_round", "red_feedback", "red_corrections"):
+                        "correction_reason", "review_round", "red_feedback", "red_corrections", "green_correction"):
                 self.data.pop(key, None)
             binding = self.approval_value("baseline")
             self.data["approvals"]["baseline"] = {"binding": binding, "at": now(), "actor": "terminal owner"}
@@ -254,7 +254,7 @@ class Rules:
             self.task.pop(key, None)
         for key in ("baseline", "task_hash", "policy_hash", "refinement", "plan", "final_review",
                     "verified_candidate", "exported_diff", "resume_stage", "correction_reason", "review_round",
-                    "red_feedback", "red_corrections"):
+                    "red_feedback", "red_corrections", "green_correction"):
             self.data.pop(key, None)
         self.data.update(stale=False, reviews={}, approvals={}, edits={}, gates=[], corrections=0,
                          plan_revisions=0)

@@ -40,6 +40,28 @@ PURPOSE = {"refine": "turns your description into a specification and proposes t
            "correct": "corrects the change", "final-review": "reviews the verified candidate independently"}
 
 
+def gate_line(record):
+    """One build check as the terminal shows it: its outcome, and for a failed test run what failed."""
+    if record["passed"]:
+        return f"{record['gate']} · passed · {record.get('tests', 'see evidence')} tests"
+    if record.get("reason"):
+        return f"{record['gate']} · not run · {record['reason']}"
+    counts = [f"{record[key]} {key}" for key in ("failures", "errors") if type(record.get(key)) is int]
+    return f"{record['gate']} · failed · " + ", ".join([f"{record.get('tests', 'see evidence')} tests", *counts])
+
+
+def failure_text(item):
+    """One failed test: its class, name, whether it failed an assertion or stopped on an error, and why."""
+    suite = item.get("suite")
+    name = item["test"] if not suite or item["test"] == suite else f"{suite} · {item['test']}"
+    return f"{name} ({item.get('kind', 'failure')} {item.get('type') or 'unknown type'}): {item.get('message', '')}"
+
+
+def first_failure(record):
+    found = (record.get("failure_details") or [None])[0]
+    return failure_text(found) if found else None
+
+
 class Workflow(Rules):
     def __init__(self, root, cfg, task, state, providers, quality):
         self.root, self.cfg, self.task, self.state = root, cfg, task, state
@@ -504,7 +526,9 @@ class Workflow(Rules):
             hand_over = stage == "correct" and self.data.get("test_failures") and not payload["changes"]
             require(payload["changes"] or hand_over,
                     f"The writer proposed no file changes; its reasons are in {artifact['path']}. "
-                    "A resume replays this saved answer: add --retry-agent to ask again.")
+                    "A resume replays this saved answer: add --retry-agent to ask again"
+                    + (", or --recheck to build the same candidate again without a model call."
+                       if stage == "correct" and self.data.get("green_correction") else "."))
             allowed = allowed if payload["changes"] else ()
         validate_result(payload, binding, stage, allowed)
         if stage == "refine":
@@ -613,12 +637,10 @@ class Workflow(Rules):
         for item in records:
             item.update(candidate=self.candidate_hash(), evidence=evidence.name, at=now())
             self.data["gates"].append(item)
-            outcome = "passed" if item["passed"] else "not run" if item.get("reason") else "failed"
             local = "MAVEN" if item["gate"].startswith("MAVEN") or item["gate"] == "CONSUMERS" else "FACTORY"
-            print(f"[{local}] {item['gate']} · {outcome}"
-                  f" · {item.get('reason') or str(item.get('tests', 'see evidence')) + ' tests'}"
-                  f" · {self.shown(evidence.name)}",
-                  flush=True)
+            print(f"[{local}] {gate_line(item)} · {self.shown(evidence.name)}", flush=True)
+            if not item["passed"] and (first := first_failure(item)):
+                print(f"  first failure: {first}", flush=True)
         if records and all(item["passed"] and not item.get("missing") for item in records):
             self.data.setdefault("quality_checkpoints", {})[key] = {
                 "records": records,
@@ -681,9 +703,29 @@ class Workflow(Rules):
             facts = {key: record[key] for key in ("exit_code", "tests", "failures", "errors")
                      if record.get(key) is not None}
             lines.append(f"{record['gate']}: {json.dumps(facts)}")
-        lines += [f"Failed test: {test.get('suite')} · {test['test']} ({test['type']}): {test['message']}"
-                  for test in self.failed_tests(records)]
+        lines += ["Failed test: " + failure_text(test) for test in self.failed_tests(records)]
         return "\n".join(lines)
+
+    def stop_when_the_source_fails(self, records):
+        """Stop before a correction when the build failed the same way on the source without the candidate.
+
+        Nothing the writer changes can fix a build that fails without its change, so no model is offered
+        and the correction budget is left as it is. A resume runs the build checks again.
+        """
+        for record in records:
+            source = record.get("baseline")
+            if not source or source["passed"]:
+                continue
+            first = first_failure(source) or first_failure(record)
+            raise Blocked("\n".join(filter(None, [
+                f"{record['gate']} also fails without this task's changes: the approved source does not build "
+                "here, so no model was asked to correct the candidate.",
+                f"  First failure: {first}" if first else None,
+                f"  Maven said: {source.get('hint') or record.get('hint')}" if source.get("hint") or record.get("hint")
+                else None,
+                f"  Evidence: {self.shown(record['evidence'])}",
+                "  Fix the build environment, then resume the task as shown under Next: the build checks run "
+                "again before any model is called."])))
 
     def quality_summary(self):
         """What the final reviewer reads about the checks: the latest GREEN that passed for the exact verified
@@ -798,16 +840,39 @@ class Workflow(Rules):
         rejected = self.diff_text(self.task["test_files"])
         for path in self.task["test_files"]:
             self.data["edits"].pop(path, None)
-        for key in ("red_feedback", "test_failures"):
+        for key in ("red_feedback", "test_failures", "green_correction"):
             self.data.pop(key, None)
         self.data["correction_reason"] = f"{reason}\n\nThe rejected test proposal:\n{rejected}"
         self.state.move("TEST_IMPLEMENTATION", note)
+
+    def recheck_refusal(self):
+        """Why --recheck cannot run now, or None. It is for one case only: a correction asked for by failed
+        build checks, with the candidate exactly as those checks saw it."""
+        stage = self.data.get("resume_stage") if self.data["stage"] in INTERRUPTED else self.data["stage"]
+        marker = self.data.get("green_correction")
+        if stage != "IMPLEMENTATION" or not marker:
+            return ("--recheck only applies to a task that waits for a correction after failed build checks. "
+                    f"{self.task['id']} is not waiting for one.")
+        if marker["candidate"] != self.candidate_hash():
+            return "--recheck builds the candidate the failed checks saw, and the candidate has changed since."
+        return None
+
+    def recheck(self):
+        """Build the same candidate again without a model call, and give back the correction it led to."""
+        refusal = self.recheck_refusal()
+        require(refusal is None, refusal)
+        self.data["corrections"] -= 1
+        for key in ("correction_reason", "test_failures", "green_correction"):
+            self.data.pop(key, None)
+        self.state.move("GREEN_VERIFICATION", "Owner asked for the build checks again without a model call; "
+                                              "the correction is given back")
 
     def correction(self, reason, *, tests=False, failing=None, source=None):
         budget = self.cfg["factory"]["max_correction_iterations"]
         require(self.data["corrections"] < budget, "Correction limit reached; inspect the evidence")
         self.data["corrections"] += 1
         self.data.pop("test_failures", None)
+        self.data.pop("green_correction", None)
         if tests and self.test_route():
             self.tests_back("The final review requires test changes.\n\n" + reason,
                             f"Test correction {self.data['corrections']}/{budget}: final review requires test changes")
@@ -978,7 +1043,7 @@ class Workflow(Rules):
                                 "the tests return to the test writer")
                 return
             self.apply(result, tests=False)
-            for key in ("correction_reason", "test_failures"):
+            for key in ("correction_reason", "test_failures", "green_correction"):
                 self.data.pop(key, None)
             self.state.move("GREEN_VERIFICATION", "Candidate prepared; regression tests are fixed in place")
         elif stage == "GREEN_VERIFICATION":
@@ -992,7 +1057,11 @@ class Workflow(Rules):
                 self.data["exported_diff"] = self.artifact("candidate.diff", self.diff_text())
                 self.state.move("FINAL_REVIEW", "Reactor, whitespace and required consumers passed")
             else:
+                self.stop_when_the_source_fails(records)
                 self.correction(self.green_evidence(records), failing=self.failed_tests(records))
+                # Kept so that the owner can have the same candidate built again without a model call.
+                self.data["green_correction"] = {"candidate": self.candidate_hash()}
+                self.state.save()
         else:
             require(self.data.get("verified_candidate") == self.candidate_hash(), "Quality evidence is stale")
             context = {"Candidate diff": self.diff_text(), "Quality results": self.quality_summary()}

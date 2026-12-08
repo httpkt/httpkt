@@ -40,6 +40,11 @@ def java_runtimes(cwd, required, configured=None):
 
 
 def surefire(paths):
+    """The counts of the reports and each test that did not pass: an assertion failure or an error.
+
+    An error that stops a whole test class, such as a class that cannot be loaded, has no test name in
+    Surefire's report. It is named after its class, so that it can be told apart and reported.
+    """
     counts = dict(tests=0, failures=0, errors=0, skipped=0)
     failures = []
     for path in sorted(paths):
@@ -48,16 +53,39 @@ def surefire(paths):
         for key in counts:
             counts[key] += int(suite.attrib[key])
         for case in suite.findall("testcase"):
-            if (failure := case.find("failure")) is not None:
-                failures.append({"suite": suite.attrib["name"], "test": case.attrib["name"],
-                                 "type": failure.attrib.get("type", ""),
-                                 "message": failure.attrib.get("message", "")})
+            for kind in ("failure", "error"):
+                if (found := case.find(kind)) is not None:
+                    failures.append({"suite": suite.attrib["name"],
+                                     "test": case.attrib.get("name") or case.attrib.get("classname")
+                                     or suite.attrib["name"],
+                                     "type": found.attrib.get("type", ""), "kind": kind,
+                                     "message": found.attrib.get("message", "")})
     return counts, failures
 
 
+def details(failure):
+    """One failed test as the evidence keeps it: its class, name, kind, type and a short redacted message."""
+    return {"suite": failure.get("suite"), "test": failure["test"], "kind": failure.get("kind", "failure"),
+            "type": failure["type"], "message": redact(failure["message"])[:300]}
+
+
+def outside(task, failures):
+    """The failed tests in a test class the task does not write: its change cannot be what they test."""
+    own = {Path(name).stem for name in task.get("test_files") or []}
+    return [item for item in failures if (item.get("suite") or "").rsplit(".", 1)[-1] not in own]
+
+
+def build_hint(output):
+    """The first line of Maven's output that says why a dependency could not be used, if there is one."""
+    return next((line.strip() for line in output.splitlines()
+                 if "is invalid" in line or "Could not" in line), None)
+
+
 def expected_red(result, counts, failures, task):
+    # Only assertion failures count: an error, such as a test class that cannot load, is never a RED.
     return (result.code == 1 and counts["tests"] > counts["failures"] == len(failures) > 0
             and counts["errors"] == counts["skipped"] == 0
+            and all(f.get("kind", "failure") == "failure" for f in failures)
             and len({f["test"] for f in failures}) == len(failures)
             and all(f["suite"] == task["red_suite"] and f["type"] == "org.opentest4j.AssertionFailedError"
                     and task["red_marker"] in f["message"] for f in failures)
@@ -141,8 +169,7 @@ class Quality:
         module = task["red"][4]
         counts, failures = self.collect(workspace / module / "target/surefire-reports", evidence, "red-xml")
         record.update(counts, assertions=[f["test"] for f in failures],
-                      failure_details=[{"test": f["test"], "type": f["type"], "message": redact(f["message"])[:300]}
-                                       for f in failures[:10]],
+                      failure_details=[details(f) for f in failures[:10]],
                       passed=expected_red(result, counts, failures, task))
         return [record]
 
@@ -160,11 +187,24 @@ class Quality:
             for key, count in counts.items():
                 totals[key] += count
         # Which tests failed and why: a correction needs more than the counts.
-        details = [{"suite": f["suite"], "test": f["test"], "type": f["type"], "message": redact(f["message"])[:300]}
-                   for f in failures[:10]]
-        record.update(totals, modules=suites, failure_details=details, passed=passed(result, totals)
-                      and all(suite["tests"] > 0 for suite in suites.values()))
+        record.update(totals, modules=suites, failure_details=[details(f) for f in failures[:10]],
+                      passed=passed(result, totals) and all(suite["tests"] > 0 for suite in suites.values()))
+        if not record["passed"] and (hint := build_hint(result.stdout)):
+            record["hint"] = redact(hint)[:300]
         return record
+
+    def baseline(self, name, before, evidence, runtime):
+        """The same build on the approved source without the candidate, in a copy of its own.
+
+        Only asked for when the candidate's build failed in tests the task does not write. If the source
+        fails the same way without the change, no change of the candidate can make it pass.
+        """
+        with tempfile.TemporaryDirectory(prefix="baseline-", dir=before.parent) as temporary:
+            copy = Path(temporary) / "source"
+            shutil.copytree(before, copy, symlinks=True, ignore=shutil.ignore_patterns("target"))
+            record = self.build(f"{name}-BASELINE", copy, evidence, runtime)
+        return {key: record.get(key) for key in ("gate", "passed", "exit_code", "tests", "failures", "errors",
+                                                  "failure_details", "hint")}
 
     def consumers(self, workspace, evidence, runtime):
         """The packaged jars as a consumer gets them. Needs the jars the same JDK has just built here."""
@@ -215,6 +255,8 @@ class Quality:
                         records.append(self.build(name, directory, evidence, runtimes[major]))
                         if not records[-1]["passed"]:
                             failed = name
+                            if outside(task, records[-1]["failure_details"]):
+                                records[-1]["baseline"] = self.baseline(name, before, evidence, runtimes[major])
                         elif major == consumer and task["consumer_required"]:
                             waiting = len(records), pool.submit(self.consumers, workspace, evidence, runtimes[major])
                             directory = copy

@@ -439,6 +439,9 @@ def build_parser():
                              help="run the remaining model stages of this task on this signed-in provider; "
                                   "remembered for the task, and for claude it also authorizes Claude")
             sub.add_argument("--model", help="model for --provider instead of its default_model")
+        if name == "resume":
+            sub.add_argument("--recheck", action="store_true",
+                             help="after failed build checks, build the same candidate again without a model call")
         if name == "approve":
             sub.add_argument("--baseline", action="store_true")
     return parser
@@ -755,6 +758,10 @@ def main(argv=None, root=ROOT, *, session=None, chained=False):
                         raise
                     flow.require_refinement()
             flow.prepare()
+            if getattr(args, "recheck", False) and (refusal := flow.recheck_refusal()):
+                # A refused flag changes nothing: the task stays where it is, with its budget and approvals.
+                print(f"[FACTORY] {refusal}", file=sys.stderr)
+                return 1
             if command == "report":
                 flow.collect_runs()
                 info = views.status(flow)
@@ -804,6 +811,8 @@ def main(argv=None, root=ROOT, *, session=None, chained=False):
                         f"Dependency {dependency} is not complete")
             if command in {"resume", "refine"} and flow.data["stage"] in INTERRUPTED:
                 state.move(flow.data["resume_stage"], "Explicit resume")
+            if getattr(args, "recheck", False):
+                flow.recheck()
             if command == "refine" or (command == "resume" and flow.data["stage"] == "REFINING"):
                 flow.refine(getattr(args, "provider", None), args.pipeline)
                 if not (chained and flow.data.get("refinement", {}).get("outcome") == "ready"):

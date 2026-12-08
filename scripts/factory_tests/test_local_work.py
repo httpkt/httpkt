@@ -79,7 +79,9 @@ class Checks(unittest.TestCase):
         self.assertFalse(programs & agents)
 
     def green(self, quality):
-        return quality.green({"consumer_required": True}, self.work / "candidate", self.work / "evidence",
+        # The failing test is the task's own, so the source without the change is not built: BaselineTest.
+        return quality.green({"consumer_required": True, "test_files": [legacy.TEST_PATH]}, self.work / "candidate",
+                             self.work / "evidence",
                              self.work / "before", {legacy.PROD_PATH: "edited"})
 
     def red(self, quality):
@@ -133,6 +135,40 @@ class BuildChecksTest(Checks):
         self.assert_only_local_tools()
         self.assertTrue(records[0]["passed"], "one failing assertion carrying the task's marker is what RED expects")
         self.assertFalse(self.checks(self.red, PASSED, 0)[0]["passed"], "a test that passes shows no gap")
+
+
+class BaselineTest(Checks):
+    """A test the task did not write fails: the same build runs on a copy of the source without the change."""
+
+    ERROR = ('<testsuite name="pkg.Other" tests="1" failures="0" errors="1" skipped="0"><testcase name="" '
+             'classname="pkg.Other"><error type="java.lang.NoClassDefFoundError" message="org/eclipse/jetty/Server">'
+             'trace</error></testcase></testsuite>')
+
+    def test_the_same_build_runs_with_the_same_jdk_on_a_copy_and_leaves_the_source_untouched(self):
+        before = self.work / "before"
+        (before / "httpkt-dsl/target").mkdir(parents=True)
+        (before / "pom.xml").write_text("<project/>\n")
+        (self.work / "candidate/pom.xml").write_text("<project>candidate</project>\n")
+        (before / "httpkt-dsl/target/stale.txt").write_text("old build output\n")
+        untouched = sorted(path.relative_to(before).as_posix() for path in before.rglob("*"))
+        seen = []
+        self.during = lambda argv, cwd, options: seen.append(
+            (cwd, (cwd / "pom.xml").read_text(), (cwd / "httpkt-dsl/target/stale.txt").exists(),
+             options["env"]["JAVA_HOME"])) if argv == self.cfg["quality"]["reactor"] else None
+        task = {"consumer_required": True, "test_files": [legacy.TEST_PATH]}
+        records = self.checks(lambda quality: quality.green(task, self.work / "candidate", self.work / "evidence",
+                                                            before, {legacy.PROD_PATH: "edited"}), self.ERROR, 1)
+        self.assert_only_local_tools()
+        maven = next(r for r in records if r["gate"] == "MAVEN-JAVA-21")
+        self.assertEqual(maven["baseline"]["gate"], "MAVEN-JAVA-21-BASELINE")
+        self.assertEqual((maven["baseline"]["passed"], maven["baseline"]["errors"]), (False, 2), "one per module")
+        self.assertEqual(maven["failure_details"][0]["test"], "pkg.Other", "an empty test name is the class")
+        (candidate, _, _, jdk), (copy, pom, stale, baseline_jdk) = seen
+        self.assertEqual((candidate, jdk), (self.work / "candidate", baseline_jdk), "the same JDK both times")
+        self.assertNotIn(copy, (before, candidate))
+        self.assertEqual((pom, stale), ("<project/>\n", False), "a copy of the source, without old build output")
+        self.assertFalse(copy.exists(), "the copy is removed afterwards")
+        self.assertEqual(sorted(path.relative_to(before).as_posix() for path in before.rglob("*")), untouched)
 
 
 class SideBySideTest(Checks):
