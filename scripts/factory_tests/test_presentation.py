@@ -334,11 +334,11 @@ class ApprovalTest(Presentation):
         flow = self.flow()
         flow.prepare(write=False)
         self.assertEqual(binding, flow.approval_value("baseline"))
-        changed = {**binding, "risk": "security", "pipeline": "deep", "review_independence": "session",
+        changed = {**binding, "risk": "security", "pipeline": "fast", "review_independence": "session",
                    "scope": {**binding["scope"], "implementation_files": ["httpkt-dsl/src/main/kotlin/Other.kt"]}}
         other = views.approval_summary(flow, kind, changed)
         self.assertIn("Implementation files: httpkt-dsl/src/main/kotlin/Other.kt", other)
-        self.assertIn("Risk security · pipeline deep · reviews in separate sessions, not separate providers", other)
+        self.assertIn("Risk security · pipeline fast · reviews in separate sessions, not separate providers", other)
 
     def test_verbose_adds_the_exact_stored_identity(self):
         self.refined()
@@ -1541,8 +1541,8 @@ class OnboardingTest(Presentation):
         for name in cfg["pipelines"]:
             self.assertEqual(cfg["pipelines"][name]["independence"], "session")
             for role in cfg["roles"]:
-                self.assertEqual(onboarding.profile(cfg, name, role)["provider"], "claude")
-                self.assertTrue(onboarding.profile(cfg, name, role)["model"].startswith("claude-"))
+                self.assertEqual(onboarding.profile(cfg, role)["provider"], "claude")
+                self.assertTrue(onboarding.profile(cfg, role)["model"].startswith("claude-"))
         self.assertNotRegex(local.read_text(), r"(?i)token\s*=|key\s*=|/Users/|/home/")
 
     def test_subscription_use_is_never_confirmed_without_an_explicit_yes(self):

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import test_factory as legacy
 import factory
-from httpkt_factory.core import Blocked, State, load_config, offered, profile, sha
+from httpkt_factory.core import Blocked, State, load_config, profile, sha
 from httpkt_factory.intake import HEADINGS, apply_edit_contract, load_tasks, register, validate_refinement
 from httpkt_factory.providers import AgentResult, ProcessResult, run_streaming, tool_activity
 from httpkt_factory.workflow import Workflow
@@ -350,7 +350,7 @@ class PhaseThreeTest(unittest.TestCase):
         config = self.root / ".ai-factory/factory.toml"
         local = config.parent / "factory.local.toml"
         roles = "".join(f'[roles.{role}]\nprovider="claude"\nmodel="claude-opus-5-5"\n'
-                        for role in ("refiner", "planner", "orchestrator", "developer", "release_manager"))
+                        for role in ("refiner", "planner", "orchestrator", "developer"))
         local.write_text(roles)
         with self.assertRaisesRegex(Blocked, "cross-provider"):
             load_config(config)
@@ -358,10 +358,10 @@ class PhaseThreeTest(unittest.TestCase):
                                          for name in self.cfg["pipelines"]))
         cfg = load_config(config)
         for role in ("refiner", "planner", "developer"):
-            self.assertEqual((profile(cfg, "fast", role)["provider"], profile(cfg, "fast", role)["model"]),
+            self.assertEqual((profile(cfg, role)["provider"], profile(cfg, role)["model"]),
                              ("claude", "claude-opus-5-5"))
-        self.assertEqual(profile(cfg, "fast", "test_writer")["provider"], "gemini")
-        self.assertEqual(profile(cfg, "fast", "code_reviewer")["model"], "claude-fable-5-2")
+        self.assertEqual(profile(cfg, "test_writer")["provider"], "gemini")
+        self.assertEqual(profile(cfg, "code_reviewer")["model"], "claude-fable-5-2")
 
     def test_failed_scope_validation_reuses_safe_delivery(self):
         flow = self.approved_flow()
@@ -434,37 +434,6 @@ class PhaseThreeTest(unittest.TestCase):
         flow.approve("final", self.fixture.confirm)
         self.assertNotIn("security_review", flow.data["approvals"]["final"]["binding"])
 
-    def test_a_retired_pipeline_takes_no_new_work(self):
-        self.assertEqual(offered(self.cfg), ["fast", "standard"])
-        self.providers.detail.update(risk="security", pipeline="security")
-        flow = self.flow(self.register())
-        with self.assertRaisesRegex(Blocked, "Pipeline security is retired and takes no new work. Use fast or standard"):
-            flow.refine()
-        self.assertNotIn("refinement", flow.data)
-        for name, risk in (("deep", "deep"), ("medium-implementation", "normal")):
-            with self.subTest(pipeline=name), self.assertRaisesRegex(Blocked, f"Pipeline {name} is retired"):
-                validate_refinement(self.root, self.cfg, flow.task,
-                                    {**self.providers.detail, "risk": risk, "pipeline": name}, flow.spec_path.read_text())
-
-    def test_a_task_already_on_a_retired_pipeline_runs_as_it_was_approved(self):
-        # Made while the pipeline was offered: the configuration keeps it, with the security review for every
-        # task and the model and effort it carried.
-        self.providers.detail.update(risk="normal", pipeline="security")
-        self.cfg["pipelines"]["security"]["retired"] = False
-        flow = self.flow(self.register())
-        flow.refine()
-        self.cfg["pipelines"]["security"]["retired"] = True
-        flow.approve("baseline", self.fixture.confirm)
-        flow.advance()
-        flow.approve("plan", self.fixture.confirm)
-        flow.advance()
-        self.assertEqual(flow.data["pipeline"], "security")
-        self.assertIn(("final-review", "security_reviewer", "claude-fable-5-2"), self.providers.calls)
-        self.assertIn(("review", "tester", "gemini-4-carbon-high"), self.providers.calls)
-        self.assertEqual(profile(self.cfg, "security", "developer")["effort"], "high")
-        flow.approve("final", self.fixture.confirm)
-        self.assertEqual(flow.data["stage"], "COMPLETED")
-
     def test_quality_checkpoint_reused_for_identical_source_only(self):
         flow = self.approved_flow()
         flow.advance()
@@ -535,10 +504,8 @@ class PhaseThreeTest(unittest.TestCase):
         local = config.parent / "factory.local.toml"
         roles = ("architect", "tester", "test_writer", "documentation", "code_reviewer", "security_reviewer")
         overrides = "".join(f'[roles.{role}]\nprovider="codex"\nmodel="gpt-6.2-sol"\n' for role in roles)
-        for name in ("standard", "fast", "security", "deep", "medium-implementation"):
+        for name in ("standard", "fast"):
             overrides += f'[pipelines.{name}]\nindependence="session"\n'
-            if name in {"security", "deep"}:  # the retired pipelines still carry a model of their own
-                overrides += f'[pipelines.{name}.overrides.tester]\nmodel="gpt-6.2-sol"\n'
         local.write_text(overrides)
         self.assertEqual(load_config(config)["pipelines"]["standard"]["independence"], "session")
         local.write_text(overrides.replace('independence="session"', 'independence="provider"', 1))

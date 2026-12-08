@@ -1,5 +1,4 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from itertools import permutations
 from pathlib import Path
 from copy import deepcopy
 import difflib
@@ -10,7 +9,7 @@ import tempfile
 import threading
 import time
 
-from .core import (Blocked, FactoryError, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity, json_sha, now, offered, profile,
+from .core import (Blocked, FactoryError, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity, json_sha, now, profile,
                    read_manifest, require, safe_path, sha, snapshot, tree_signature, write_json)
 from .display import effort_text
 from .metrics import engine_identity
@@ -18,7 +17,7 @@ from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEM
                      validate_edit_changes, validate_refinement)
 from .providers import ProcessFailure, SCHEMA, failure_kind, redact
 from .quality import Quality
-from .rules import Rules, phase1, stage_verdicts, validate_result  # noqa: F401 (re-exported)
+from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .timing import TaskTimer
 
 engine_identity()  # computed now, so it names the code this process loaded, not a later edit
@@ -46,9 +45,8 @@ class Workflow(Rules):
         self.providers, self.quality = providers, quality
         self.data = state.data
         self.directory = root / task["directory"]
-        self.spec_path = safe_path(self.directory, task.get("spec", "TASK.md"))
-        self.registered = task.get("registered", False)
-        if self.registered and "refinement" in self.data:
+        self.spec_path = safe_path(self.directory, task.get("spec", "SPEC.md"))
+        if "refinement" in self.data:
             self.configure_scope(self.data["refinement"])
         self.pipeline = self.data["pipeline"] or cfg["default_pipeline"]
         self.data["pipeline"] = self.pipeline
@@ -65,7 +63,7 @@ class Workflow(Rules):
         The choice lives in the task state, outside the policy hash: which model does the work is
         not what an approval is about. Review independence is, and stays in the approved pipeline.
         """
-        model = profile(self.cfg, self.pipeline, assigned_role(self.cfg, self.pipeline, role))
+        model = profile(self.cfg, assigned_role(self.cfg, self.pipeline, role))
         choice = self.data.get("provider_override")
         if not choice or (choice["provider"] == model["provider"] and not choice.get("model")):
             return model
@@ -155,18 +153,14 @@ class Workflow(Rules):
 
     def planned_calls(self):
         """The model calls from the scope approval to the final approval when nothing has to be done twice."""
-        pipeline = self.cfg["pipelines"][self.pipeline]
         stages = []
         if self.planned():
             stages.append(("plan", "planner"))
             stages += [("review", role) for role in self.review_roles()]
-            if not self.registered or pipeline.get("consolidate"):
-                stages.append(("consolidate", "orchestrator"))
-                stages += [("rereview", role) for role in self.review_roles()]
-        if not self.registered or self.task.get("test_files"):
-            stages.append(("tests", "test_writer" if self.registered else "tester"))
+        if self.task.get("test_files"):
+            stages.append(("tests", "test_writer"))
         files = self.task.get("implementation_files") or []
-        stages.append(("implement", "documentation" if self.registered and files
+        stages.append(("implement", "documentation" if files
                        and all(name.endswith(".md") for name in files) else "developer"))
         if self.security_review():
             stages.append(("final-review", "security_reviewer"))
@@ -223,7 +217,7 @@ class Workflow(Rules):
             self._refine(provider, pipeline)
 
     def _refine(self, provider, pipeline):
-        require(self.registered and not self.data["approvals"], "Refinement is available before specification approval")
+        require(not self.data["approvals"], "Refinement is available before specification approval")
         if self.data["stage"] == "REFINED":
             require(self.data["refinement"]["outcome"] != "ready", "The canonical specification is already ready")
         require(self.data["stage"] in {"BACKLOG", "REFINING", "REFINED"}, "Task cannot be refined at this stage")
@@ -294,10 +288,10 @@ class Workflow(Rules):
 
         A RED task keeps its tests frozen: its evidence belongs to the exact tests that failed before the fix.
         """
-        return bool(self.registered and self.task.get("verification") == "green" and self.task.get("test_files"))
+        return bool(self.task.get("verification") == "green" and self.task.get("test_files"))
 
     def compact_prompt(self, stage, role, binding, allowed, context, report=True):
-        instructions = profile(self.cfg, self.pipeline, assigned_role(self.cfg, self.pipeline, role))["instructions"]
+        instructions = profile(self.cfg, assigned_role(self.cfg, self.pipeline, role))["instructions"]
         parts = [f"Task {self.task['id']} · {stage} · {role}",
                  "Inspect only relevant files in the read-only snapshot. Do not run builds, send requests, "
                  "edit files, delegate or repeat other roles. Stop after emitting exactly one JSON deliverable.",
@@ -310,6 +304,7 @@ class Workflow(Rules):
                  "Return verdict " + " or ".join(sorted(stage_verdicts(stage))) + ".",
                  "Canonical specification:\n" + self.spec_path.read_text()]
         if stage == "refine":
+            pipelines = sorted(self.cfg["pipelines"])
             parts.append("Check whether the request exists, is fixed in unreleased work, or duplicates a known task. "
                          "Recommend one pipeline. Report the canonical Markdown (include task ID and sections: "
                          + ", ".join(("Problem", "User value", "Current behavior", "Desired behavior", "Requirements",
@@ -319,16 +314,16 @@ class Workflow(Rules):
                          "Choose RED only for a reproducible behavior gap; then red_suite is the fully qualified test class "
                          "(package.ClassName, as Surefire reports it), never a file path. "
                          "Return refinement metadata and no edits. "
-                         "Pipelines: " + ", ".join(offered(self.cfg)) + ". "
+                         "Pipelines: " + ", ".join(pipelines) + ". "
                          + "".join(f"{name} has no plan stage and needs risk low. Recommend {name} for a simple, "
                                    "well-defined low-risk task: one module, clear acceptance criteria and no design "
                                    "decision to make. Recommend a pipeline with a plan stage when the task needs a "
                                    "design decision, spans modules or is not low risk. "
-                                   for name in offered(self.cfg) if not self.cfg["pipelines"][name].get("plan", True))
+                                   for name in pipelines if not self.cfg["pipelines"][name].get("plan", True))
                          +
                          "Risk security or deep, and any task about authentication, authorization, credentials, "
                          "redirects, redaction, bearer tokens or TLS, needs a pipeline with a plan stage: "
-                         + ", ".join(name for name in offered(self.cfg) if self.cfg["pipelines"][name].get("plan", True))
+                         + ", ".join(name for name in pipelines if self.cfg["pipelines"][name].get("plan", True))
                          + ". The controller then adds an independent security review; choose no other pipeline for it. "
                          "paths are existing files to read; test_files are .kt or .java under src/test in one "
                          "module; implementation_files are under src/main, or README.md, CHANGELOG.md, AGENTS.md "
@@ -361,8 +356,7 @@ class Workflow(Rules):
                             f"At most {MAX_EDIT_HUNKS} changes. A new file is one change with empty before and at "
                             f"most {MAX_NEW_FILE_CHARS} characters. For existing files, before and after together "
                             f"may contain at most {MAX_EDIT_CHARS} characters per change. "
-                            "No trailing whitespace: git diff --check must pass."
-                            if self.registered else "Use {path,content} with full contents for legacy task settings.")
+                            "No trailing whitespace: git diff --check must pass.")
                 parts.append("Edit only: " + ", ".join(allowed) + ". " + contract)
                 if stage == "tests":
                     if detail["risk"] == "security":
@@ -405,15 +399,12 @@ class Workflow(Rules):
     def schema_for(self, stage, allowed):
         definition = deepcopy(SCHEMA)
         definition["properties"]["verdict"]["enum"] = sorted(stage_verdicts(stage))
-        if self.registered and stage == "refine":
+        if stage == "refine":
             definition["required"].append("refinement")
             definition["properties"]["refinement"] = REFINEMENT
         if stage == "final-review" and self.test_route():
             definition["required"].append("test_changes_required")
             definition["properties"]["test_changes_required"] = {"type": "boolean"}
-        if self.registered and allowed:
-            fields = {k: {"type": "string"} for k in ("path", "before", "after")}
-            definition["properties"]["changes"]["items"].update(properties=fields, required=list(fields))
         return definition
 
     def deliverable(self, binding, model, prompt, schema_definition, allowed):
@@ -423,35 +414,8 @@ class Workflow(Rules):
         return safe_path(self.state.directory, f"deliverables/{key}.json")
 
     def consolidation_context(self, reports):
-        """The independent reports in role order, so the prompt does not depend on which reviewer finished first.
-
-        Results saved before the order was fixed used completion order; such a result is still reused.
-        """
-        orders = [tuple(reports)] + [order for order in permutations(reports) if order != tuple(reports)]
-        contexts = [{f"Independent report {role}": reports[role] for role in order} for order in orders]
-        binding = {**self.binding(), "stage": "consolidate"}
-        model, schema_definition = self.model_for("orchestrator"), self.schema_for("consolidate", ())
-        for context in contexts if self.registered else ():
-            prompt = self.compact_prompt("consolidate", "orchestrator", binding, (), context, report=False)
-            if self.deliverable(binding, model, prompt, schema_definition, ()).exists():
-                return context
-        return contexts[0]
-
-    def review_context(self, role, context, former):
-        """The final review input for one reviewer: the evidence summary, or the raw gate records it replaced.
-
-        A review saved before the summary existed is reused only when the exact former prompt has a saved
-        deliverable for this candidate, stage, role profile, scope and schema. --retry-agent always asks again.
-        """
-        if not self.registered or getattr(self.providers, "retry_agent", False):
-            return context
-        binding = {**self.binding(diff=True), "stage": "final-review"}
-        model, schema_definition = self.model_for(role), self.schema_for("final-review", ())
-        for candidate in (context, former):
-            prompt = self.compact_prompt("final-review", role, binding, (), candidate, report=False)
-            if self.deliverable(binding, model, prompt, schema_definition, ()).exists():
-                return candidate
-        return context
+        """The independent reports in role order, so the prompt does not depend on which reviewer finished first."""
+        return {f"Independent report {role}": reports[role] for role in reports}
 
     def invoke(self, stage, role, allowed=(), context=None, edited=False, provider=None, because=None,
                reserved=False):
@@ -460,14 +424,14 @@ class Workflow(Rules):
         assigned = assigned_role(self.cfg, self.pipeline, role)
         model = self.model_for(role)
         if provider and provider != model["provider"]:
-            alternatives = [profile(self.cfg, self.pipeline, name) for name in
+            alternatives = [profile(self.cfg, name) for name in
                             ("refiner", "developer", "architect", "tester")]
             require(any(p["provider"] == provider for p in alternatives), "No profile configured for that refinement provider")
             model = next(p for p in alternatives if p["provider"] == provider)
         prompt = self.compact_prompt(stage, role, binding, allowed, context)
         schema_definition = self.schema_for(stage, allowed)
         cached = self.deliverable(binding, model, prompt, schema_definition, allowed)
-        if self.registered and cached.exists() and not getattr(self.providers, "retry_agent", False):
+        if cached.exists() and not getattr(self.providers, "retry_agent", False):
             saved = json.loads(cached.read_text())
             require(saved["digest"] == json_sha(saved["result"]), "Cached deliverable digest differs")
             payload = saved["result"]
@@ -513,9 +477,8 @@ class Workflow(Rules):
             require(isinstance(payload.get("report"), str), "Missing agent report")
             report = redact(payload["report"])
             artifact = self.artifact(f"{label}/report.md", report)
-            if self.registered:
-                payload["report"] = report
-                self.cache_deliverable(cached, payload, artifact, binding, schema_definition, allowed)
+            payload["report"] = report
+            self.cache_deliverable(cached, payload, artifact, binding, schema_definition, allowed)
             item = self.check_delivery(payload, report, binding, stage, allowed, artifact)
             record.update(verdict=item["verdict"], artifact=artifact)
             # The result line is read from the saved answer: no model summarises a model.
@@ -566,7 +529,7 @@ class Workflow(Rules):
         test_changes = payload.pop("test_changes_required", None)
         if stage == "final-review" and self.test_route():
             require(type(test_changes) is bool, "Final review must state whether test changes are required")
-        if self.registered and allowed:
+        if allowed:
             proposed = payload.get("changes")
             try:
                 payload["changes"] = apply_edit_contract(self.root, self.data["edits"], proposed, allowed)
@@ -583,7 +546,7 @@ class Workflow(Rules):
                     "A resume replays this saved answer: add --retry-agent to ask again.")
             allowed = allowed if payload["changes"] else ()
         validate_result(payload, binding, stage, allowed)
-        if self.registered and stage == "refine":
+        if stage == "refine":
             validate_refinement(self.root, self.cfg, self.task, self.chosen(detail), report)
         if cached:
             # Recorded for the status view only: a saved result that made a model call unnecessary.
@@ -647,8 +610,7 @@ class Workflow(Rules):
 
     def set_plan(self, item):
         self.data["plan"] = item["artifact"]
-        if self.registered:
-            self.write_context()
+        self.write_context()
         self.data["approvals"].pop("plan", None)
         self.data["approvals"].pop("final", None)
         self.data["reviews"].pop("rereview", None)
@@ -913,7 +875,7 @@ class Workflow(Rules):
             if stage in INTERRUPTED:
                 return
             if stage in {"BACKLOG", "REFINED"}:
-                require(not self.registered or stage == "REFINED", "Run refine before planning")
+                require(stage == "REFINED", "Run refine before planning")
                 require(self.has_approval("baseline"), "Approve the baseline with approve --baseline before planning")
                 if self.planned():
                     self.state.move("PLANNING", "Baseline approved; drafting initial plan")
@@ -929,8 +891,7 @@ class Workflow(Rules):
             elif stage == "PLAN_REVIEW":
                 round_name = self.data["review_round"]
                 reviews = self.reviews(round_name)
-                if all(r["verdict"] == "APPROVED" for r in reviews.values()) and (
-                        round_name == "rereview" or (self.registered and not self.cfg["pipelines"][self.pipeline].get("consolidate"))):
+                if all(r["verdict"] == "APPROVED" for r in reviews.values()):
                     if round_name == "review":
                         self.data["plan_review_round"] = round_name
                     self.state.move("PLAN_APPROVAL_REQUIRED", "Both independent reviews approve the current plan")
@@ -958,7 +919,7 @@ class Workflow(Rules):
 
     def implement(self, stage):
         if stage == "TEST_IMPLEMENTATION":
-            if self.registered and not self.task["test_files"]:
+            if not self.task["test_files"]:
                 self.state.move("IMPLEMENTATION", "Approved scope needs GREEN only")
                 return
             context = {}
@@ -973,7 +934,7 @@ class Workflow(Rules):
             if feedback := self.data.get("red_feedback"):
                 context["Your previous test proposal was rejected. Correct exactly this"] = feedback
             try:
-                result = self.invoke("tests", "test_writer" if self.registered else "tester",
+                result = self.invoke("tests", "test_writer",
                                      self.task["test_files"], context, edited=bool(correcting))
             except Rejected as error:
                 self.retry_tests(f"The controller rejected the proposal before Maven ran: {error}")
@@ -1011,8 +972,8 @@ class Workflow(Rules):
             self.state.move("IMPLEMENTATION", "Expected regression failure verified")
         elif stage == "IMPLEMENTATION":
             correcting = self.data.get("correction_reason")
-            role = "documentation" if self.registered and all(p.endswith(".md") for p in
-                                                               self.task["implementation_files"]) else "developer"
+            role = "documentation" if all(p.endswith(".md") for p in
+                                          self.task["implementation_files"]) else "developer"
             context = {"Approved test diff and candidate": self.diff_text(),
                        "Gate or review evidence summary": correcting or json.dumps(self.data["gates"][-1:])}
             failing = self.data.get("test_failures") if correcting else None
@@ -1074,13 +1035,10 @@ class Workflow(Rules):
         else:
             require(self.data.get("verified_candidate") == self.candidate_hash(), "Quality evidence is stale")
             context = {"Candidate diff": self.diff_text(), "Quality results": self.quality_summary()}
-            # The input a review saved before the summary was built from: reused only for that saved review.
-            former = {**context, "Quality results": json.dumps(self.data["gates"][-12:])}
             if self.security_review():
                 security = self.data.get("security_final_review")
                 if not security:
-                    security = self.invoke("final-review", "security_reviewer", edited=True,
-                                           context=self.review_context("security_reviewer", context, former))
+                    security = self.invoke("final-review", "security_reviewer", edited=True, context=context)
                     if security["verdict"] == "CHANGES_REQUIRED":
                         self.correction(self.read_artifact(security["artifact"]), tests=security.get("test_changes"),
                                         source="The final security review requires changes.")
@@ -1088,8 +1046,7 @@ class Workflow(Rules):
                     require(security["verdict"] == "APPROVED", "Final security review requires more evidence")
                     self.data["security_final_review"] = security
                     self.state.save()
-            result = self.invoke("final-review", "code_reviewer", edited=True,
-                                 context=self.review_context("code_reviewer", context, former))
+            result = self.invoke("final-review", "code_reviewer", edited=True, context=context)
             result["binding"].pop("stage")
             self.data["final_review"] = result
             if result["verdict"] == "APPROVED":

@@ -99,18 +99,18 @@ def local_overrides(cfg, root):
         cfg["providers"][name].update(changes)
     role_keys = {"provider", "model", "effort", "instructions"}
     for name, changes in overrides.get("roles", {}).items():
+        require(name in cfg["roles"], f"Remove [roles.{name}] from {local.name}: that role no longer exists.")
         require(set(changes) <= role_keys, "Invalid local role override")
-        cfg["roles"].setdefault(name, {}).update(changes)
+        cfg["roles"][name].update(changes)
     for name, changes in overrides.get("pipelines", {}).items():
-        require(set(changes) <= {"workflow", "independence", "assign", "overrides"},
-                "Invalid local pipeline override")
         # The shared configuration says which pipelines there are. Personal settings adjust one, never add one.
-        require(name in cfg["pipelines"], f"Unknown pipeline in {local.name}: {name}. "
-                f"There are: {', '.join(sorted(cfg['pipelines']))}")
+        require(name in cfg["pipelines"], f"Remove [pipelines.{name}] from {local.name}: that pipeline no longer exists.")
+        require(set(changes) <= {"workflow", "independence", "assign"},
+                "Invalid local pipeline override")
         pipeline = cfg["pipelines"][name]
         for key, value in changes.items():
-            if key in {"assign", "overrides"}:
-                pipeline.setdefault(key, {}).update(value)
+            if key == "assign":
+                pipeline.setdefault("assign", {}).update(value)
             else:
                 pipeline[key] = value
 
@@ -119,15 +119,10 @@ def load_config(path, *, include_local=True):
     with path.open("rb") as source:
         cfg = tomllib.load(source)
     require(cfg.get("schema_version") == 2, "Unsupported factory.toml schema")
+    require("tasks" not in cfg, "Remove [tasks] from factory.toml: tasks are registered in .ai-factory/local/tasks.")
+    cfg["tasks"] = {}
     if include_local:
         local_overrides(cfg, path.parent)
-    legacy = safe_path(path.parent, "local/legacy-tasks.toml")
-    if include_local and legacy.is_file():
-        with legacy.open("rb") as source:
-            archived = tomllib.load(source)
-        require(set(archived) == {"tasks"} and not (archived["tasks"].keys() & cfg["tasks"].keys()),
-                "Invalid archived task configuration")
-        cfg["tasks"].update(archived["tasks"])
     budget = cfg["budget"]
     require(type(budget["additional_api_budget"]) is int and budget["additional_api_budget"] == 0
             and all(budget.get(k) is False for k in
@@ -162,27 +157,23 @@ def load_config(path, *, include_local=True):
                 f"Invalid default model for {name}")
     require(cfg["providers"]["claude"]["requires_explicit_authorization"] is True,
             "Claude requires explicit authorization")
+    for role in cfg["roles"]:
+        profile(cfg, role)
     for name, pipeline in cfg["pipelines"].items():
-        require(pipeline["workflow"] == "tdd", f"Unknown workflow: {name}")
+        require(set(pipeline) <= {"workflow", "independence", "plan", "assign"},
+                f"Unsupported pipeline setting in {name}")
+        require(pipeline.get("workflow") == "tdd", f"Unknown workflow: {name}")
         require(type(pipeline.get("plan", True)) is bool, f"Invalid plan setting in {name}")
-        require(type(pipeline.get("retired", False)) is bool, f"Invalid retired setting in {name}")
-        require(set(pipeline.get("overrides", {})) <= set(cfg["roles"]), f"Unknown role in {name}")
-        # A pipeline is the steps a task goes through. Who runs a role, on which model and with what effort,
-        # is the role's own setting, the same in every pipeline. Only a retired pipeline keeps what it had.
-        require(pipeline.get("retired") or not pipeline.get("overrides"),
-                f"Pipeline {name} cannot set a provider, model or effort: set them per role under [roles.NAME]")
         roles = STAGE_ROLES
         require(set(pipeline.get("assign", {})) <= set(roles)
                 and set(pipeline.get("assign", {}).values()) <= set(cfg["roles"]), f"Invalid stage roles in {name}")
-        for role in cfg["roles"]:
-            profile(cfg, name, role)
         mode = pipeline.get("independence", "provider")
         require(mode in {"provider", "session"}, f"Unknown independence mode: {name}")
-        primary = {role: profile(cfg, name, assigned_role(cfg, name, role))["provider"] for role in roles}
+        primary = {role: profile(cfg, assigned_role(cfg, name, role))["provider"] for role in roles}
         if mode == "provider":
             require(cross_provider(primary, independent_reviewers(pipeline)),
                     f"{name} must preserve cross-provider review independence")
-    require(cfg["default_pipeline"] in offered(cfg), "Unknown or retired default pipeline")
+    require(cfg["default_pipeline"] in cfg["pipelines"], "Unknown default pipeline")
     quality = cfg["quality"]
     require(quality["reactor"] == ["mvn", "-B", "-ntp", "clean", "verify"]
             and quality["diff"] == ["git", "diff", "--check"]
@@ -201,26 +192,6 @@ def load_config(path, *, include_local=True):
     for path in workspace["files"] + [p.rstrip("/") for p in workspace["prefixes"]]:
         relative_path(path)
     require(all(p.endswith("/") for p in workspace["prefixes"]), "Workspace prefixes must end with /")
-    for alias, task in cfg["tasks"].items():
-        require(all(isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9_-]+", x)
-                    for x in (alias, task["id"])), "Invalid task ID")
-        require(str(relative_path(task["directory"])).startswith(".ai-factory/runs/"), "Invalid task location")
-        for path in task["test_files"] + task["implementation_files"]:
-            relative_path(path)
-            require(selected(cfg, path), f"Task path is outside its snapshot: {path}")
-        require(task["test_files"] and task["implementation_files"]
-                and not set(task["test_files"]) & set(task["implementation_files"])
-                and all("/src/test/" in p for p in task["test_files"])
-                and all("/src/main/" in p or p.endswith(".md") for p in task["implementation_files"]),
-                "Task must separate test and implementation paths")
-        red = task["red"]
-        require(len(red) == 8 and red[:4] == ["mvn", "-B", "-ntp", "-pl"]
-                and re.fullmatch(r"[A-Za-z0-9_-]+", red[4])
-                and red[5:7] == ["clean", "test"] and re.fullmatch(r"-Dtest=[A-Za-z0-9_]+", red[7])
-                and re.fullmatch(r"[A-Za-z0-9_.]+", task["red_suite"])
-                and red[7][7:] == task["red_suite"].rsplit(".", 1)[-1]
-                and task["red_marker"] and type(task["consumer_required"]) is bool, "Invalid focused RED gate")
-    require(len({task["id"] for task in cfg["tasks"].values()}) == len(cfg["tasks"]), "Duplicate task ID")
     return cfg
 
 
@@ -237,26 +208,18 @@ def cross_provider(primary, reviewers):
             and primary["tester"] != primary["developer"] and primary["test_writer"] != primary["developer"])
 
 
-def offered(cfg):
-    """The pipelines a new task can get. A retired one stays readable, so a task already on it runs as approved."""
-    return sorted(name for name, pipeline in cfg["pipelines"].items() if not pipeline.get("retired"))
-
-
 def independent_reviewers(pipeline):
     """The reviewers a pipeline keeps independent of its writers. Security work goes through a pipeline with a
     plan stage and brings the security reviewer with it, so such a pipeline must be able to carry one."""
-    security = pipeline.get("extra_security_review") or pipeline.get("plan", True)
-    return {"architect", "code_reviewer"} | ({"security_reviewer"} if security else set())
+    return {"architect", "code_reviewer"} | ({"security_reviewer"} if pipeline.get("plan", True) else set())
 
 
 def assigned_role(cfg, pipeline, role):
     return cfg["pipelines"][pipeline].get("assign", {}).get(role, role)
 
 
-def profile(cfg, pipeline, role):
-    overrides = cfg["pipelines"][pipeline].get("overrides", {}).get(role, {})
-    require(set(overrides) <= {"provider", "model", "effort", "instructions"}, f"Invalid override for {role}")
-    result = {**cfg["roles"][role], **overrides}
+def profile(cfg, role):
+    result = dict(cfg["roles"][role])
     require(result["provider"] in cfg["providers"] and re.fullmatch(r"[A-Za-z0-9._-]+", result["model"])
             and result.get("effort") in {None, "low", "medium", "high", "xhigh", "max", "ultra"},
             f"Invalid provider, model or effort for {role}")

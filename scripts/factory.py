@@ -625,7 +625,7 @@ def main(argv=None, root=ROOT, *, session=None, chained=False):
         priority = args.priority or {"security": "P0", "bug": "P1"}.get(args.kind, "P2")
         key, created = register(root, cfg, text, args.kind, priority, args.depends_on, imported=command == "intake")
         print(f"[FACTORY] {key} · {'registered' if created else 'duplicate of existing task'}")
-        cfg["tasks"] = {name: task for name, task in cfg["tasks"].items() if not task.get("registered")}
+        cfg["tasks"].clear()
         load_tasks(root, cfg)
         task = cfg["tasks"][key]
         flow = flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args)
@@ -746,7 +746,7 @@ def main(argv=None, root=ROOT, *, session=None, chained=False):
                     return 1
                 describe(flow)
                 return 0
-            if command == "refine" and flow.registered and not flow.data["approvals"]:
+            if command == "refine" and not flow.data["approvals"]:
                 # Nothing approved yet, so drift only means: start the refinement again.
                 try:
                     flow.prepare()

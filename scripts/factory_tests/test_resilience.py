@@ -537,25 +537,6 @@ class TestCorrectionRouteTest(Fixture):
         prompt = next(p for p in self.providers.inputs if '"stage": "consolidate"' in p)
         self.assertLess(prompt.index("Independent report architect:"), prompt.index("Independent report tester:"))
 
-    def test_a_consolidation_saved_in_completion_order_is_still_reused(self):
-        self.green_only()
-        self.script(architect=["CHANGES_REQUIRED"])
-        saved_tester_first = lambda flow, reports: {f"Independent report {role}": reports[role]
-                                                    for role in reversed(list(reports))}
-        with patch.object(Workflow, "consolidation_context", saved_tester_first):
-            flow = self.approved()
-        self.assertEqual(self.providers.count("consolidate"), 1)
-        calls = len(self.providers.seen)
-        workflow = self.root / ".ai-factory/WORKFLOW.md"
-        workflow.write_text(workflow.read_text() + "\nA changed rule.\n")
-        with redirect_stdout(StringIO()):
-            with self.assertRaisesRegex(Blocked, "drifted"):
-                flow.prepare()
-            self.assertTrue(flow.approve("baseline", self.base.fixture.confirm))
-            flow.advance()
-        self.assertEqual(flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
-        self.assertEqual(len(self.providers.seen), calls, "the saved consolidation and its reviews are reused")
-
 
 class RejectedProposalTest(Fixture):
     """A proposal the controller refuses returns to its writer with the reason, a bounded number of times."""
@@ -906,26 +887,6 @@ class FinalReviewEvidenceTest(Fixture):
             (flow.state.directory / path).write_text("altered")
         with self.assertRaisesRegex(Blocked, "Cached verification evidence differs"):
             flow.quality_summary()
-
-    def test_a_review_saved_with_the_raw_gate_records_is_reused_without_a_model_call(self):
-        flow = self.verified()
-        former = json.dumps(flow.data["gates"][-12:])
-        # The review answered the former input, and the task stopped before it moved on.
-        with patch.object(flow, "quality_summary", return_value=former), \
-                patch.object(flow.state, "move", side_effect=Blocked("interrupted")), \
-                redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "interrupted"):
-            flow.advance()
-        self.assertEqual(self.providers.count("final-review"), 1)
-        context = {"Candidate diff": flow.diff_text(), "Quality results": flow.quality_summary()}
-        self.providers.retry_agent = True
-        self.assertIs(flow.review_context("code_reviewer", context, {**context, "Quality results": former}), context,
-                      "--retry-agent asks again with the summary")
-        self.providers.retry_agent = False
-        with redirect_stdout(StringIO()):
-            flow.advance()
-        self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
-        self.assertEqual(self.providers.count("final-review"), 1, "the saved review is reused, not bought again")
-        self.assertIn("final-review", flow.data["reused"])
 
 
 class FastPipelineTest(Fixture):

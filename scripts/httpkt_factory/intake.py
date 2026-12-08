@@ -9,7 +9,7 @@ import re
 import shutil
 import subprocess
 
-from .core import (atomic_write, enumerate_source, git_read, offered, relative_path, require, safe_path, selected,
+from .core import (atomic_write, enumerate_source, git_read, relative_path, require, safe_path, selected,
                    sha, write_json)
 from .providers import redact
 
@@ -59,7 +59,7 @@ def load_tasks(root, cfg):
         task = json.loads(safe_path(directory, "intake.json").read_text())
         require(re.fullmatch(r"F\d{3,}", directory.name) and task["id"] == directory.name
                 and task["id"] not in cfg["tasks"], "Invalid or duplicate registered task ID")
-        task.update(directory=directory.relative_to(root).as_posix(), spec="SPEC.md", registered=True)
+        task.update(directory=directory.relative_to(root).as_posix(), spec="SPEC.md")
         cfg["tasks"][task["id"]] = task
 
 
@@ -78,7 +78,7 @@ def register(root, cfg, text, kind, priority, dependencies, *, imported=False, t
     require(title_key(title), "Task title is required")
     local = safe_path(root, ".ai-factory/local")
     with intake_lock(local):
-        cfg["tasks"] = {key: value for key, value in cfg["tasks"].items() if not value.get("registered")}
+        cfg["tasks"].clear()
         load_tasks(root, cfg)
         require(set(dependencies) <= set(cfg["tasks"]), "Dependency must be a registered task ID")
         digest = sha(text.encode())
@@ -148,8 +148,6 @@ def validate_refinement(root, cfg, task, detail, spec):
     risk = "security" if task["kind"] == "security" or detail["risk"] == "security" or security_subject else detail["risk"]
     pipeline = detail["pipeline"]
     require(pipeline in cfg["pipelines"], "Selected pipeline does not exist")
-    require(pipeline in offered(cfg), f"Pipeline {pipeline} is retired and takes no new work. Use "
-            + " or ".join(offered(cfg)) + ": security work gets its security review from the task's risk.")
     # Without a plan and its two independent reviews, only low-risk work is accepted. Security and deep risk
     # add the independent security review to the plan reviews and to the final review (Rules.security_review).
     require(risk == "low" or cfg["pipelines"][pipeline].get("plan", True),

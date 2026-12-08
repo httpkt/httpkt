@@ -13,40 +13,12 @@ from .core import INTERRUPTED, Blocked, identity, json_sha, now, profile, requir
 from .providers import SCHEMA, redact
 
 
-PHASE1_FILES = {
-    "task": "TASK.md", "plan": "PLAN.md", "handover": "HANDOVER.md",
-    "architecture_review": "ARCHITECTURE-REVIEW.md", "test_plan": "TEST-PLAN.md",
-    "consolidated": "CONSOLIDATED-PLAN.md", "implementation_handover": "IMPLEMENTATION-HANDOVER.md",
-}
 REVIEW_VERDICTS = {"APPROVED", "CHANGES_REQUIRED", "BLOCKED", "UNVERIFIED"}
 
 
 def stage_verdicts(stage):
     """The verdicts a stage may return: reviews judge, every other stage delivers."""
     return REVIEW_VERDICTS if stage in {"review", "rereview", "final-review"} else {"DELIVERED"}
-
-
-def phase1(root, task, source):
-    pin = task["phase1"]
-    directory = root / task["directory"]
-    require((source["commit"], source["fingerprint"]) == (pin["commit"], pin["fingerprint"]),
-            "R10 source differs from the verified Phase 1 baseline")
-    contents = {}
-    for key, name in PHASE1_FILES.items():
-        path = safe_path(directory, name)
-        require(path.is_file(), f"Missing Phase 1 artifact: {name}")
-        data = path.read_bytes()
-        require(sha(data) == pin[key], f"Phase 1 artifact hash mismatch: {name}")
-        contents[key] = data.decode()
-    shared = (pin["commit"], pin["fingerprint"], pin["task"], pin["plan"])
-    for key in ("handover", "architecture_review", "test_plan", "consolidated"):
-        require(all(value in contents[key] for value in shared), f"Inconsistent Phase 1 identities: {key}")
-    require("**CHANGES_REQUIRED**" in contents["architecture_review"].split("## Verdict")[-1]
-            and "**APPROVED**" in contents["test_plan"].split("### Verdict")[-1],
-            "Inconsistent Phase 1 verdicts")
-    require(all(pin[k] in contents["consolidated"] for k in ("architecture_review", "test_plan"))
-            and pin["consolidated"] in contents["implementation_handover"], "Unpinned consolidation or handover")
-    return contents
 
 
 def marker_in_message(line, marker):
@@ -94,7 +66,7 @@ class Rules:
         """
         paths = [".ai-factory/PROJECT.md", ".ai-factory/WORKFLOW.md"]
         paths += [f".ai-factory/policies/{name}.md" for name in ("architecture", "quality", "security", "cost")]
-        paths += sorted({f".ai-factory/{profile(self.cfg, self.pipeline, role)['instructions']}"
+        paths += sorted({f".ai-factory/{profile(self.cfg, role)['instructions']}"
                          for role in self.cfg["roles"]})
         pipeline = self.cfg["pipelines"][self.pipeline]
         policy = {
@@ -102,11 +74,9 @@ class Rules:
             "quality": {k: v for k, v in self.cfg["quality"].items() if k != "jdk_homes"},
             "workspace": self.cfg["workspace"],
             "factory": {k: self.cfg["factory"][k] for k in ("require_human_approval", "max_correction_iterations")},
-            "pipeline": {k: pipeline.get(k) for k in ("workflow", "independence", "extra_security_review",
-                                                       "consolidate", "assign", "plan")},
+            "pipeline": {k: pipeline.get(k) for k in ("workflow", "independence", "assign", "plan")},
+            "task": self.task,
         }
-        if self.registered:
-            policy["task"] = self.task
         return json_sha([policy, self.pipeline, guarded_sources(),
                          {name: sha(safe_path(self.root, name).read_bytes()) for name in paths}])
 
@@ -114,17 +84,15 @@ class Rules:
         """False for a pipeline without a plan stage. The approved specification, its acceptance criteria and
         its scope are then what tests, implementation and the final review follow, and the scope approval is
         the only approval before the final one."""
-        return not self.registered or self.cfg["pipelines"][self.pipeline].get("plan", True)
+        return self.cfg["pipelines"][self.pipeline].get("plan", True)
 
     def security_review(self):
         """Whether an independent security reviewer also reads the plan and the final candidate.
 
         It follows the risk the refinement settled, which the scope approval binds, so security work needs no
-        pipeline of its own. A retired pipeline configured with extra_security_review still has it for every task.
+        pipeline of its own.
         """
-        risk = (self.data.get("refinement") or {}).get("risk")
-        return bool(self.registered and (self.cfg["pipelines"][self.pipeline].get("extra_security_review")
-                                         or risk in {"security", "deep"}))
+        return (self.data.get("refinement") or {}).get("risk") in {"security", "deep"}
 
     def prepare(self, *, write=True):
         if self.data["stage"] == "COMPLETED":
@@ -144,7 +112,7 @@ class Rules:
                 require(current == self.data["baseline"] and policy == self.data["policy_hash"],
                         "Source, task or factory policy drifted")
                 pending = self.data.get("pending_refinement")
-                if self.registered and pending:
+                if pending:
                     require(not self.data["approvals"] and task_hash in
                             {self.data["task_hash"], pending["artifact"]["sha256"]},
                             "Specification changed during the refinement checkpoint")
@@ -155,8 +123,6 @@ class Rules:
                 require(not self.data.get("stale"), "Run approve --baseline to establish a new approved baseline")
                 if "plan" in self.data:
                     self.read_artifact(self.data["plan"])
-                if "phase1" in self.task and not self.data.get("phase1_rebased"):
-                    phase1(self.root, self.task, current)
                 return
         except (Blocked, FileNotFoundError):
             if write and "baseline" in self.data and not self.data.get("stale"):
@@ -167,23 +133,7 @@ class Rules:
                 self.state.move("BLOCKED", "Identity drift invalidated reviews and approvals")
             raise
         self.data.update(baseline=current, task_hash=task_hash, policy_hash=policy)
-        if "phase1" in self.task:
-            imported = phase1(self.root, self.task, current)
-            if write:
-                self.data["plan"] = self.artifact("plans/phase1-consolidated.md", imported["consolidated"])
-                self.data["phase1_import"] = {
-                    "artifacts": {name: self.task["phase1"][key] for key, name in PHASE1_FILES.items()},
-                    "original_verdicts": {"architect": "CHANGES_REQUIRED", "tester": "APPROVED"},
-                    "imported_at": now(),
-                }
-                self.data["review_round"] = "rereview"
-                self.state.move("PLAN_REVIEW", "Imported verified Phase 1 artifacts. Consolidated plan requires re-review.")
-            else:
-                self.data["stage"] = "PLAN_REVIEW"
-                self.data["review_round"] = "rereview"
-                self.data["plan"] = {"sha256": self.task["phase1"]["consolidated"],
-                                     "path": self.task["directory"] + "/CONSOLIDATED-PLAN.md"}
-        elif write:
+        if write:
             self.state.save()
 
     def candidate_hash(self):
@@ -200,12 +150,11 @@ class Rules:
         base = self.data["baseline"]
         value = {"baseline_commit": base["commit"], "source_fingerprint": base["fingerprint"],
                  "task_hash": self.data["task_hash"], "policy_hash": self.data["policy_hash"]}
-        if self.registered:
-            detail = self.data.get("refinement")
-            require(detail and detail["outcome"] == "ready", "Refine to a ready specification before approval")
-            value.update(risk=detail["risk"], pipeline=self.pipeline,
-                         review_independence=self.cfg["pipelines"][self.pipeline].get("independence", "provider"),
-                         scope={k: detail[k] for k in ("test_files", "implementation_files", "verification")})
+        detail = self.data.get("refinement")
+        require(detail and detail["outcome"] == "ready", "Refine to a ready specification before approval")
+        value.update(risk=detail["risk"], pipeline=self.pipeline,
+                     review_independence=self.cfg["pipelines"][self.pipeline].get("independence", "provider"),
+                     scope={k: detail[k] for k in ("test_files", "implementation_files", "verification")})
         if kind != "baseline" and self.planned():
             value.update(plan_hash=self.data["plan"]["sha256"],
                          re_reviews={k: v["artifact"]["sha256"] for k, v in self.current_reviews(self.data.get("plan_review_round", "rereview")).items()})
@@ -242,15 +191,14 @@ class Rules:
             # Preserve old artifacts and state before starting a new plan.
             self.artifact(f"history/{json_sha(self.data)}.json", json.dumps(self.data, indent=2))
             self.data.update(baseline=replacement, task_hash=task_hash, policy_hash=policy,
-                             phase1_rebased=True, stale=False, reviews={}, approvals={}, edits={},
-                             gates=[], corrections=0, plan_revisions=0, stage="REFINED" if self.registered else "BACKLOG")
+                             stale=False, reviews={}, approvals={}, edits={},
+                             gates=[], corrections=0, plan_revisions=0, stage="REFINED")
             for key in ("plan", "final_review", "verified_candidate", "exported_diff", "resume_stage",
                         "correction_reason", "review_round", "red_feedback", "red_corrections"):
                 self.data.pop(key, None)
             binding = self.approval_value("baseline")
             self.data["approvals"]["baseline"] = {"binding": binding, "at": now(), "actor": "terminal owner"}
-            if self.registered:
-                self.write_context()
+            self.write_context()
             self.state.save()
             return True
         stage = self.data["stage"]
@@ -289,8 +237,6 @@ class Rules:
     def refinement_current(self, replacement, task_hash):
         """True when the refined spec and every file the refinement relied on are unchanged."""
         detail = self.data.get("refinement")
-        if not self.registered:
-            return True
         if not detail:
             return False  # nothing refined yet, so nothing to carry over: refine again
         paths = set(detail["paths"] + detail["test_files"] + detail["implementation_files"])

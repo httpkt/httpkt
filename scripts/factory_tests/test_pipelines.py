@@ -1,8 +1,8 @@
-"""Two pipelines for new work, and who runs a role kept apart from which steps run.
+"""Two pipelines, and who runs a role kept apart from which steps run.
 
 The real CLI runs here with fake agents and fake build checks. What is proved: what the owner is shown
-about pipelines, models and effort, that a retired pipeline is refused by name with what to use instead,
-and that security work in standard shows and runs its independent security reviews.
+about pipelines, models and effort, and that security work in standard shows and runs its independent
+security reviews.
 """
 import unittest
 
@@ -29,14 +29,8 @@ class ShownApartTest(fast.FastFlow):
                                     r"approve result · low risk only\n")
         self.assertRegex(pipelines, r"standard\s+approve specification → plan → plan reviews → approve plan → tests")
         self.assertIn("--pipeline fast|standard decides", pipelines)
-        for retired in ("security ", "deep", "medium-implementation", "retired"):
-            self.assertNotIn(retired, pipelines)
-
-    def test_a_retired_pipeline_is_shown_as_retired_with_the_model_it_kept(self):
-        output = self.ok("models", "--pipeline", "security")
-        self.assertIn("Pipeline security is retired and keeps the model and effort it had.", output)
-        self.assertRegex(output, r"developer\s+codex\s+gpt-6\.2-sol\s+high\s+security\n")
-        self.assertRegex(output, r"security\s+approve specification → plan .* · retired, takes no new work\n")
+        for removed in ("security ", "deep", "medium-implementation"):
+            self.assertNotIn(removed, pipelines)
         with self.assertRaisesRegex(Blocked, "Unknown pipeline: medium. There are: fast, standard"):
             self.cli("models", "--pipeline", "medium")
 
@@ -60,18 +54,7 @@ class ShownApartTest(fast.FastFlow):
         self.assertIn("[MODEL] F001 · final-review · code_reviewer · claude/claude-fable-5-2 · effort high · ", output)
 
 
-class RetiredTest(fast.FastFlow):
-    def test_asking_for_a_retired_pipeline_is_refused_with_what_to_use(self):
-        self.providers.detail.update(risk="security", pipeline="standard")
-        self.ok("new", "bug", "Keep path encoding stable")
-        code, output = self.cli("refine", "F001", "--pipeline", "security")
-        self.assertEqual(code, 1)
-        self.assertIn("Pipeline security is retired and takes no new work. Use fast or standard: security work gets "
-                      "its security review from the task's risk.", output)
-        self.assertNotIn("refinement", self.flow().data)
-        self.ok("refine", "F001", "--pipeline", "standard")
-        self.assertEqual(self.flow().data["pipeline"], "standard")
-
+class SecurityRiskPipelineTest(fast.FastFlow):
     def test_security_work_in_standard_shows_and_runs_both_security_reviews(self):
         self.providers.detail.update(risk="security", pipeline="standard")
         self.registered()

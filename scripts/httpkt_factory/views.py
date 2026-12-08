@@ -60,7 +60,7 @@ def effective_stage(data):
 def task_title(root, task):
     if task.get("title"):
         return task["title"]
-    spec = root / task["directory"] / task.get("spec", "TASK.md")
+    spec = root / task["directory"] / task.get("spec", "SPEC.md")
     if spec.is_file():
         for line in spec.read_text(errors="replace").splitlines():
             if line.startswith("# "):
@@ -75,21 +75,21 @@ def when(stamp):
 PLAN_STEPS = {"Plan", "Plan review", "Plan approval"}
 
 
-def has_plan(cfg, data, registered):
+def has_plan(cfg, data):
     """Whether the task's pipeline has a plan stage, from saved state alone."""
     pipeline = cfg["pipelines"].get(data.get("pipeline") or cfg["default_pipeline"], {})
-    return not registered or pipeline.get("plan", True)
+    return pipeline.get("plan", True)
 
 
-def headline(data, registered, attention=None, planned=True):
+def headline(data, attention=None, planned=True):
     """One sentence saying where the task is."""
     if data.get("stale") or attention:
         return "Needs a new baseline approval" if is_drift(data, attention) else "Needs attention"
     stage = data["stage"]
     if stage in INTERRUPTED:
-        return f"{INTERRUPTION[stage]} at: {current_step(data, registered, planned) or 'the start'}"
+        return f"{INTERRUPTION[stage]} at: {current_step(data, planned) or 'the start'}"
     if stage == "BACKLOG":
-        return "Registered, not refined yet" if registered else "Waiting for your baseline approval"
+        return "Registered, not refined yet"
     if stage == "REFINED":
         outcome = data.get("refinement", {}).get("outcome", "ready")
         if outcome != "ready":
@@ -104,17 +104,15 @@ def is_drift(data, attention):
     return bool(data.get("stale") or (attention and ("drifted" in attention or "--baseline" in attention)))
 
 
-def steps_for(registered, planned=True):
-    return [name for name, _ in STEPS if (registered or name != "Refine") and (planned or name not in PLAN_STEPS)]
+def steps_for(planned=True):
+    return [name for name, _ in STEPS if planned or name not in PLAN_STEPS]
 
 
-def current_step(data, registered, planned=True):
+def current_step(data, planned=True):
     stage = effective_stage(data)
     if stage == "COMPLETED":
         return None
     name = next(name for name, stages in STEPS if stage in stages)
-    if stage == "BACKLOG" and not registered:
-        name = "Scope approval"
     if stage == "REFINED":
         if data.get("refinement", {}).get("outcome", "ready") != "ready":
             name = "Refine"
@@ -123,9 +121,9 @@ def current_step(data, registered, planned=True):
     return name
 
 
-def progress(data, registered, planned=True):
-    steps = steps_for(registered, planned)
-    current = current_step(data, registered, planned)
+def progress(data, planned=True):
+    steps = steps_for(planned)
+    current = current_step(data, planned)
     if current is None:
         return steps, None, []
     index = steps.index(current)
@@ -135,7 +133,7 @@ def progress(data, registered, planned=True):
 def roles_for(flow, stage):
     """The roles that make the next model call, empty when the next step is a build check or the owner's."""
     if stage in {"BACKLOG", "REFINING"}:
-        return ["refiner"] if flow.registered else ["planner"]
+        return ["refiner"]
     if stage in {"REFINED", "PLANNING"}:
         return ["planner"] if flow.planned() else ["test_writer"]
     if stage in {"PLAN_READY", "PLAN_REVIEW"}:
@@ -143,7 +141,7 @@ def roles_for(flow, stage):
     if stage == "CHANGES_REQUIRED":
         return ["orchestrator"]
     if stage == "TEST_IMPLEMENTATION":
-        return ["test_writer" if flow.registered else "tester"]
+        return ["test_writer"]
     if stage == "IMPLEMENTATION":
         return ["developer"]
     if stage == "FINAL_REVIEW":
@@ -188,7 +186,7 @@ def live_flags(flow, provider=None):
         roles += ["planner", "orchestrator", "architect", "tester"]
     if flow.security_review():
         roles.append("security_reviewer")
-    if stage in {"BACKLOG", "REFINING"} and flow.registered:
+    if stage in {"BACKLOG", "REFINING"}:
         roles = ["refiner"]
     chosen = (flow.data.get("provider_override") or {}).get("provider")
     if chosen != "claude" and any(item["provider"] == "claude" for item in models(flow, roles)):
@@ -233,12 +231,9 @@ def next_step(flow, attention=None):
         text = ("Continue from the saved checkpoint." if stage in {"PAUSED", "CANCELLED"}
                 else "Fix what stopped it, then continue from the saved checkpoint.")
         return {"text": text, "commands": [command(flow, "resume", live=True)]}
-    if stage == "BACKLOG" and flow.registered:
+    if stage == "BACKLOG":
         return {"text": "Refine the request against the repository (one model call).",
                 "commands": [command(flow, "refine", live=True)]}
-    if stage == "BACKLOG":
-        return {"text": "Approve the source baseline. The plan is drafted after that.",
-                "commands": [command(flow, "approve")]}
     if stage == "REFINED":
         if data.get("refinement", {}).get("outcome", "ready") != "ready":
             return {"text": "Read the outcome and its open questions, then decide whether to refine again.",
@@ -270,7 +265,7 @@ def next_step(flow, attention=None):
     return {"text": "Continue the pipeline from here.", "commands": [command(flow, "resume", live=True)]}
 
 
-def pending_approval(data, registered, attention=None):
+def pending_approval(data, attention=None):
     if is_drift(data, attention):
         return "new baseline"
     stage = data["stage"]
@@ -278,9 +273,8 @@ def pending_approval(data, registered, attention=None):
         return "plan"
     if stage == "FINAL_APPROVAL_REQUIRED":
         return "final"
-    if "baseline" not in data["approvals"] and (
-            (stage == "BACKLOG" and not registered)
-            or (stage == "REFINED" and data.get("refinement", {}).get("outcome", "ready") == "ready")):
+    if ("baseline" not in data["approvals"] and stage == "REFINED"
+            and data.get("refinement", {}).get("outcome", "ready") == "ready"):
         return "scope"
     return None
 
@@ -288,14 +282,14 @@ def pending_approval(data, registered, attention=None):
 def status(flow, attention=None):
     """Everything the status view says, as data. The text view and --json both come from this."""
     data = flow.data
-    done, current, left = progress(data, flow.registered, flow.planned())
+    done, current, left = progress(data, flow.planned())
     calls = {}
     for run in data.get("runs", []):
         calls[run["stage"]] = calls.get(run["stage"], 0) + 1
     reused = data.get("reused", [])
     pipeline = flow.cfg["pipelines"][flow.pipeline]
     stage = effective_stage(data)
-    approval = pending_approval(data, flow.registered, attention)
+    approval = pending_approval(data, attention)
     timing = read_timing(data, approval)
     following = ({"text": "Factory is working. Refresh this view to follow the running task.",
                   "commands": [command(flow, "status")]}
@@ -307,9 +301,8 @@ def status(flow, attention=None):
         "priority": flow.task.get("priority"),
         "stage": data["stage"],
         "resume_stage": data.get("resume_stage") if data["stage"] in INTERRUPTED else None,
-        "status": headline(data, flow.registered, attention, flow.planned()),
+        "status": headline(data, attention, flow.planned()),
         "pipeline": flow.pipeline,
-        "pipeline_retired": bool(pipeline.get("retired")),
         "review_independence": pipeline.get("independence", "provider"),
         "models": [] if data["stage"] == "COMPLETED" else models(flow, roles_for(flow, stage)),
         "scope": ({key: data["refinement"][key] for key in
@@ -385,7 +378,7 @@ def timing_rows(timing):
 def status_text(info, detail=None, *, full=False):
     """The status block. `full` adds the approved scope, `detail` the identities behind --verbose."""
     pairs = [("Status", info["status"]), *timing_rows(info["timing"])]
-    facts = [info["pipeline"] + (" (retired, kept for this task)" if info.get("pipeline_retired") else ""),
+    facts = [info["pipeline"],
              *(value for value in (info["kind"], info["priority"]) if value),
              "reviews by separate providers" if info["review_independence"] == "provider"
              else "reviews in separate sessions"]
@@ -449,10 +442,9 @@ def task_list(root, cfg, local):
     entries = []
     for key, task in cfg["tasks"].items():
         data = State(local / task["id"], task).data
-        registered = task.get("registered", False)
-        planned = has_plan(cfg, data, registered)
-        entries.append({"id": task["id"], "status": headline(data, registered, planned=planned), "stage": data["stage"],
-                        "now": current_step(data, registered, planned), "priority": task.get("priority"),
+        planned = has_plan(cfg, data)
+        entries.append({"id": task["id"], "status": headline(data, planned=planned), "stage": data["stage"],
+                        "now": current_step(data, planned), "priority": task.get("priority"),
                         "kind": task.get("kind"), "title": task_title(root, task)})
     return sorted(entries, key=lambda e: (e["stage"] == "COMPLETED", e["priority"] or "P9", e["id"]))
 
@@ -584,9 +576,8 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
                 reasons.append(f"  and {len(differing) - 20} more")
         if not reasons:
             reasons.append("The saved state no longer matched its recorded evidence.")
-        kept = (["The refined specification and its scope, so no new refine call.",
-                 "Saved agent results are reused where their inputs are unchanged."] if flow.registered
-                else ["The task specification.", "Saved build evidence is reused for an identical candidate."])
+        kept = ["The refined specification and its scope, so no new refine call.",
+                "Saved agent results are reused where their inputs are unchanged."]
         pairs = [("Why", ["An approval is tied to the exact source, specification and factory rules it was given for.",
                           *reasons]),
                  ("You approve", [f"The working tree as it is now as the new starting point: commit "
@@ -594,7 +585,7 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
                                   f"Specification: {show}"]),
                  ("Kept", kept),
                  ("Reset", "Earlier scope, plan and final approvals, plan reviews and candidate edits of this task."),
-                 ("Then", "Planning starts from this baseline." if flow.registered else "The plan is drafted.")]
+                 ("Then", "Planning starts from this baseline.")]
         heading = "New baseline approval"
     elif kind == "baseline":
         scope = binding.get("scope")

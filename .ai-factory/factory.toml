@@ -106,13 +106,7 @@ model = "claude-fable-5-2"
 effort = "high"
 instructions = "agents/reviewer.md"
 
-[roles.release_manager]
-provider = "codex"
-model = "gpt-6.2-sol"
-effort = "medium"
-instructions = "agents/orchestrator.md"
-
-# A pipeline is the steps a task goes through. There are two for new work: fast and standard.
+# A pipeline is the steps a task goes through. There are two: fast and standard.
 # Which provider, model and effort runs a role is set once per role under [roles.NAME] above, and is
 # the same in both. A pipeline never changes it.
 #
@@ -129,36 +123,6 @@ independence = "provider"
 workflow = "tdd"
 independence = "provider"
 plan = false
-
-# Retired: not offered for new work, kept so a task already on one of them still runs as it was
-# approved. They are from before the security review followed the task's risk, and from when a
-# pipeline could carry its own model and effort.
-[pipelines.security]
-retired = true
-workflow = "tdd"
-independence = "provider"
-extra_security_review = true
-[pipelines.security.overrides.developer]
-effort = "high"
-[pipelines.security.overrides.tester]
-model = "gemini-4-carbon-high"
-
-[pipelines.deep]
-retired = true
-workflow = "tdd"
-independence = "provider"
-extra_security_review = true
-consolidate = true
-[pipelines.deep.overrides.developer]
-effort = "high"
-[pipelines.deep.overrides.tester]
-model = "gemini-4-carbon-high"
-
-[pipelines.medium-implementation]
-retired = true
-workflow = "tdd"
-[pipelines.medium-implementation.overrides.developer]
-effort = "medium"
 
 # How output looks on an interactive terminal. Nothing here affects a task or an approval.
 # Glow, Delta and Bat are optional: without them, and whenever output is redirected, text is plain.
@@ -187,9 +151,7 @@ consumer_java = 21
 # Discover installed Java runtimes automatically. Missing required runtimes block completion.
 require_all_java_versions = true
 
-# The workspace allowlist also reproduces the Phase 1 fingerprint algorithm.
+# The workspace allowlist defines the source files covered by the task baseline.
 [workspace]
 files = ["AGENTS.md", "README.md", "CHANGELOG.md", "LICENSE", "pom.xml", ".gitignore", "qodana.yaml", ".github/dependabot.yml", "scripts/release.sh", "scripts/test-consumers.sh", "httpkt-dsl/pom.xml", "httpkt-functions/pom.xml", "consumer-tests/pom.xml"]
 prefixes = ["docs/", ".github/workflows/", "httpkt-dsl/src/", "httpkt-functions/src/", "consumer-tests/src/"]
-
-[tasks]

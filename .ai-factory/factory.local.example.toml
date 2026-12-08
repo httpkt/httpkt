@@ -20,10 +20,10 @@ interactive = true
 # provider = "claude"
 # model = "claude-opus-5-5"
 # effort = "high"
-# Repeat for planner and orchestrator (high) and developer and release_manager (medium).
+# Repeat for planner and orchestrator (high) and developer (medium).
 # [pipelines.standard]
 # independence = "session"
-# Repeat for fast, and for the retired security, deep and medium-implementation, which are still checked.
+# Repeat for fast.
 # Provider, model and effort are set per role, as above. A pipeline cannot set them.
 
 # Where you review a candidate before the final approval: terminal, intellij, vscode, custom or manual.

@@ -231,8 +231,8 @@ SCHEMA = {
         "diff_hash": {"type": ["string", "null"]},
         "verdict": {"type": "string", "enum": ["DELIVERED", "APPROVED", "CHANGES_REQUIRED", "BLOCKED", "UNVERIFIED"]},
         "changes": {"type": "array", "items": {"type": "object", "additionalProperties": False,
-                     "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
-                     "required": ["path", "content"]}},
+                     "properties": {k: {"type": "string"} for k in ("path", "before", "after")},
+                     "required": ["path", "before", "after"]}},
     },
 }
 SCHEMA["required"] = list(SCHEMA["properties"])

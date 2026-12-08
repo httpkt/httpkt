@@ -15,12 +15,13 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-from httpkt_factory.core import (Blocked, State, identity, load_config, offered, profile, sha)
+from httpkt_factory.core import Blocked, State, identity, load_config, profile, sha
+from httpkt_factory.intake import HEADINGS, load_tasks, register
 from httpkt_factory.providers import (AgentResult, AntigravityProvider, ClaudeProvider, CodexProvider,
                                      ProcessFailure, ProcessResult, Providers, SCHEMA, environment,
                                      failure_kind, redact, run_process)
 from httpkt_factory.quality import Quality, expected_red, passed, surefire
-from httpkt_factory.workflow import Workflow, phase1, validate_result
+from httpkt_factory.workflow import Workflow, validate_result
 
 
 CFG = load_config(ROOT / ".ai-factory/factory.toml", include_local=False)
@@ -28,10 +29,12 @@ TEST_PATH = "httpkt-dsl/src/test/kotlin/T.kt"
 PROD_PATH = "httpkt-dsl/src/main/kotlin/P.kt"
 OLD_TEST = "class T {\n    companion object {\n    }\n}\n"
 NEW_TEST = OLD_TEST.replace("    companion", '    @Test\n    fun redaction() = assertEquals("expected", value, "[case]")\n\n    companion')
-TASK = {"id": "T-1", "directory": ".ai-factory/runs/test", "red_marker": "[case]", "red_suite": "pkg.T",
-        "test_anchor": "    companion object {", "test_files": [TEST_PATH], "implementation_files": [PROD_PATH]}
-BASE_ID = {"task_id": "T-1", "stage": "rereview", "baseline_commit": "commit",
+BASE_ID = {"task_id": "F001", "stage": "review", "baseline_commit": "commit",
            "source_fingerprint": "fingerprint", "plan_hash": "plan", "diff_hash": None}
+
+
+def expected_test(task_id="F001"):
+    return NEW_TEST.replace("[case]", f"[{task_id} regression]")
 
 
 def sample_result(binding, verdict="APPROVED", changes=None):
@@ -51,25 +54,38 @@ class FakeProviders:
     def invoke(self, role, model, prompt, cwd, schema):
         binding = json.loads(re.search(r"Echo these exact JSON identity fields: (.+)", prompt).group(1))
         stage = binding["stage"]
+        task_id = binding["task_id"]
         self.calls.append((stage, role, cwd))
-        if self.barrier and stage == "rereview":
+        if self.barrier and stage in {"review", "rereview"}:
             self.barrier.wait(timeout=3)
         if self.write_snapshot:
             (cwd / "AGENTS.md").write_text("unexpected mutation")
         verdict = "APPROVED" if stage in {"review", "rereview", "final-review"} else "DELIVERED"
         changes = None
-        if stage == "tests":
+        extra = {}
+        if stage == "refine":
+            extra["report"] = "# " + task_id + " · canonical\n\n" + "\n".join(
+                f"## {heading}\n\nRelevant evidence or explicit scope.\n" for heading in HEADINGS)
+            extra["refinement"] = {
+                "outcome": "ready", "risk": "normal", "pipeline": "standard", "verification": "red",
+                "paths": [PROD_PATH, TEST_PATH], "test_files": [TEST_PATH],
+                "implementation_files": [PROD_PATH], "findings": ["P.kt:1 existing behavior"],
+                "red_suite": "pkg.T",
+            }
+        elif stage == "tests":
             assert (cwd / TEST_PATH).read_text() == OLD_TEST
             assert (cwd / PROD_PATH).read_text() == "dirty original\n"
-            changes = [{"path": TEST_PATH, "content": NEW_TEST}]
+            assertion = expected_test(task_id).split("    companion object {")[0].split("class T {\n")[1]
+            changes = [{"path": TEST_PATH, "before": "    companion object {\n",
+                        "after": assertion + "    companion object {\n"}]
         elif stage in {"implement", "correct"}:
-            assert (cwd / TEST_PATH).read_text() == NEW_TEST
-            changes = [{"path": PROD_PATH, "content": stage + "\n"}]
+            assert (cwd / TEST_PATH).read_text() == expected_test(task_id)
+            changes = [{"path": PROD_PATH, "before": (cwd / PROD_PATH).read_text(), "after": stage + "\n"}]
         tag = (stage, role)
         status = self.outcomes.get(tag)
         if isinstance(status, Exception):
             raise status
-        result = sample_result(binding, status or verdict, changes)
+        result = {**sample_result(binding, status or verdict, changes), **extra}
         return AgentResult(ProcessResult(["fake"], 0, 0.01, "", ""), result,
                            self.observed_model or model["model"], {}, "fake-session")
 
@@ -82,13 +98,13 @@ class FakeQuality:
         self.calls = []
 
     def red(self, task, workspace, evidence):
-        assert (workspace / TEST_PATH).read_text() == NEW_TEST
+        assert (workspace / TEST_PATH).read_text() == expected_test(task["id"])
         assert (workspace / PROD_PATH).read_text() == "dirty original\n"
         self.calls.append("red")
         return [{"gate": "RED", "passed": self.red_pass, "tests": 2}]
 
     def green(self, task, workspace, evidence, before, edited):
-        assert (workspace / TEST_PATH).read_text() == NEW_TEST
+        assert (workspace / TEST_PATH).read_text() == expected_test(task["id"])
         assert (before / PROD_PATH).read_text() == "dirty original\n"
         self.calls.append("green")
         result = self.green_queue.pop(0) if self.green_queue else False
@@ -98,30 +114,27 @@ class FakeQuality:
 
 class ConfigAndAdaptersTest(unittest.TestCase):
     def test_toml_and_role_override(self):
-        self.assertEqual(profile(CFG, "standard", "developer")["effort"], "medium")
-        self.assertEqual(profile(CFG, "medium-implementation", "developer")["effort"], "medium")
-        self.assertEqual(profile(CFG, "standard", "architect")["provider"], "claude")
-        self.assertEqual(profile(CFG, "standard", "tester")["model"], "gemini-4-carbon-medium")
+        self.assertEqual(profile(CFG, "developer")["effort"], "medium")
+        self.assertEqual(profile(CFG, "architect")["provider"], "claude")
+        self.assertEqual(profile(CFG, "tester")["model"], "gemini-4-carbon-medium")
 
     def test_new_work_has_two_pipelines_and_a_role_has_one_model_in_both(self):
-        self.assertEqual(offered(CFG), ["fast", "standard"])
-        self.assertEqual({name for name, pipeline in CFG["pipelines"].items() if pipeline.get("retired")},
-                         {"security", "deep", "medium-implementation"})
-        for role in CFG["roles"]:
-            self.assertEqual(profile(CFG, "fast", role), profile(CFG, "standard", role), role)
-        for name in offered(CFG):
+        self.assertEqual(sorted(CFG["pipelines"]), ["fast", "standard"])
+        for name in CFG["pipelines"]:
             self.assertEqual(set(CFG["pipelines"][name]) - {"workflow", "independence", "plan"}, set(), name)
 
     def test_a_pipeline_cannot_carry_a_model_and_personal_settings_cannot_add_a_pipeline(self):
         original = (ROOT / ".ai-factory/factory.toml").read_text()
         refused = [
             (original + '\n[pipelines.fast.overrides.developer]\neffort = "high"\n', "",
-             "Pipeline fast cannot set a provider, model or effort"),
+             "Unsupported pipeline setting in fast"),
             (original, '[pipelines.standard.overrides.developer]\nmodel = "gpt-6.2-sol"\n',
-             "Pipeline standard cannot set a provider, model or effort"),
-            (original, '[pipelines.medium]\nindependence = "session"\n', "Unknown pipeline in factory.local.toml: medium"),
+             "Invalid local pipeline override"),
+            (original, '[pipelines.medium]\nindependence = "session"\n',
+             r"Remove \[pipelines\.medium\] from factory\.local\.toml: that pipeline no longer exists\."),
             (original.replace('default_pipeline = "standard"', 'default_pipeline = "security"'), "",
-             "Unknown or retired default pipeline"),
+             "Unknown default pipeline"),
+            (original + "\n[tasks]\n", "", r"Remove \[tasks\] from factory\.toml"),
         ]
         for shared, personal, message in refused:
             with self.subTest(message=message), tempfile.TemporaryDirectory() as folder:
@@ -134,7 +147,27 @@ class ConfigAndAdaptersTest(unittest.TestCase):
             (Path(folder) / "factory.toml").write_text(original)
             (Path(folder) / "factory.local.toml").write_text('[roles.developer]\neffort = "high"\n')
             cfg = load_config(Path(folder) / "factory.toml")
-            self.assertEqual([profile(cfg, name, "developer")["effort"] for name in offered(cfg)], ["high", "high"])
+            self.assertEqual(profile(cfg, "developer")["effort"], "high")
+
+    def test_removed_local_pipeline_or_role_names_the_section_to_delete(self):
+        original = (ROOT / ".ai-factory/factory.toml").read_text()
+        stale_sections = [
+            ('[pipelines.security]\nindependence = "session"\n',
+             "Remove [pipelines.security] from factory.local.toml: that pipeline no longer exists."),
+            ('[pipelines.deep]\nindependence = "session"\n',
+             "Remove [pipelines.deep] from factory.local.toml: that pipeline no longer exists."),
+            ('[pipelines.medium-implementation]\nindependence = "session"\n',
+             "Remove [pipelines.medium-implementation] from factory.local.toml: that pipeline no longer exists."),
+            ('[roles.release_manager]\nprovider = "claude"\nmodel = "claude-opus-5-5"\n',
+             "Remove [roles.release_manager] from factory.local.toml: that role no longer exists."),
+        ]
+        for personal, expected in stale_sections:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as folder:
+                (Path(folder) / "factory.toml").write_text(original)
+                (Path(folder) / "factory.local.toml").write_text(personal)
+                with self.assertRaises(Blocked) as caught:
+                    load_config(Path(folder) / "factory.toml")
+                self.assertEqual(str(caught.exception), expected)
 
     def test_invalid_configuration(self):
         original = (ROOT / ".ai-factory/factory.toml").read_text()
@@ -153,9 +186,9 @@ class ConfigAndAdaptersTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             schema = Path(folder) / "schema.json"
             schema.write_text(json.dumps(SCHEMA))
-            a = CodexProvider().command("codex", ["exec"], profile(CFG, "standard", "planner"), schema)
-            b = ClaudeProvider().command("claude", ["-p"], profile(CFG, "standard", "architect"), schema)
-            c = AntigravityProvider().command("agy", [], profile(CFG, "standard", "tester"), schema)
+            a = CodexProvider().command("codex", ["exec"], profile(CFG, "planner"), schema)
+            b = ClaudeProvider().command("claude", ["-p"], profile(CFG, "architect"), schema)
+            c = AntigravityProvider().command("agy", [], profile(CFG, "tester"), schema)
             for argv in (a, b, c):
                 self.assertTrue(all(isinstance(arg, str) for arg in argv))
                 self.assertFalse(any("skip-permission" in arg or "fallback-model" in arg for arg in argv))
@@ -239,18 +272,19 @@ class ConfigAndAdaptersTest(unittest.TestCase):
 
 class VerificationTest(unittest.TestCase):
     def test_valid_expected_red_from_surefire(self):
+        task = {"red_suite": "pkg.T", "red_marker": "[F001 regression]"}
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "TEST-pkg.T.xml"
             path.write_text('<testsuite name="pkg.T" tests="2" failures="1" errors="0" skipped="0">'
                             '<testcase name="existing"/><testcase name="new"><failure '
-                            'type="org.opentest4j.AssertionFailedError" message="[case] expected"/></testcase></testsuite>')
+                            'type="org.opentest4j.AssertionFailedError" message="[F001 regression] expected"/></testcase></testsuite>')
             counts, failures = surefire([path])
         process = ProcessResult([], 1, 0, "There are test failures\nBUILD FAILURE", "")
-        self.assertTrue(expected_red(process, counts, failures, TASK))
-        self.assertFalse(expected_red(ProcessResult([], 1, 0, "Compilation failure", ""), counts, failures, TASK))
-        self.assertFalse(expected_red(process, {**counts, "errors": 1}, failures, TASK))
-        self.assertFalse(expected_red(process, counts, [{**failures[0], "message": "unrelated"}], TASK))
-        self.assertFalse(expected_red(ProcessResult([], 0, 0, process.stdout, ""), counts, failures, TASK))
+        self.assertTrue(expected_red(process, counts, failures, task))
+        self.assertFalse(expected_red(ProcessResult([], 1, 0, "Compilation failure", ""), counts, failures, task))
+        self.assertFalse(expected_red(process, {**counts, "errors": 1}, failures, task))
+        self.assertFalse(expected_red(process, counts, [{**failures[0], "message": "unrelated"}], task))
+        self.assertFalse(expected_red(ProcessResult([], 0, 0, process.stdout, ""), counts, failures, task))
         self.assertFalse(passed(ProcessResult([], 0, 0, "", ""), dict(tests=0, failures=0, errors=0, skipped=0)))
 
     def test_green_gate_packs_before_consumers_and_reports_missing_java(self):
@@ -357,26 +391,39 @@ class WorkflowTest(unittest.TestCase):
         # Only the public factory files, so the suite behaves the same in a clean checkout.
         shutil.copytree(ROOT / ".ai-factory", self.root / ".ai-factory",
                         ignore=shutil.ignore_patterns("local", "runs", "factory.local.toml"))
-        (self.root / TASK["directory"]).mkdir(parents=True)
-        (self.root / TASK["directory"] / "TASK.md").write_text("# Synthetic task\n")
         self.providers = FakeProviders()
         self.quality = FakeQuality()
         self.cfg = copy.deepcopy(CFG)
-        self.state_path = self.root / ".ai-factory/local/T-1"
-        self.flow = self.load()
+        self.state_path = self.root / ".ai-factory/local/F001"
+        self._flow = None
+
+    @property
+    def flow(self):
+        if self._flow is None:
+            self._flow = self.load()
+        return self._flow
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root)
 
     def load(self):
-        state = State(self.state_path, TASK)
-        return Workflow(self.root, self.cfg, TASK, state, self.providers, self.quality)
+        if "F001" not in self.cfg["tasks"]:
+            key, created = register(self.root, self.cfg, "Keep path encoding stable", "bug", "P1", [])
+            self.assertEqual((key, created), ("F001", True))
+            load_tasks(self.root, self.cfg)
+        task = self.cfg["tasks"]["F001"]
+        state = State(self.state_path, task)
+        return Workflow(self.root, self.cfg, task, state, self.providers, self.quality)
 
     def confirm(self, kind, binding):
         return True
 
+    def refined(self):
+        self.flow.refine()
+        self.assertEqual(self.flow.data["stage"], "REFINED")
+
     def reviewed(self):
-        self.flow.prepare()
+        self.refined()
         self.flow.approve("baseline", self.confirm)
         self.flow.advance()
         self.assertEqual(self.flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
@@ -385,7 +432,7 @@ class WorkflowTest(unittest.TestCase):
         before = identity(self.root, self.cfg)
         self.providers.barrier = Barrier(2)
         self.reviewed()
-        roles = [(role, cwd) for stage, role, cwd in self.providers.calls if stage == "rereview"]
+        roles = [(role, cwd) for stage, role, cwd in self.providers.calls if stage == "review"]
         self.assertEqual({r[0] for r in roles}, {"tester", "architect"})
         self.assertNotEqual(roles[0][1], roles[1][1])
         self.assertFalse(self.flow.approve("plan", lambda *_: False))
@@ -410,9 +457,12 @@ class WorkflowTest(unittest.TestCase):
             self.flow.approve("plan", self.confirm)
         with self.assertRaisesRegex(Blocked, "Invalid transition"):
             self.flow.state.move("IMPLEMENTATION", "skip approvals")
-        with self.assertRaisesRegex(Blocked, "Approve the baseline"):
+        with self.assertRaisesRegex(Blocked, "Run refine before planning"):
             self.flow.advance()
         self.assertEqual(self.providers.calls, [])
+        self.refined()
+        with self.assertRaisesRegex(Blocked, "Approve the baseline"):
+            self.flow.advance()
 
     def test_failed_red_does_not_invoke_implementation(self):
         self.reviewed()
@@ -434,7 +484,8 @@ class WorkflowTest(unittest.TestCase):
             result = old_invoke(role, model, prompt, cwd, schema)
             if result.data["stage"] == "correct":
                 corrections += 1
-                result.data["changes"][0]["content"] = f"correct-{corrections}\n"
+                result.data["changes"] = [{"path": PROD_PATH, "before": (cwd / PROD_PATH).read_text(),
+                                           "after": f"correct-{corrections}\n"}]
             return result
 
         self.providers.invoke = different_correction
@@ -442,7 +493,7 @@ class WorkflowTest(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, "Correction limit"):
             self.flow.advance()
         self.assertEqual(corrections, 2)
-        self.assertEqual(self.flow.data["edits"][TEST_PATH], NEW_TEST)
+        self.assertEqual(self.flow.data["edits"][TEST_PATH], expected_test("F001"))
 
     def test_final_review_requires_correction_and_retest(self):
         self.reviewed()
@@ -480,7 +531,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.flow.data["reviews"], {})
         self.assertEqual(self.flow.data["stage"], "BLOCKED")
         self.assertTrue(self.flow.approve("baseline", self.confirm))
-        self.assertEqual(self.flow.data["stage"], "BACKLOG")
+        self.assertEqual(self.flow.data["stage"], "REFINED")
         self.assertTrue(self.flow.has_approval("baseline"))
 
     def test_tampered_plan_and_final_diff_block_approval(self):
@@ -498,7 +549,7 @@ class WorkflowTest(unittest.TestCase):
             self.flow.approve("final", self.confirm)
 
     def test_snapshot_modification_detected_and_original_untouched(self):
-        self.flow.prepare()
+        self.refined()
         self.flow.approve("baseline", self.confirm)
         self.providers.write_snapshot = True
         with self.assertRaisesRegex(Blocked, "Agent wrote"):
@@ -506,27 +557,28 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual((self.root / "AGENTS.md").read_text(), "fixture\n")
 
     def test_model_mismatch_stops_without_fallback(self):
-        self.flow.prepare()
+        self.refined()
         self.flow.approve("baseline", self.confirm)
+        calls_before = len(self.providers.calls)
         self.providers.observed_model = "unapproved-alternative"
         with self.assertRaisesRegex(Blocked, "different model"):
             self.flow.advance()
-        self.assertEqual(len(self.providers.calls), 1)
+        self.assertEqual(len(self.providers.calls), calls_before + 1)
 
     def test_resume_keeps_successful_independent_review(self):
         self.cfg["factory"]["parallel_reviews"] = False
-        self.flow.prepare()
+        self.refined()
         self.flow.approve("baseline", self.confirm)
-        self.providers.outcomes[("rereview", "tester")] = ProcessFailure("quota", "fake")
+        self.providers.outcomes[("review", "tester")] = ProcessFailure("quota", "fake")
         with self.assertRaisesRegex(ProcessFailure, "quota"):
             self.flow.advance()
         self.flow.state.move("BLOCKED", "quota")
         resumed = self.load()
         resumed.state.move(resumed.data["resume_stage"], "resume")
-        del self.providers.outcomes[("rereview", "tester")]
+        del self.providers.outcomes[("review", "tester")]
         resumed.advance()
         self.assertEqual(resumed.data["stage"], "PLAN_APPROVAL_REQUIRED")
-        self.assertEqual(sum((stage, role) == ("rereview", "architect")
+        self.assertEqual(sum((stage, role) == ("review", "architect")
                              for stage, role, _ in self.providers.calls), 1)
 
     def test_lock_excludes_other_controller(self):
@@ -539,59 +591,13 @@ class WorkflowTest(unittest.TestCase):
     def test_preserves_existing_tests_and_rejects_writer_scope(self):
         self.reviewed()
         self.flow.approve("plan", self.confirm)
-        broken = {"changes": [{"path": TEST_PATH, "content": NEW_TEST.replace("class T", "class Changed")}]}
-        with self.assertRaisesRegex(Blocked, "preserved"):
+        broken = {"changes": [{"path": TEST_PATH, "content": expected_test("F001").replace("class T", "class Changed")}]}
+        with self.assertRaisesRegex(Blocked, "only add lines"):
             self.flow.apply(broken, tests=True)
         from_test = sample_result({**BASE_ID, "stage": "tests"}, "DELIVERED",
                                   [{"path": PROD_PATH, "content": "bad"}])
         with self.assertRaisesRegex(Blocked, "scope"):
             validate_result(from_test, {**BASE_ID, "stage": "tests"}, "tests", [TEST_PATH])
-
-    def synthetic_pilot(self):
-        baseline = identity(self.root, self.cfg)
-        directory = self.root / TASK["directory"]
-        task = copy.deepcopy(TASK)
-        pin = {"commit": baseline["commit"], "fingerprint": baseline["fingerprint"]}
-        (directory / "PLAN.md").write_text("Synthetic original plan")
-        for key, file in (("task", "TASK.md"), ("plan", "PLAN.md")):
-            pin[key] = sha((directory / file).read_bytes())
-        provenance = " ".join(pin[k] for k in ("commit", "fingerprint", "task", "plan"))
-        for key, file, text in (
-            ("handover", "HANDOVER.md", provenance),
-            ("architecture_review", "ARCHITECTURE-REVIEW.md", provenance + "\n## Verdict\n**CHANGES_REQUIRED**"),
-            ("test_plan", "TEST-PLAN.md", provenance + "\n### Verdict\n**APPROVED**"),
-        ):
-            (directory / file).write_text(text)
-            pin[key] = sha(text.encode())
-        revised = " ".join((provenance, pin["architecture_review"], pin["test_plan"]))
-        (directory / "CONSOLIDATED-PLAN.md").write_text(revised)
-        pin["consolidated"] = sha(revised.encode())
-        (directory / "IMPLEMENTATION-HANDOVER.md").write_text(pin["consolidated"])
-        pin["implementation_handover"] = sha(pin["consolidated"].encode())
-        task["phase1"] = pin
-        return task, baseline
-
-    def test_phase1_artifacts_verified_without_dispatch(self):
-        task, baseline = self.synthetic_pilot()
-        texts = phase1(self.root, task, baseline)
-        self.assertEqual(sha(texts["consolidated"].encode()), task["phase1"]["consolidated"])
-        state = State(self.state_path, task)
-        flow = Workflow(self.root, self.cfg, task, state, self.providers, self.quality)
-        flow.prepare()
-        self.assertEqual(flow.data["stage"], "PLAN_REVIEW")
-        self.assertEqual(flow.data["review_round"], "rereview")
-        self.assertEqual(flow.data["reviews"], {})
-        self.assertEqual(flow.data["approvals"], {})
-        self.assertFalse(self.providers.calls)
-        flow.advance()
-        self.assertEqual([call[0] for call in self.providers.calls], ["rereview", "rereview"])
-        self.assertEqual(flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
-
-    def test_pilot_invalid_hash_refused(self):
-        task, baseline = self.synthetic_pilot()
-        task["phase1"]["test_plan"] = "wrong"
-        with self.assertRaisesRegex(Blocked, "hash mismatch"):
-            phase1(self.root, task, baseline)
 
 
 if __name__ == "__main__":

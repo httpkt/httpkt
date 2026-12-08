@@ -225,8 +225,6 @@ These are two separate settings. A **pipeline** is the steps a task goes through
 
 The refinement recommends one per task from the risk it finds, and `./factory refine ID --pipeline fast|standard` is your choice. The scope approval shows the pipeline and every model call it plans. The security review follows the task's risk, which that approval binds, so there is no security pipeline to choose.
 
-`security`, `deep` and `medium-implementation` are retired. They take no new work and stay in [factory.toml](factory.toml) only so that a task already on one of them runs as it was approved.
-
 ### Provider, model and effort per role
 
 ```sh
