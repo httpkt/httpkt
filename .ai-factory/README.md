@@ -249,6 +249,36 @@ A pipeline may explicitly choose `independence = "session"` to use fewer provide
 
 Provider scope and availability are verified with their official CLI capabilities where exposed. API keys, alternate gateways and paid fallback are excluded. Model names and provider billing choices never fall back silently. [Cost policy](policies/cost.md)
 
+## Measuring Factory versions
+
+`report ID --json` has a `benchmark` object, and `report ID` has a matching "Measurements" section. They show:
+
+- **Code:** the task's base commit and the engine, a digest of the controller code recorded with each model call. Calls made before the engine was recorded have none.
+- **Time:** active time, summed model time, the current approval wait and the total time spent at extra-call questions. Time between terminal sessions, including the wait for scope, plan and final approvals, is not measured.
+- **Model calls:** actual calls per stage and role, failed attempts included. Reused results and build checks are listed separately and never count as calls. Corrections are counted on their own.
+- **Tokens:** usage per provider, as reported. Thinking is shown as part of the output, never added to it. Input, cache reads and cache writes are kept apart. Cache reads count per call, not as unique tokens. Each provider shows how many of its calls reported usage.
+- **Files:** the unique files of the final candidate diff, by production, tests, documentation and other.
+
+A value that was never recorded is `null` in JSON and "not measured" in the text. Active time is never rebuilt from timestamps or from the summed model time. `report` saves `REPORT.md` and checks the task first. For a historical task, read its `state.json` and `*/result.json` instead.
+
+### Comparing two versions (M1B, not run yet)
+
+Historical runs, read from their saved state. None has active time or an engine, so they show cost, not speed:
+
+| Scenario | Pipeline | Calls | Model time | Files (prod / test / docs) |
+| --- | --- | ---: | ---: | --- |
+| F005, small Fast feature | fast | 9 | 431.55 s | 2 / 1 / 3 |
+| F006, known compatibility break | standard | 15 | 1754.344 s | 2 / 1 / 1 |
+| F007, repair of that break | standard | 9 | 1302.418 s | 2 / 2 / 2 |
+
+- **Small Fast feature (like F005):** one module, no plan stage. Expected: tests and change in one pass, GREEN, final review approves. Evidence: the new regression test in the module's test suite and a passing GREEN.
+- **Known compatibility break (like F006):** new final methods on `HttpException` can collide with an existing user subclass. Expected: a reviewer or a test finds the collision before final approval. Evidence: a review finding or a failing compatibility test. That test belongs in httpkt, not in the Factory suite.
+- **Repair (like F007):** expected: RED shows the subclass compatibility test failing, then GREEN after the fix.
+
+Each comparison holds everything fixed except the variable under test: the same base commit and specification per scenario, a fresh task state per run, the same providers, models and effort levels, and the same cache conditions. For the same cache conditions, start each run at least an hour after the previous one, or alternate the order of the versions. Record each run with `report ID --json` and compare the engine fields first.
+
+Start with a pilot: the Fast scenario once per version. That is 2 task runs and about 8 to 18 model calls. Cap it at 20 calls. The full plan has three scenarios, two versions and two repetitions. That is 12 task runs. At historical rates it is about 132 model calls and 3.9 hours of summed model time, and at least 72 calls when no stage has to run twice (4 per Fast run, 7 per standard run). M1B needs the owner's separate approval. Historical numbers alone do not show that a version is faster.
+
 ## Where things are
 
 | Path | Content | In Git |

@@ -22,7 +22,7 @@ from unittest.mock import patch
 import test_factory as legacy
 import test_resilience as resilience
 import factory
-from httpkt_factory import onboarding, rules, views, worktree
+from httpkt_factory import metrics, onboarding, rules, views, worktree
 from httpkt_factory.core import Blocked, FactoryError, State, identity, load_config
 from httpkt_factory.intake import load_tasks
 from httpkt_factory.display import Display, find_tool, install_hint, project_commands, settings, viewer_commands
@@ -1054,6 +1054,159 @@ class TimingTest(unittest.TestCase):
             timing = read_timing(data, None)
         self.assertEqual((timing["activity"], timing["active_seconds"]), ("idle", 12))
 
+    def test_extra_call_waits_add_up_apart_from_active_time(self):
+        state = self.state()
+        timer = TaskTimer(state)
+
+        def waiting(seconds, answer=True):
+            def confirm():
+                self.clock += seconds
+                self.wall += seconds
+                return answer
+            return confirm
+
+        with timer.work():
+            self.clock += 5
+            self.assertTrue(timer.confirm_extra_calls(waiting(120)))
+            self.clock += 3
+            self.assertFalse(timer.confirm_extra_calls(waiting(30, answer=False)))
+        timing = self.state().data["timing"]
+        self.assertEqual((timing["active_seconds"], timing["extra_call_wait_seconds"]), (8, 150))
+        # The time after a no, until somebody runs the task again, lies between terminal sessions.
+        self.wall += 3600
+        with TaskTimer(self.state()).work():
+            self.clock += 2
+        self.assertEqual(self.state().data["timing"]["extra_call_wait_seconds"], 150)
+
+    def test_a_timing_saved_before_waits_were_counted_never_claims_a_known_total(self):
+        state = self.state()
+        state.data["timing"] = {"active_seconds": 4.0}
+        state.save()
+        timer = TaskTimer(self.state())
+
+        def confirm():
+            self.wall += 60
+            return True
+
+        with timer.work():
+            self.clock += 1
+            timer.confirm_extra_calls(confirm)
+        timing = self.state().data["timing"]
+        self.assertEqual(timing["active_seconds"], 5)
+        self.assertNotIn("extra_call_wait_seconds", timing, "an unknown earlier total stays unknown")
+
+
+def run(stage, role, provider, seconds, usage=None, *, failed=False, engine=None, started="2026-01-01T00:00:00+00:00"):
+    record = {"stage": stage, "role": role, "slot": role, "provider": provider, "requested_model": "m", "model": "m",
+              "seconds": seconds, "usage": usage if usage is not None else {}, "started_at": started}
+    if failed:
+        record["failure"] = "boom"
+    else:
+        record["verdict"] = "APPROVED" if "review" in stage else "DELIVERED"
+    if engine:
+        record["engine"] = engine
+    return record
+
+
+CLAUDE_USAGE = {"input_tokens": 10, "cache_creation_input_tokens": 200, "cache_read_input_tokens": 3000,
+                "output_tokens": 400, "output_tokens_details": {"thinking_tokens": 150}, "service_tier": "standard"}
+GEMINI_USAGE = {"input_tokens": 5000, "output_tokens": 600, "thinking_tokens": 250, "cache_read_tokens": 7000,
+                "total_tokens": 5600}
+CODEX_USAGE = {"input_tokens": 900, "cached_input_tokens": 800, "output_tokens": 70, "reasoning_output_tokens": 30}
+PRODUCTION, TEST, DOCUMENT = "m/src/main/kotlin/A.kt", "m/src/test/kotlin/ATest.kt", "README.md"
+
+
+def file_diff(*paths):
+    return "".join(f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n" for path in paths)
+
+
+class BenchmarkTest(unittest.TestCase):
+    """The measurements behind report --json: computed from saved state alone, never estimated."""
+
+    def data(self, runs=(), **extra):
+        return {"task_id": "T1", "pipeline": "fast", "stage": "COMPLETED", "baseline": {"commit": "c0ffee"},
+                "runs": list(runs), "corrections": 0, "events": [], "approvals": {}, **extra}
+
+    def measure(self, data, timing=None, found=None):
+        return metrics.benchmark(data, timing or {"active_seconds": None, "approval_wait_seconds": None}, found)
+
+    def test_parallel_reviews_add_up_as_model_work_while_active_time_counts_once(self):
+        both = [run("review", "architect", "claude", 8.25), run("review", "tester", "gemini", 9.5)]
+        result = self.measure(self.data(both), {"active_seconds": 10.0, "approval_wait_seconds": None})
+        self.assertEqual((result["time"]["active_seconds"], result["time"]["model_seconds"]), (10.0, 17.75))
+        self.assertEqual(result["calls"]["steps"], [
+            {"stage": "review", "role": "architect", "calls": 1, "failed": 0, "seconds": 8.25},
+            {"stage": "review", "role": "tester", "calls": 1, "failed": 0, "seconds": 9.5}])
+
+    def test_failed_attempts_count_as_calls_and_reused_results_do_not(self):
+        runs = [run("implement", "developer", "claude", 38.5, failed=True), run("implement", "developer", "claude", 39.25),
+                run("correct", "developer", "claude", 16.0)]
+        result = self.measure(self.data(runs, reused=["correct", "check:green"], corrections=1, red_corrections=2))
+        self.assertEqual({key: result["calls"][key] for key in
+                          ("total", "failed", "reused_results", "reused_checks", "corrections", "test_corrections")},
+                         {"total": 3, "failed": 1, "reused_results": 1, "reused_checks": 1, "corrections": 1,
+                          "test_corrections": 2})
+        self.assertEqual(result["calls"]["steps"][0],
+                         {"stage": "implement", "role": "developer", "calls": 2, "failed": 1, "seconds": 77.75})
+        self.assertEqual(result["time"]["model_seconds"], 93.75)
+
+    def test_tokens_are_read_per_provider_format_and_never_summed_across_kinds(self):
+        runs = [run("plan", "planner", "claude", 1, CLAUDE_USAGE), run("review", "architect", "claude", 1, {}, failed=True),
+                run("review", "tester", "gemini", 1, GEMINI_USAGE), run("tests", "test_writer", "codex", 1, CODEX_USAGE)]
+        tokens = self.measure(self.data(runs))["tokens"]
+        self.assertEqual(tokens["claude"], {"calls": 2, "calls_with_usage": 1, "input": 10, "output": 400,
+                                            "thinking": 150, "cache_read": 3000, "cache_write": 200})
+        self.assertEqual(tokens["gemini"], {"calls": 1, "calls_with_usage": 1, "input": 5000, "output": 600,
+                                            "thinking": 250, "cache_read": 7000, "cache_write": None})
+        self.assertEqual(tokens["codex"], {"calls": 1, "calls_with_usage": 1, "input": 900, "output": 70,
+                                           "thinking": 30, "cache_read": 800, "cache_write": None})
+
+    def test_a_reported_zero_is_zero_and_a_missing_field_is_unknown(self):
+        runs = [run("plan", "planner", "claude", 1, {"input_tokens": 0, "output_tokens": 0, "usage_note": "x"}),
+                run("tests", "test_writer", "gemini", 1, {"service_tier": "standard"})]
+        tokens = self.measure(self.data(runs))["tokens"]
+        self.assertEqual((tokens["claude"]["input"], tokens["claude"]["thinking"], tokens["claude"]["calls_with_usage"]),
+                         (0, None, 1))
+        self.assertEqual(tokens["gemini"], {"calls": 1, "calls_with_usage": 0, "input": None, "output": None,
+                                            "thinking": None, "cache_read": None, "cache_write": None})
+
+    def test_files_are_the_unique_files_of_the_final_candidate_by_kind(self):
+        diff = file_diff(PRODUCTION, "m/src/main/kotlin/B.kt", TEST, DOCUMENT, "docs/notes.md", "pom.xml")
+        result = self.measure(self.data(edits={PRODUCTION: "", "planned/but/unchanged.kt": ""}),
+                              found={"verified": True, "diff": diff})
+        self.assertEqual(result["files"], {
+            "verified": True, "production": 2, "test": 1, "documentation": 2, "other": 1,
+            "paths": {"production": [PRODUCTION, "m/src/main/kotlin/B.kt"], "test": [TEST],
+                      "documentation": ["README.md", "docs/notes.md"], "other": ["pom.xml"]}})
+        self.assertIsNone(self.measure(self.data())["files"], "no candidate yet")
+
+    def test_old_state_keeps_unknown_measurements_unknown(self):
+        data = self.data([run("plan", "planner", "claude", 2.0)])
+        result = self.measure(data)
+        self.assertEqual(result["time"], {"active_seconds": None, "model_seconds": 2.0, "approval_wait_seconds": None,
+                                          "extra_call_wait_seconds": None})
+        self.assertEqual(result["code"], {"task_base": "c0ffee", "engine": None, "runs_with_engine": 0})
+        text = "\n".join(metrics.benchmark_lines(result))
+        self.assertIn("not measured", text)
+        self.assertNotIn("M0", text)
+
+    def test_the_engine_is_named_only_by_runs_that_recorded_it(self):
+        runs = [run("plan", "planner", "claude", 1, engine="aaa"), run("review", "tester", "gemini", 1),
+                run("tests", "test_writer", "gemini", 1, engine="bbb")]
+        data = self.data(runs, timing={"active_seconds": 3.0, "extra_call_wait_seconds": 0.0})
+        result = self.measure(data, {"active_seconds": 3.0, "approval_wait_seconds": None})
+        self.assertEqual(result["code"], {"task_base": "c0ffee", "engine": ["aaa", "bbb"], "runs_with_engine": 2})
+        self.assertEqual(result["time"]["extra_call_wait_seconds"], 0.0, "a known zero stays zero")
+
+    def test_measuring_is_stable_and_never_changes_the_state(self):
+        runs = [run("plan", "planner", "claude", 1, CLAUDE_USAGE), run("review", "tester", "gemini", 2, GEMINI_USAGE)]
+        data = self.data(runs, reused=["plan"], edits={PRODUCTION: "x"})
+        before = json.dumps(data, sort_keys=True)
+        found = {"verified": False, "diff": file_diff(PRODUCTION)}
+        first, second = self.measure(data, found=found), self.measure(data, found=found)
+        self.assertEqual(json.dumps(first, sort_keys=True), json.dumps(second, sort_keys=True))
+        self.assertEqual(json.dumps(data, sort_keys=True), before)
+
 
 class StatusTest(Presentation):
     def test_live_status_reads_new_model_results_without_writing_state(self):
@@ -1238,6 +1391,24 @@ class CandidateTest(Presentation):
         verbose = self.ok("report", "F001", "--verbose")
         self.assertIn("## Technical details", verbose)
         self.assertIsNotNone(HASH.search(verbose))
+
+    def test_report_measures_the_run_with_the_engine_that_made_its_calls(self):
+        self.completed()
+        state = self.state()
+        first = json.loads(self.ok("report", "F001", "--json"))["benchmark"]
+        self.assertEqual(json.loads(self.ok("report", "F001", "--json"))["benchmark"], first)
+        self.assertEqual(first["calls"]["total"], len(state["runs"]))
+        self.assertEqual(first["code"], {"task_base": state["baseline"]["commit"], "engine": [metrics.engine_identity()],
+                                         "runs_with_engine": len(state["runs"])})
+        self.assertEqual({kind: first["files"][kind] for kind in ("production", "test", "documentation", "other")},
+                         {"production": 1, "test": 1, "documentation": 0, "other": 0})
+        self.assertTrue(first["files"]["verified"])
+        self.assertIsInstance(first["time"]["active_seconds"], float)
+        self.assertIsNotNone(first["time"]["extra_call_wait_seconds"], "a new task counts its waits from the start")
+        self.assertEqual(sum(item["calls"] for item in first["tokens"].values()), len(state["runs"]))
+        self.assertFalse(any(item["calls_with_usage"] for item in first["tokens"].values()),
+                         "the fake agents report no usage")
+        self.assertIn("## Measurements", self.ok("report", "F001"))
 
 
 class CleanOutputTest(Presentation):
