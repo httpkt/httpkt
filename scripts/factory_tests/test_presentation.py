@@ -221,9 +221,14 @@ class Presentation(resilience.Fixture):
         self.models = {"start": True, "extra": True, "authorize": False}
         self.model_questions = []
 
-    def cli(self, *argv, screen=None):
+    def consented(self, cfg, args):
+        """The fake agents with the consents this command has. Here: subscription use, as in most tests."""
         self.providers.subscription = True
-        build = lambda root, cfg, task, state, args: Workflow(root, cfg, task, state, self.providers, self.gates)
+        return self.providers
+
+    def cli(self, *argv, screen=None):
+        build = lambda root, cfg, task, state, args: Workflow(root, cfg, task, state, self.consented(cfg, args),
+                                                              self.gates)
 
         def confirm(kind, binding, summary=None, commit=None):
             self.asked.append((kind, binding, summary))
@@ -1235,9 +1240,9 @@ class StatusTest(Presentation):
         status = self.ok("status")
         for expected in ("F001 · Keep path encoding stable", "Registered, not refined yet", "standard · bug · P1",
                          "Next model  refiner: codex / gpt-6.2-sol", "Now         Refine",
-                         "./factory refine F001 --subscription-only"):
-            self.assertIn(expected, status)
-        self.assertNotIn("--authorize-claude", status, "refinement runs on Codex here")
+                         "./factory setup\n", "./factory refine F001\n"):
+            self.assertIn(expected, status + "\n")
+        self.assertNotIn("--subscription-only", status, "setup saves the consent; Next no longer adds flags")
         self.assertIsNone(HASH.search(status))
         self.assertNotIn("\x1b", status)
         self.ok("refine", "F001")
@@ -1255,15 +1260,22 @@ class StatusTest(Presentation):
         status = self.ok("status", "F001")
         self.assertIn("Specification approved, ready to plan", status)
         self.assertIn("Done        Refine, Scope approval", status)
-        self.assertIn("./factory run F001 --subscription-only --authorize-claude", status,
-                      "Claude reviews in the shared defaults, so the pasted command must authorize it")
+        self.assertIn("First give this project your consent: ./factory setup.", status)
+        self.assertIn("./factory run F001\n", status + "\n")
+        self.assertNotIn("--authorize-claude", status)
 
-    def test_confirmed_subscription_and_a_chosen_provider_shorten_the_command(self):
-        (self.root / ".ai-factory/factory.local.toml").write_text(
-            "[factory]\nsubscription_confirmed = true\n" + resilience.SESSION_MODE)
+    def test_setup_comes_first_until_every_consent_the_next_call_needs_is_saved(self):
+        local = self.root / ".ai-factory/factory.local.toml"
+        local.write_text("[factory]\nsubscription_confirmed = true\n" + resilience.SESSION_MODE)
         self.refined()
         self.ok("approve", "F001")
-        self.assertIn("./factory run F001 --authorize-claude\n", self.ok("status", "F001") + "\n")
+        status = self.ok("status", "F001")
+        self.assertIn("./factory setup\n", status, "Claude reviews the plan and is not authorized yet")
+        local.write_text("[factory]\nsubscription_confirmed = true\nclaude_authorized = true\n"
+                         + resilience.SESSION_MODE)
+        status = self.ok("status", "F001")
+        self.assertNotIn("./factory setup", status)
+        self.assertIn("./factory run F001\n", status + "\n")
         self.ok("run", "F001", "--provider", "claude", "--non-interactive")
         status = self.ok("status", "F001")
         self.assertIn("Plan reviewed, waiting for your approval", status)
@@ -1273,7 +1285,7 @@ class StatusTest(Presentation):
     def test_a_new_task_is_followed_by_its_next_command(self):
         output = self.ok("new", "feature", "Support HTTP HEAD requests")
         self.assertIn("F001 · registered", output)
-        self.assertIn("  ./factory refine F001 --subscription-only", output)
+        self.assertIn("  ./factory setup\n  ./factory refine F001\n", output + "\n")
 
     def test_list_is_generated_from_the_tasks_with_open_work_first(self):
         self.assertIn("No tasks yet", self.ok("list"))
@@ -1289,8 +1301,8 @@ class StatusTest(Presentation):
         output = self.run_until_codex_quota()
         for expected in ("Blocked at: Implementation", "Stopped     developer: quota",
                          "nothing switches to paid usage",
-                         "./factory resume F001 --provider claude --subscription-only",
-                         "./factory resume F001 --provider gemini --subscription-only"):
+                         "./factory setup\n", "./factory resume F001 --provider claude\n",
+                         "./factory resume F001 --provider gemini\n"):
             self.assertIn(expected, output)
         self.assertNotIn("--provider codex", output)
         self.assertIn("./factory resume F001 --provider claude", self.ok("status", "F001"))
@@ -1436,7 +1448,7 @@ class CleanOutputTest(Presentation):
                 self.assertEqual(self.err.getvalue(), "")
         self.assertEqual(tools.commands, [], "--json never starts a presentation tool, even on a terminal")
         status = json.loads(self.ok("status", "F002", "--json"))["tasks"][0]
-        self.assertEqual(status["next"]["commands"], ["./factory refine F002 --subscription-only"])
+        self.assertEqual(status["next"]["commands"], ["./factory setup", "./factory refine F002"])
         self.assertEqual((status["now"], status["needs_approval"]), ("Refine", None))
         self.assertIn("source_fingerprint", status["technical"])
 
@@ -1457,7 +1469,7 @@ class CleanOutputTest(Presentation):
         found = {"python": "3.12.0", "required": {"git": "/usr/bin/git"}, "providers": {}, "build": {"mvn": None, "java": {}},
                  "recommended": {"glow": None, "delta": None, "bat": None, "rg": None}, "install_hint": None,
                  "local_configuration": False, "pipelines": ["fast", "standard"], "subscription_confirmed": False,
-                 "display_problems": [], "credential_names_excluded": []}
+                 "claude_authorized": False, "display_problems": [], "credential_names_excluded": []}
         with patch("factory.survey", return_value=found):
             for argv in (("list",), ("status",), ("status", "F001", "--verbose"), ("show", "F001"),
                          ("show", "F001", "--plan"), ("diff", "F001"), ("diff", "F001", "--stat"),
@@ -1488,7 +1500,7 @@ def machine(providers=("codex", "claude", "gemini"), tools=("glow", "delta", "ba
                             "rg": None},
             "install_hint": install_hint([n for n in ("glow", "delta", "bat") if n not in tools], Tools("brew").which),
             "local_configuration": local, "pipelines": ["fast", "standard"], "subscription_confirmed": False,
-            "display_problems": [],
+            "claude_authorized": False, "display_problems": [],
             "credential_names_excluded": []}
 
 
@@ -1508,6 +1520,106 @@ class OnboardingTest(Presentation):
             code = onboarding.setup(self.root, self.base.cfg, ask=ask if answers else None, run=run,
                                     which=Tools("brew").which if brew else Tools().which, out=said.append)
         return code, "\n".join(said), ran
+
+    PERSONAL = ("# Personal factory settings for this machine. Gitignored.\n"
+                "# Reviews on Codex while the Claude limit is low.  <- the owner's own note\n"
+                "[factory]\ninteractive = true  # ask me\ncontext_budget_bytes = 30000\n\n"
+                '[quality.jdk_homes]\n"21" = "/opt/jdk-21"\n\n'
+                '[providers.gemini]\nexecutable = "agy"\n\n'
+                '[roles.test_writer]\nmodel = "gemini-4-hydrogen-medium"\n\n'
+                + resilience.SESSION_MODE + '\n[display]\ndiff_viewer = "intellij"\nworktree = "on"\n')
+
+    def consents(self):
+        return {name: load_config(self.root / ".ai-factory/factory.toml")["factory"].get(name, False)
+                for name in onboarding.CONSENTS}
+
+    def test_setup_adds_missing_consents_to_existing_settings_and_keeps_every_other_line(self):
+        local = self.root / onboarding.LOCAL_FILE
+        local.write_text(self.PERSONAL)
+        local.chmod(0o640)
+        _, said, _ = self.setup_with(machine(local=True), ["y", "y"])
+        self.assertIn("subscription_confirmed: no · claude_authorized: no", said, "what is saved now is shown first")
+        self.assertIn("Saving in .ai-factory/factory.local.toml: subscription_confirmed = true, "
+                      "claude_authorized = true", said, "and what will be saved, before it is")
+        self.assertEqual(self.consents(), {"subscription_confirmed": True, "claude_authorized": True})
+        text = local.read_text()
+        for line in self.PERSONAL.splitlines():
+            self.assertIn(line, text.splitlines(), "every setting and comment is kept")
+        self.assertEqual(len(text.splitlines()), len(self.PERSONAL.splitlines()) + 2, "only the two lines are added")
+        self.assertEqual(local.stat().st_mode & 0o777, 0o640, "the file keeps its permissions")
+
+    def test_enter_never_gives_a_consent_and_never_takes_one_back(self):
+        local = self.root / onboarding.LOCAL_FILE
+        local.write_text(self.PERSONAL)
+        self.setup_with(machine(local=True), ["", ""])
+        self.assertEqual(local.read_text(), self.PERSONAL)
+        local.write_text(onboarding.with_consents(self.PERSONAL, dict.fromkeys(onboarding.CONSENTS, True)))
+        before = local.read_text()
+        _, said, _ = self.setup_with(machine(local=True), ["", ""])
+        self.assertIn("Take back the confirmation", said)
+        self.assertIn("Revoke Factory's permission to use your Claude subscription", said)
+        self.assertEqual(local.read_text(), before)
+
+    def test_setup_takes_back_a_consent_and_changes_only_that_line(self):
+        local = self.root / onboarding.LOCAL_FILE
+        local.write_text(onboarding.with_consents(self.PERSONAL, dict.fromkeys(onboarding.CONSENTS, True)))
+        before = local.read_text()
+        self.setup_with(machine(local=True), ["n", "y"])
+        self.assertEqual(self.consents(), {"subscription_confirmed": True, "claude_authorized": False})
+        self.assertEqual(local.read_text(), before.replace("claude_authorized = true", "claude_authorized = false"))
+
+    def test_setup_run_again_with_the_same_answers_writes_nothing(self):
+        local = self.root / onboarding.LOCAL_FILE
+        local.write_text(self.PERSONAL)
+        self.setup_with(machine(local=True), ["y", "y"])
+        after, written = local.read_text(), local.stat().st_mtime_ns
+        _, said, _ = self.setup_with(machine(local=True), ["n", "n"])  # no to taking either back
+        self.assertIn("Consents unchanged. Nothing was written.", said)
+        self.assertEqual((local.read_text(), local.stat().st_mtime_ns), (after, written))
+
+    def test_a_failed_write_leaves_the_old_file_as_it_was(self):
+        local = self.root / onboarding.LOCAL_FILE
+        local.write_text(self.PERSONAL)
+        with patch("httpkt_factory.core.os.replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.setup_with(machine(local=True), ["y", "y"])
+        self.assertEqual(local.read_text(), self.PERSONAL)
+        self.assertEqual([path.name for path in local.parent.iterdir() if path.name.startswith(local.name)],
+                         [local.name], "no temporary file is left behind")
+
+    def test_settings_that_would_not_load_are_never_written(self):
+        local = self.root / onboarding.LOCAL_FILE
+        local.write_text(self.PERSONAL)
+        with self.assertRaises(FactoryError):
+            onboarding.save_local(self.root, self.PERSONAL,
+                                  onboarding.with_setting(self.PERSONAL, "factory", "claude_authorized", 1))
+        self.assertEqual(local.read_text(), self.PERSONAL)
+
+    def test_a_file_changed_meanwhile_is_not_overwritten_with_what_was_read(self):
+        local = self.root / onboarding.LOCAL_FILE
+        local.write_text(self.PERSONAL)
+        local.write_text(self.PERSONAL + "# changed in another terminal\n")
+        with self.assertRaisesRegex(Blocked, "changed while this command ran"):
+            onboarding.save_local(self.root, self.PERSONAL,
+                                  onboarding.with_consents(self.PERSONAL, {"claude_authorized": True}))
+        self.assertTrue(local.read_text().endswith("# changed in another terminal\n"))
+
+    def test_a_symlinked_personal_file_is_never_followed(self):
+        outside = Path(tempfile.mkdtemp()) / "elsewhere.toml"
+        self.addCleanup(shutil.rmtree, outside.parent)
+        outside.write_text(self.PERSONAL)
+        (self.root / onboarding.LOCAL_FILE).symlink_to(outside)
+        with self.assertRaises(FactoryError):
+            onboarding.save_local(self.root, self.PERSONAL,
+                                  onboarding.with_consents(self.PERSONAL, {"claude_authorized": True}))
+        self.assertEqual(outside.read_text(), self.PERSONAL)
+
+    def test_claude_is_asked_about_only_when_a_role_runs_on_it(self):
+        local = self.root / onboarding.LOCAL_FILE
+        local.write_text(onboarding.local_configuration(self.base.cfg, ["codex", "gemini"])[0])
+        _, said, _ = self.setup_with(machine(local=True), ["y"])
+        self.assertNotIn("Claude subscription", said)
+        self.assertEqual(self.consents(), {"subscription_confirmed": True, "claude_authorized": False})
 
     def test_doctor_separates_required_from_recommended_and_names_the_install_command(self):
         text = onboarding.doctor_text(self.root, machine(providers=("claude",), tools=("glow",)))
@@ -1538,13 +1650,15 @@ class OnboardingTest(Presentation):
 
     def test_a_single_provider_setup_is_written_only_after_a_yes_and_loads_cleanly(self):
         local = self.root / onboarding.LOCAL_FILE
-        _, said, _ = self.setup_with(machine(providers=("claude",)), ["", "y", "n"])
+        # Answers: providers (Enter: all signed-in ones), subscription use, Claude, write the file.
+        _, said, _ = self.setup_with(machine(providers=("claude",)), ["", "y", "y", "n"])
         self.assertIn("Nothing was written.", said)
         self.assertFalse(local.exists())
-        _, said, _ = self.setup_with(machine(providers=("claude",)), ["", "y", "y"])
+        _, said, _ = self.setup_with(machine(providers=("claude",)), ["", "y", "y", "y"])
         self.assertIn("Review independence is reduced to separate sessions", said)
         cfg = load_config(self.root / ".ai-factory/factory.toml")
         self.assertTrue(cfg["factory"]["subscription_confirmed"])
+        self.assertTrue(cfg["factory"]["claude_authorized"])
         for name in cfg["pipelines"]:
             self.assertEqual(cfg["pipelines"][name]["independence"], "session")
             for role in cfg["roles"]:
@@ -1553,22 +1667,24 @@ class OnboardingTest(Presentation):
         self.assertNotRegex(local.read_text(), r"(?i)token\s*=|key\s*=|/Users/|/home/")
 
     def test_subscription_use_is_never_confirmed_without_an_explicit_yes(self):
-        _, said, _ = self.setup_with(machine(providers=("claude", "gemini")), ["claude, gemini", "", "y"])
+        _, said, _ = self.setup_with(machine(providers=("claude", "gemini")), ["claude, gemini", "", "", "y"])
         text = (self.root / onboarding.LOCAL_FILE).read_text()
         self.assertNotIn("subscription_confirmed", text)
+        self.assertNotIn("claude_authorized", text)
         self.assertIn("add --subscription-only to each live command", said)
-        self.assertFalse(load_config(self.root / ".ai-factory/factory.toml")["factory"].get("subscription_confirmed", False))
+        saved = load_config(self.root / ".ai-factory/factory.toml")["factory"]
+        self.assertFalse(saved.get("subscription_confirmed", False) or saved.get("claude_authorized", False))
 
     def test_all_providers_and_no_confirmation_need_no_personal_file(self):
         _, said, _ = self.setup_with(machine(), ["", "n"])
         self.assertIn("No personal settings are needed", said)
         self.assertFalse((self.root / onboarding.LOCAL_FILE).exists())
 
-    def test_existing_personal_settings_are_never_rewritten(self):
+    def test_existing_personal_settings_are_not_rewritten_when_no_consent_changes(self):
         local = self.root / onboarding.LOCAL_FILE
         local.write_text(resilience.SESSION_MODE)
         _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["n"])
-        self.assertIn("exists and is left unchanged", said)
+        self.assertIn("Consents unchanged. Nothing was written.", said)
         self.assertEqual(local.read_text(), resilience.SESSION_MODE)
 
     def test_an_unknown_provider_answer_writes_nothing(self):
@@ -1579,28 +1695,30 @@ class OnboardingTest(Presentation):
     def test_setup_asks_where_to_review_and_adds_only_that_line_to_existing_settings(self):
         local = self.root / onboarding.LOCAL_FILE
         local.write_text(resilience.SESSION_MODE)
-        _, said, _ = self.setup_with(machine(providers=("claude",), local=True), [""])
+        # The first two answers are the consents (Enter keeps them as they are), the third the review place.
+        _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["", "", ""])
         self.assertIn("Where do you want to review a candidate's changes? terminal, intellij, vscode, manual [terminal]",
                       said)
         self.assertEqual(local.read_text(), resilience.SESSION_MODE, "Enter keeps the terminal and writes nothing")
-        _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["emacs"])
+        _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["", "", "emacs"])
         self.assertIn("Kept the terminal.", said)
         self.assertEqual(local.read_text(), resilience.SESSION_MODE)
-        _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["IntelliJ"])
+        _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["", "", "IntelliJ"])
         self.assertIn("Diff viewer: intellij · IntelliJ IDEA.", said)
         self.assertEqual(local.read_text(), resilience.SESSION_MODE + '\n[display]\ndiff_viewer = "intellij"\n')
         self.assertEqual(load_config(self.root / ".ai-factory/factory.toml")["display"]["diff_viewer"], "intellij")
-        _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["vscode"])
+        _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["", "", "vscode"])
         self.assertNotIn("Where do you want to review", said, "a choice already made is not asked for again")
 
     def test_display_tools_are_installed_only_after_a_yes(self):
         found = machine(tools=("glow",), local=True)
-        _, said, ran = self.setup_with(found, ["n"])
+        (self.root / onboarding.LOCAL_FILE).write_text(resilience.SESSION_MODE)
+        _, said, ran = self.setup_with(found, ["", "", "n"])
         self.assertEqual(ran, [])
         self.assertIn("brew install git-delta bat", said)
-        _, said, ran = self.setup_with(found, ["y"])
+        _, said, ran = self.setup_with(found, ["", "", "y"])
         self.assertEqual(ran, [["brew", "install", "git-delta", "bat"]])
-        _, said, ran = self.setup_with(found, ["y"], brew=False)
+        _, said, ran = self.setup_with(found, ["", "", "y"], brew=False)
         self.assertEqual(ran, [], "without Homebrew the command is only shown")
 
 

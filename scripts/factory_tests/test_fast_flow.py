@@ -141,13 +141,14 @@ class OneCommandTest(FastFlow):
         self.ok("new", "bug", "Keep path encoding stable")
         self.ok("refine", "F001")
         self.providers.seen.clear()
-        code, _ = self.cli("run", "F001")
+        code, output = self.cli("run", "F001")
         self.assertEqual((code, self.asked, self.stages()), (1, [], []), "said before the scope is approved")
         (kind, question), = self.model_questions
         self.assertEqual(kind, "authorize")
         self.assertIn("Claude is the model for code_reviewer. Your yes authorizes this Claude account", question)
-        self.assertIn("Nothing was approved and no model was called.", self.err.getvalue())
-        self.assertRegex(self.err.getvalue(), r"\./factory run F001 .*--authorize-claude", "the flag still works")
+        self.assertIn("Nothing was approved.", output)
+        self.assertIn("No model call was started.", output)
+        self.assertIn("Run:\n  ./factory setup\n\nThen:\n  ./factory run F001\n", output)
         self.assertNotIn("model_calls", self.state())
         self.assertFalse(self.providers.claude)
 

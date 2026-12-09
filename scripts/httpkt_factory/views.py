@@ -170,10 +170,11 @@ def calls_text(calls):
 
 
 def live_flags(flow, provider=None):
-    """The flags a live command needs on this machine, so the printed command can be pasted as it is.
+    """The one-command flags a live command would need here: the consents ./factory setup has not saved.
 
     With `provider`, the command itself names the provider for the remaining stages (--provider), which
-    for Claude is also its authorization.
+    for Claude is also its authorization. A provider remembered for the task is not: it never takes the
+    place of a consent that was not given or was taken back.
     """
     flags = []
     if not flow.cfg["factory"].get("subscription_confirmed", False):
@@ -188,14 +189,23 @@ def live_flags(flow, provider=None):
         roles.append("security_reviewer")
     if stage in {"BACKLOG", "REFINING"}:
         roles = ["refiner"]
-    chosen = (flow.data.get("provider_override") or {}).get("provider")
-    if chosen != "claude" and any(item["provider"] == "claude" for item in models(flow, roles)):
+    if (not flow.cfg["factory"].get("claude_authorized", False)
+            and any(item["provider"] == "claude" for item in models(flow, roles))):
         flags.append("--authorize-claude")
     return flags
 
 
+SETUP = "./factory setup"
+LIVE = {"refine", "plan", "review-plan", "run", "resume"}
+
+
 def command(flow, verb, *extra, live=False):
-    return " ".join(["./factory", verb, flow.task["id"], *extra, *(live_flags(flow) if live else [])])
+    """A command for this task. live: it calls a model, so in an automatic run it goes on automatically.
+
+    Consents are never added as flags: ./factory setup saves them once (next_step puts it first when needed).
+    """
+    more = getattr(flow, "auto_flags", None) if live else None
+    return " ".join(["./factory", verb, flow.task["id"], *extra, *(more() if more else [])])
 
 
 def stopped_reason(data, attention=None):
@@ -211,7 +221,18 @@ def stopped_reason(data, attention=None):
 
 
 def next_step(flow, attention=None):
-    """What the owner does next: one sentence and the exact commands, most useful first."""
+    """What the owner does next: one sentence and the exact commands, most useful first.
+
+    A command that calls a model comes after ./factory setup while this project lacks a consent it needs.
+    """
+    step = following(flow, attention)
+    if live_flags(flow) and any(item.split()[1] in LIVE for item in step["commands"]):
+        step = {"text": step["text"] + " First give this project your consent: ./factory setup.",
+                "commands": [SETUP, *step["commands"]]}
+    return step
+
+
+def following(flow, attention):
     data = flow.data
     stage = data["stage"]
     if is_drift(data, attention):
@@ -226,8 +247,7 @@ def next_step(flow, attention=None):
                         key=lambda run: run.get("finished_at", ""), default={})
             others = [name for name in sorted(flow.cfg["providers"]) if name != spent.get("provider")]
             return {"text": "The provider ran out of quota. Continue on another signed-in provider.",
-                    "commands": [" ".join(["./factory resume", flow.task["id"], "--provider", name,
-                                           *live_flags(flow, name)]) for name in others]}
+                    "commands": [command(flow, "resume", "--provider", name, live=True) for name in others]}
         text = ("Continue from the saved checkpoint." if stage in {"PAUSED", "CANCELLED"}
                 else "Fix what stopped it, then continue from the saved checkpoint.")
         return {"text": text, "commands": [command(flow, "resume", live=True)]}

@@ -4,12 +4,14 @@ The real CLI runs here with fake agents and fake build checks, and with nobody a
 proved: that no question is asked, that every approval is stored as automatic with the command, that the
 run ends in a local commit and never in a merge, and each case where it stops with nothing approved.
 """
+import json
 import unittest
 
 import test_factory as legacy
 import test_fast_flow as fast
 import factory
-from httpkt_factory.core import Blocked
+from httpkt_factory.core import Blocked, load_config
+import test_resilience as resilience
 
 NEW = ("new", "bug", "Keep path encoding stable", "--auto")
 TYPED = "./factory new bug 'Keep path encoding stable' --auto"
@@ -86,18 +88,20 @@ class StopsForAPersonTest(AutoRun):
         self.assertEqual(self.questions, [], "it stops; it does not ask")
         return output
 
-    def test_claude_needs_the_flag_because_nobody_is_asked(self):
+    def test_claude_needs_the_projects_consent_because_nobody_is_asked(self):
         self.providers.claude = False
         output = self.stopped(*NEW, stage="BACKLOG")
         self.assertEqual(self.stages(), [], "no model was called")
-        self.assertIn("add --authorize-claude to the command", output)
+        self.assertIn("[FACTORY] Factory setup required", output)
+        self.assertIn("Run:\n  ./factory setup", output)
+        self.assertIn("No model call was started.", output)
 
     def test_a_run_says_the_same_before_the_scope_is_approved(self):
         self.registered()
         self.providers.claude = False
         output = self.stopped("run", "F001", "--auto")
         self.assertEqual(self.stages(), [])
-        self.assertRegex(output, r"\./factory run F001 --auto .*--authorize-claude")
+        self.assertIn("Then:\n  ./factory run F001 --auto\n", output)
 
     def test_a_specification_that_is_not_ready(self):
         self.providers.detail.update(outcome="needs_clarification")
@@ -197,3 +201,177 @@ class WithinTheLimitTest(AutoRun):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+LOCAL = ".ai-factory/factory.local.toml"
+BOTH = "[factory]\nsubscription_confirmed = true\nclaude_authorized = true\n"
+WITHOUT_CLAUDE = "".join(f'[roles.{role}]\nprovider = "codex"\nmodel = "gpt-6.2-sol"\n'
+                         for role in ("architect", "security_reviewer", "code_reviewer"))
+
+
+class ConsentTest(AutoRun):
+    """The consents setup saves, as each command sees them: from its flags or from factory.local.toml, nothing else.
+
+    The fake agents refuse a call the real ones would refuse, so a command that reached a model without the
+    consent it needs fails here as it would at the CLI.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.refused = []
+        accept = self.providers.invoke
+
+        def invoke(role, model, prompt, cwd, schema):
+            if not self.providers.subscription or (model["provider"] == "claude" and not self.providers.claude):
+                self.refused.append(role)
+                raise Blocked("the real provider refuses a call without consent")
+            return accept(role, model, prompt, cwd, schema)
+
+        self.providers.invoke = invoke
+
+    def consented(self, cfg, args):
+        self.providers.subscription, self.providers.claude = factory.permissions(cfg, args)
+        return self.providers
+
+    def local(self, text=None):
+        path = self.root / LOCAL
+        if text is not None:
+            path.write_text(text + resilience.SESSION_MODE)
+        return path.read_bytes() if path.exists() else None
+
+    def stopped_for_setup(self, *argv, stage):
+        code, output = self.auto(*argv)
+        self.assertEqual((code, self.state()["stage"] if self.state_file().exists() else None),
+                         (factory.STOPPED if "--auto" in argv else code, stage), output)
+        self.assertIn("[FACTORY] Factory setup required", output)
+        self.assertIn("Run:\n  ./factory setup\n", output)
+        self.assertIn("No model call was started.", output)
+        self.assertEqual((self.stages(), self.refused), ([], []))
+        return output
+
+    def refined(self):
+        """A refined Fast task. Refinement runs on Codex, so the subscription flag is all it needs."""
+        self.ok("new", "bug", "Keep path encoding stable")
+        self.ok("refine", "F001", "--subscription-only")
+        self.providers.seen.clear()
+
+    def state_file(self):
+        return self.root / ".ai-factory/local/F001/state.json"
+
+    def test_without_personal_settings_nothing_is_consented(self):
+        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        self.assertEqual(factory.permissions(cfg, object()), (False, False))
+        output = self.stopped_for_setup(*NEW, stage=None)  # registered, with no task state yet
+        self.assertIn(f"Then:\n  {TYPED}\n", output)
+
+    def test_with_both_consents_saved_the_sentence_becomes_a_commit_without_flags(self):
+        self.local(BOTH)
+        code, output = self.auto(*NEW)
+        self.assertEqual((code, self.state()["stage"], self.committed()), (0, "COMPLETED", True), output)
+        self.assertIn(("final-review", "claude"), [(stage, provider) for stage, provider, _ in self.providers.seen])
+        self.assertEqual(self.refused, [])
+
+    def test_saved_consents_serve_every_live_command(self):
+        self.local(BOTH)
+        for argv in (("new", "Support HTTP HEAD requests", "--auto", "--max-calls", "6"),
+                     ("new", "feature", "Support HTTP OPTIONS requests", "--auto")):
+            with self.subTest(argv=argv):
+                code, output = self.auto(*argv)
+                self.assertEqual(code, 0, output)
+        self.providers.detail.update(risk="normal", pipeline="standard")
+        self.ok("new", "bug", "Keep query encoding stable")
+        key = "F003"
+        self.ok("refine", key)
+        self.ok("approve", key)
+        self.ok("plan", key)
+        self.ok("review-plan", key)
+        self.assertEqual(json.loads((self.root / f".ai-factory/local/{key}/state.json").read_text())["stage"],
+                         "PLAN_APPROVAL_REQUIRED")
+        self.assertIn(("review", "claude"), [(stage, provider) for stage, provider, _ in self.providers.seen])
+        self.assertEqual(self.refused, [])
+
+    def test_a_subscription_consent_alone_is_enough_where_no_role_runs_on_claude(self):
+        self.local("[factory]\nsubscription_confirmed = true\n" + WITHOUT_CLAUDE)
+        code, output = self.auto(*NEW)
+        self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
+        self.assertNotIn("claude", {provider for _, provider, _ in self.providers.seen})
+        self.assertFalse(self.providers.claude)
+
+    def test_without_the_claude_consent_a_claude_call_is_never_started(self):
+        self.local("[factory]\nsubscription_confirmed = true\n")
+        self.refined()
+        output = self.stopped_for_setup("run", "F001", "--auto", stage="REFINED")
+        self.assertIn("Claude is configured for code_reviewer, but this project has no saved authorization", output)
+        self.assertIn("Then:\n  ./factory run F001 --auto\n", output)
+        self.assertEqual(self.state()["approvals"], {}, "the checkpoint is kept and nothing is approved")
+
+    def test_a_task_taken_up_again_stops_before_its_claude_call(self):
+        self.local("[factory]\nsubscription_confirmed = true\n")
+        self.refined()
+        self.providers.failures.append(("final-review", "claude", "quota"))
+        self.auto("run", "F001", "--auto", "--authorize-claude")
+        self.assertEqual((self.state()["stage"], self.state()["resume_stage"]), ("BLOCKED", "FINAL_REVIEW"))
+        self.providers.seen.clear()
+        output = self.stopped_for_setup("resume", "F001", "--auto", "--max-calls", "6", stage="FINAL_REVIEW")
+        self.assertIn("Then:\n  ./factory resume F001 --auto --max-calls 6\n", output, "the limit still leaves room")
+        self.assertEqual(sorted(self.state()["approvals"]), ["baseline"], "the approval is kept")
+
+    def test_one_command_flags_still_work_and_are_never_saved(self):
+        self.assertIsNone(self.local())
+        code, output = self.auto(*NEW, "--subscription-only", "--authorize-claude")
+        self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
+        self.assertIsNone(self.local(), "a flag is for one command: no personal file was written")
+        saved = self.local("[factory]\ninteractive = true\n")
+        self.auto("new", "Support HTTP HEAD requests", "--auto", "--subscription-only", "--authorize-claude")
+        self.assertEqual(self.local(), saved)
+
+    def test_the_shared_configuration_cannot_give_a_personal_consent(self):
+        shared = self.root / ".ai-factory/factory.toml"
+        for name in ("subscription_confirmed", "claude_authorized"):
+            with self.subTest(name=name):
+                original = shared.read_text()
+                try:
+                    shared.write_text(original.replace("[factory]\n", f"[factory]\n{name} = true\n", 1))
+                    with self.assertRaisesRegex(Blocked, f"Remove {name} from factory.toml"):
+                        load_config(shared)
+                    with self.assertRaisesRegex(Blocked, "consent to use a subscription is personal"):
+                        self.cli(*NEW)
+                    self.assertEqual(self.stages(), [])
+                finally:
+                    shared.write_text(original)
+
+    def test_a_consent_must_be_true_or_false(self):
+        for text in ('[factory]\nclaude_authorized = "yes"\n', "[factory]\nsubscription_confirmed = 1\n"):
+            with self.subTest(text=text):
+                self.local(text)
+                with self.assertRaises(Blocked):
+                    load_config(self.root / ".ai-factory/factory.toml")
+
+    def test_next_shows_setup_first_until_the_consents_are_saved(self):
+        self.refined()
+        self.ok("approve", "F001")
+        self.assertIn("./factory setup\n              ./factory run F001\n", self.ok("status", "F001"))
+        self.local(BOTH)
+        status = self.ok("status", "F001")
+        self.assertNotIn("./factory setup", status)
+        self.assertNotIn("--subscription-only", status)
+        self.assertNotIn("--authorize-claude", status)
+
+    def test_saved_consents_never_approve_for_the_owner(self):
+        self.local(BOTH)
+        self.terminal, self.answer = True, False  # the owner says no at the scope approval
+        self.cli("new", "bug", "Keep path encoding stable")
+        self.assertEqual((self.state()["stage"], self.state()["approvals"]), ("REFINED", {}))
+        self.assertEqual([kind for kind, _, _ in self.asked], ["baseline"], "the scope approval was still asked")
+        self.assertEqual(self.stages(), ["refine"])
+
+    def test_no_setting_turns_on_an_automatic_run(self):
+        for text in ("[factory]\nauto = true\n", "[factory]\nautomatic = true\n"):
+            with self.subTest(text=text):
+                self.local(text)
+                with self.assertRaisesRegex(Blocked, "Unsupported local factory options"):
+                    load_config(self.root / ".ai-factory/factory.toml")
+        self.local(BOTH)
+        output = self.ok("new", "bug", "Keep path encoding stable")
+        self.assertIn("F001 · registered", output)
+        self.assertEqual((self.stages(), self.asked), ([], []), "without --auto nothing ran and nothing was approved")

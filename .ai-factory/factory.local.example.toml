@@ -1,7 +1,11 @@
-# Copy to factory.local.toml. Never store tokens or account identifiers here.
-# Attest manually that existing subscriptions permit the work and overages are off.
+# Copy to factory.local.toml, or let ./factory setup write it. Never store tokens or account identifiers here.
+# Consents for this checkout. Only this file gives them; ./factory setup asks, and revokes on request.
+# subscription_confirmed: your subscriptions may be used, with paid overages and extra API spending off.
+# Check that in each provider's account settings first: a valid sign-in does not prove it.
+# claude_authorized: Factory may use your Claude subscription in this project until you set it to false.
 [factory]
 subscription_confirmed = false
+claude_authorized = false
 interactive = true
 
 # Optional defaults for this machine

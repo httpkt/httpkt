@@ -157,6 +157,14 @@ class Auto:
     typed: str                 # the command as the owner typed it
     limit: int | None = None   # --max-calls: the most model calls the task may have used when this command ends
 
+    def __post_init__(self):
+        self.asked = self.limit  # what the owner typed; the limit itself is set later when none was typed
+
+    def flags(self, flow):
+        """The flags that continue this run automatically: --auto, and --max-calls while it still leaves room."""
+        room = self.asked is not None and calls_ahead(flow) < self.asked
+        return ["--auto", *(["--max-calls", str(self.asked)] if room else [])]
+
     @property
     def actor(self):
         return f"automatic · {self.typed}"
@@ -208,6 +216,31 @@ def ask_for_more(flow):
     return ask
 
 
+def setup_required(reason, then):
+    """No model call starts without the project's consent: which one is missing, and the two commands that go on."""
+    print("\n".join(["", "[FACTORY] Factory setup required", "", reason, "", "Run:", "  ./factory setup", "",
+                     "Then:", f"  {then}", "", "No model call was started."]), flush=True)
+
+
+SUBSCRIPTION_REASON = ("This project has no saved confirmation that your subscriptions may be used, with paid "
+                       "overages and additional API spending disabled.")
+
+
+def claude_reason(roles):
+    return (f"Claude is configured for {', '.join(roles)}, but this project has no saved authorization to use "
+            "your Claude subscription.")
+
+
+def permissions(cfg, args):
+    """Subscription use and Claude use for one command: given by its flags, or saved for this project by setup.
+
+    Nothing else gives them: not the shared configuration, not a signed-in CLI, not a provider remembered for a task.
+    """
+    saved = cfg["factory"]
+    return (getattr(args, "subscription_only", False) or saved.get("subscription_confirmed", False),
+            getattr(args, "authorize_claude", False) or saved.get("claude_authorized", False))
+
+
 def claude_unauthorized(flow, calls):
     """The roles among these calls that run on Claude when this command was not allowed to use it."""
     if getattr(flow.providers, "claude", True):
@@ -217,7 +250,7 @@ def claude_unauthorized(flow, calls):
 
 def claude_note(roles, also="also "):
     return (f"Claude is the model for {', '.join(roles)}. Your yes {also}authorizes this Claude account for "
-            "this command. Nothing is saved: the next command asks again or takes --authorize-claude.")
+            "this command. Nothing is saved: ./factory setup saves it for this project.")
 
 
 def authorize_claude(flow, roles):
@@ -542,9 +575,9 @@ def build_parser():
         sub.add_argument("--depends-on", action="append", default=[])
         if name == "new":
             sub.add_argument("--subscription-only", action="store_true",
-                             help="attest that subscription usage is authorized and overages are off")
+                             help="for this command only: attest that subscription usage is authorized and overages are off (setup saves it)")
             sub.add_argument("--authorize-claude", action="store_true",
-                             help="explicitly authorize this Claude account for the invocation")
+                             help="for this command only: authorize this Claude account (setup saves it for the project)")
             sub.add_argument("--auto", action="store_true", help=AUTO_HELP)
             sub.add_argument("--max-calls", type=int, metavar="N", help=MAX_CALLS_HELP)
     for name in ("show", "diff", "worktree", "commit", "refine", "plan", "review-plan", "approve", "run", "resume",
@@ -576,9 +609,9 @@ def build_parser():
         if name in {"refine", "plan", "review-plan", "run", "resume", "run-all"}:
             sub.add_argument("--dry-run", action="store_true")
             sub.add_argument("--subscription-only", action="store_true",
-                             help="attest that subscription usage is authorized and overages are off")
+                             help="for this command only: attest that subscription usage is authorized and overages are off (setup saves it)")
             sub.add_argument("--authorize-claude", action="store_true",
-                             help="explicitly authorize this Claude account for the invocation")
+                             help="for this command only: authorize this Claude account (setup saves it for the project)")
             sub.add_argument("--retry-agent", action="store_true", help="request a fresh result instead of a cached artifact")
         if name in {"run", "resume"}:
             group = sub.add_mutually_exclusive_group()
@@ -611,9 +644,8 @@ def new_request(words):
 
 
 def flow_for(root, cfg, task, state, args):
-    providers = Providers(cfg, subscription=(getattr(args, "subscription_only", False)
-                                              or cfg["factory"].get("subscription_confirmed", False)),
-                          claude=getattr(args, "authorize_claude", False))
+    subscription, claude = permissions(cfg, args)
+    providers = Providers(cfg, subscription=subscription, claude=claude)
     providers.retry_agent = getattr(args, "retry_agent", False)
     # Dependencies the consumer tests get from others stay here between tasks, in the ignored local area.
     kept = root / cfg["factory"]["local_directory"] / "cache/consumers"
@@ -770,8 +802,7 @@ def start(root, cfg, flow, screen, args, session, typed):
     claude = claude_unauthorized(flow, likely)
     first = model_block("1 planned call before there is a specification to approve", [flow.call("refine", "refiner")])
     if auto and claude:
-        print(f"[FACTORY] Claude is the model for {', '.join(claude)}, and nobody is asked in an automatic run: "
-              "add --authorize-claude to the command. No model was called.")
+        setup_required(claude_reason(claude) + " Nobody is asked in an automatic run.", typed)
         return STOPPED
     if auto:
         print(f"[FACTORY] Automatic run · {typed}\n  {AUTO_STOPS}\n\n{first}", flush=True)
@@ -833,11 +864,12 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
         load_tasks(root, cfg)
         task = cfg["tasks"][key]
         flow = flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args)
-        if auto and not (command == "new" and flow.data["stage"] == "BACKLOG" and flow.providers.subscription):
-            print("[FACTORY] Automatic run not started: " + (
-                "the task already exists and is past its registration. Continue it with "
-                f"{views.command(flow, 'resume', '--auto')}" if flow.providers.subscription else
-                "subscription use is not confirmed. Add --subscription-only, or confirm once with ./factory setup."))
+        if auto and not flow.providers.subscription:
+            setup_required(SUBSCRIPTION_REASON, typed)
+            return STOPPED
+        if auto and not (command == "new" and flow.data["stage"] == "BACKLOG"):
+            print("[FACTORY] Automatic run not started: the task already exists and is past its registration. "
+                  f"Continue it with {views.command(flow, 'resume', '--auto')}")
             return STOPPED
         if command == "new" and flow.data["stage"] == "BACKLOG" and flow.providers.subscription and (
                 auto or (cfg["factory"].get("interactive", True) and at_terminal())):
@@ -997,9 +1029,7 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
                 describe(flow)
                 return 0
             if not flow.providers.subscription:
-                describe(flow, verbose=verbose)
-                print("\nNo model was called. A live command needs --subscription-only as shown under Next, "
-                      "or confirm once with ./factory setup.")
+                setup_required(SUBSCRIPTION_REASON, typed)
                 return STOPPED if auto else 0
             if command in {"run", "resume"}:
                 try:
@@ -1008,8 +1038,9 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
                     # A refused switch changes nothing: the task stays at its checkpoint with its approvals.
                     print(f"[FACTORY] {error}", file=sys.stderr)
                     return 1
-                # Naming Claude for this task is the owner's explicit choice of that account for it.
-                if choice and choice["provider"] == "claude":
+                # Naming Claude in this command is the owner's explicit choice of that account for it. A
+                # provider remembered from an earlier command is not: a consent taken back stays taken back.
+                if args.provider == "claude":
                     flow.providers.claude = True
             if flow.data["stage"] == "COMPLETED":
                 describe(flow, verbose=verbose)
@@ -1051,6 +1082,7 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
                     print(f"\n[FACTORY] Automatic run stopped: {unready}. Nothing was approved.")
                     return STOPPED
                 flow.more_calls = auto.more(flow)
+                flow.auto_flags = lambda: auto.flags(flow)  # Next continues automatically
             elif interactive:
                 flow.more_calls = ask_for_more(flow)
             if flow.data["stage"] == "REFINED" and not flow.has_approval("baseline"):
@@ -1060,12 +1092,16 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
                 claude = claude_unauthorized(flow, flow.planned_calls())
                 if claude and (auto or not authorize_claude(flow, claude)):
                     # Said before the scope is approved, not after two model calls have been spent on the way.
-                    print(f"[FACTORY] Claude is the model for {', '.join(claude)}, and this command was not "
-                          "given --authorize-claude. Nothing was approved and no model was called.\n"
-                          f"  {views.command(flow, command, *(['--auto'] if auto else []), live=True)}",
-                          file=sys.stderr)
+                    setup_required(claude_reason(claude) + " Nothing was approved.",
+                                   views.command(flow, command, live=True))
                     return STOPPED if auto else 1
                 if not approval_boundary(flow, verbose=verbose, screen=screen, auto=auto):
+                    return STOPPED if auto else 1
+            else:
+                # A task taken up again: the next model call is checked here, before it is counted.
+                claude = claude_unauthorized(flow, views.models(flow, views.roles_for(flow, flow.data["stage"])))
+                if claude and (auto or not interactive or not authorize_claude(flow, claude)):
+                    setup_required(claude_reason(claude), views.command(flow, command, live=True))
                     return STOPPED if auto else 1
             if command in {"plan", "review-plan"} and flow.data["stage"] in {
                     "TEST_IMPLEMENTATION", "RED_VERIFICATION", "IMPLEMENTATION", "GREEN_VERIFICATION",

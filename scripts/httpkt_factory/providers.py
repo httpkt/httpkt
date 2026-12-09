@@ -371,7 +371,18 @@ def executable_for(provider):
     return executable
 
 
+SUBSCRIPTION_MISSING = ("Factory setup required: this project has no saved confirmation that your subscriptions may be "
+                        "used with paid overages and additional API spending disabled. Run ./factory setup, or add "
+                        "--subscription-only to this one command.")
+CLAUDE_MISSING = ("Factory setup required: Claude is configured for this task, but this project has no saved "
+                  "authorization to use your Claude subscription. Run ./factory setup, or add --authorize-claude "
+                  "to this one command.")
+
+
 class Providers:
+    """The official CLIs for one command. subscription and claude: the consents this command has, from its
+    flags or from ./factory setup. A signed-in CLI alone is never taken as either."""
+
     def __init__(self, cfg, *, subscription=False, claude=False):
         self.cfg = cfg
         self.subscription = subscription
@@ -380,8 +391,8 @@ class Providers:
 
     def invoke(self, role, model, prompt, cwd, schema):
         provider = model["provider"]
-        require(self.subscription, "Use --subscription-only after verifying all account overage settings")
-        require(provider != "claude" or self.claude, "Claude requires --authorize-claude for this terminal run")
+        require(self.subscription, SUBSCRIPTION_MISSING)
+        require(provider != "claude" or self.claude, CLAUDE_MISSING)
         spec = self.cfg["providers"][provider]
         executable = executable_for(spec)
         adapter = ADAPTERS[provider]

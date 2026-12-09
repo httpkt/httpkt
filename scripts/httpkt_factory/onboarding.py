@@ -6,14 +6,15 @@ without the developer's explicit yes. Outside the policy hash.
 import json
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import tomllib
 from pathlib import Path
 
-from .core import (STAGE_ROLES, Blocked, FactoryError, assigned_role, cross_provider, independent_reviewers,
-                   load_config, profile)
+from .core import (STAGE_ROLES, Blocked, FactoryError, assigned_role, atomic_write, cross_provider,
+                   independent_reviewers, load_config, profile, require, safe_path)
 from .display import PURPOSE, TOOLS, VIEWERS, find_tool, install_hint, settings
 from .providers import ADAPTERS, credential_names, executable_for, metadata
 from .quality import java_runtimes
@@ -28,6 +29,21 @@ MINIMUM = {"codex": (0, 173, 0), "claude": (2, 1, 321), "gemini": (1, 5, 23)}
 LOCAL_FILE = ".ai-factory/factory.local.toml"
 LOCAL_HEADER = ["# Personal factory settings for this machine. Gitignored.",
                 "# Never store tokens, keys or account identifiers here."]
+# Each consent: the question that gives it and the question that takes it back. Enter answers no to both,
+# so Enter never gives a consent and never takes one away.
+CONSENTS = {
+    "subscription_confirmed": (
+        "Use your existing subscriptions for this project, with paid overages and additional API spending disabled?",
+        "Take back the confirmation that your subscriptions may be used for this project?"),
+    "claude_authorized": (
+        "Allow Factory to use your Claude subscription for this project until you revoke permission?",
+        "Revoke Factory's permission to use your Claude subscription for this project?"),
+}
+
+
+def consent_text(settings):
+    """The project's consents in one line, as setup and doctor show them."""
+    return " · ".join(f"{name}: {'yes' if settings.get(name, False) else 'no'}" for name in CONSENTS)
 
 
 def capabilities(root, cfg, name):
@@ -66,6 +82,7 @@ def survey(root, cfg, which=shutil.which):
         "local_configuration": (root / LOCAL_FILE).is_file(),
         "pipelines": sorted(cfg["pipelines"]),
         "subscription_confirmed": cfg["factory"].get("subscription_confirmed", False),
+        "claude_authorized": cfg["factory"].get("claude_authorized", False),
         "display_problems": problems,
         "credential_names_excluded": credential_names(),
     }
@@ -104,7 +121,9 @@ def doctor_text(root, found):
               f"  Personal settings: {LOCAL_FILE} " + ("(present)" if found["local_configuration"]
                                                         else "(none yet · ./factory setup creates it)"),
               "  Subscription use confirmed: " + ("yes" if found["subscription_confirmed"]
-                                                    else "no · live commands need --subscription-only")]
+                                                    else "no · ./factory setup saves it for this project"),
+              "  Claude authorized for this project: " + ("yes" if found["claude_authorized"]
+                                                            else "no · ./factory setup saves it, if Claude runs a role")]
     lines += [f"  Display setting ignored: {problem}" for problem in found["display_problems"]]
     lines += [f"  Pipelines, the steps a task goes through: {', '.join(found['pipelines'])}",
               "  Models, who runs each role (provider, model, effort), the same in every pipeline: ./factory models"]
@@ -190,7 +209,7 @@ def show_models(root, cfg, args):
     return int(failed)
 
 
-def local_configuration(cfg, usable, confirmed):
+def local_configuration(cfg, usable):
     """A personal factory.local.toml for a developer who uses only the providers in `usable`.
 
     Roles on other providers move to the first usable one with its default model. A pipeline that then
@@ -202,8 +221,6 @@ def local_configuration(cfg, usable, confirmed):
     if any(name not in usable for name in cfg["providers"]) and not model:
         raise Blocked(f"Set default_model for {target} in factory.toml first")
     lines = list(LOCAL_HEADER)
-    if confirmed:
-        lines += ["", "[factory]", "subscription_confirmed = true"]
     moved = [role for role, item in cfg["roles"].items() if item["provider"] not in usable]
     for role in moved:
         lines += ["", f"[roles.{role}]", f'provider = "{target}"', f'model = "{model}"']
@@ -225,7 +242,43 @@ def validated(root, text):
         directory = Path(temporary)
         shutil.copyfile(root / ".ai-factory/factory.toml", directory / "factory.toml")
         (directory / "factory.local.toml").write_text(text)
-        load_config(directory / "factory.toml")
+        return load_config(directory / "factory.toml")
+
+
+def save_local(root, before, text):
+    """Replace the personal settings with `text`, if they still read `before` (None: there was no file).
+
+    The new text must load with the shared configuration first. It replaces the file in one step and keeps
+    its permissions, so a refused, failed or interrupted write leaves the old file as it was. A file that
+    changed since it was read is never overwritten with what was read, and a symlink is never followed.
+    """
+    local = safe_path(root, LOCAL_FILE)
+    validated(root, text)
+    current = local.read_text() if local.exists() else None
+    require(current == before, f"{LOCAL_FILE} changed while this command ran. Nothing was written: run it again.")
+    atomic_write(local, text.encode(), stat.S_IMODE(local.stat().st_mode) if local.exists() else 0o600)
+
+
+def consent_changes(cfg, yes):
+    """The consents to save after asking about each one: only those whose answer changes what is saved.
+
+    Claude is asked about only when a role runs on Claude, or when Claude was authorized before.
+    """
+    claude = any(item["provider"] == "claude" for item in cfg["roles"].values())
+    changes = {}
+    for name, (give, take_back) in CONSENTS.items():
+        current = cfg["factory"].get(name, False)
+        if name == "claude_authorized" and not (claude or current):
+            continue
+        if yes(take_back if current else give):
+            changes[name] = not current
+    return changes
+
+
+def with_consents(text, changes):
+    for name, value in changes.items():
+        text = with_setting(text, "factory", name, value)
+    return text
 
 
 def with_setting(text, section, key, value):
@@ -272,10 +325,9 @@ def configure(root, cfg, words, out=print):
                        "Choose a pipeline for a task: ./factory refine ID --pipeline " + "|".join(pipelines)]))
         return 0
     setting, choice, command = words[0], (words[1] if len(words) > 1 else None), list(words[2:])
+    before = local.read_text() if local.is_file() else None
     if setting == "worktree" and choice in {"on", "off"} and not command:
-        text = with_setting(current, "display", "worktree", choice)
-        validated(root, text)
-        local.write_text(text)
+        save_local(root, before, with_setting(current, "display", "worktree", choice))
         out(f"IDE worktree: {choice}. Saved in {LOCAL_FILE}; no task or approval is affected."
             + ("\nFrom the next run, each task's candidate is also written to a Git worktree beside this "
                "repository. Existing worktrees stay until you remove them." if choice == "on" else
@@ -287,8 +339,7 @@ def configure(root, cfg, words, out=print):
     text = with_setting(current, "display", "diff_viewer", choice)
     if command:
         text = with_setting(text, "display", "diff_viewer_command", command)
-    validated(root, text)
-    local.write_text(text)
+    save_local(root, before, text)
     out(f"Diff viewer: {choice} · {VIEWERS[choice]}. Saved in {LOCAL_FILE}; no task or approval is affected.")
     return 0
 
@@ -301,8 +352,22 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
     yes = lambda question: ask is not None and ask(question + " [y/N] ").strip().lower() in {"y", "yes"}
     working = [name for name, item in found["providers"].items() if item["ok"]]
     local = root / LOCAL_FILE
-    if found["local_configuration"]:
-        out(f"Personal settings: {LOCAL_FILE} exists and is left unchanged.")
+    if found["local_configuration"] and ask is not None:
+        before = local.read_text()
+        out(f"Personal settings: {LOCAL_FILE} exists. Only the consents you change below are written; "
+            "every other line stays as it is.")
+        current = validated(root, before)  # what the file says now, not what this command started with
+        out("  " + consent_text(current["factory"]))
+        changes = consent_changes(current, yes)
+        if changes:
+            out("Saving in " + LOCAL_FILE + ": " + ", ".join(f"{name} = {str(value).lower()}"
+                                                            for name, value in changes.items()))
+            save_local(root, before, with_consents(before, changes))
+            out("Saved.")
+        else:
+            out("Consents unchanged. Nothing was written.")
+    elif found["local_configuration"]:
+        out(f"Personal settings: {LOCAL_FILE} exists. Run ./factory setup in a terminal to change its consents.")
     elif not working:
         out("Install and sign in to at least one of the official CLIs (codex, claude, agy), then run setup again.")
     elif ask is None:
@@ -313,9 +378,8 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         if not set(usable) <= set(working):
             out(f"Unknown or missing provider in: {answer}. Nothing was written.")
             return 1
-        confirmed = yes("Do your signed-in subscriptions permit this work, with paid overages switched off?")
-        text, reduced = local_configuration(cfg, usable, confirmed)
-        validated(root, text)
+        text, reduced = local_configuration(cfg, usable)
+        text = with_consents(text, consent_changes(validated(root, text), yes))
         if len(text.splitlines()) <= 2:
             out("The shared defaults fit this machine. No personal settings are needed.")
         else:
@@ -324,12 +388,12 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
                 out("Review independence is reduced to separate sessions on one provider in: "
                     + ", ".join(reduced) + ". Every scope approval shows this.")
             if yes(f"Write {LOCAL_FILE}?"):
-                local.write_text(text)
+                save_local(root, None, text)
                 out(f"Wrote {LOCAL_FILE}.")
             else:
                 out("Nothing was written.")
-        if not confirmed:
-            out("Without that confirmation, add --subscription-only to each live command.")
+    if ask is not None and not load_config(root / ".ai-factory/factory.toml")["factory"].get("subscription_confirmed"):
+        out("Without the subscription confirmation, add --subscription-only to each live command.")
     missing = [name for name in TOOLS if not found["recommended"][name]]
     if missing:
         hint = found["install_hint"]
@@ -346,5 +410,5 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             configure(root, cfg, ["diff-viewer", answer], out)
         elif answer and answer != "terminal":
             out("Kept the terminal. Change it later with ./factory config diff-viewer, which also takes your own command.")
-    out('\nNext: ./factory new "What you want"   ·   ./factory list')
+    out('\nNext: ./factory new "Describe your change" --auto   ·   ./factory list')
     return 0 if healthy(found) else 1

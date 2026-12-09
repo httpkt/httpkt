@@ -123,10 +123,16 @@ class ProviderSwitchTest(Fixture):
         self.assertTrue(self.providers.claude, "--provider claude authorizes Claude for the task")
 
         self.providers.claude = False
+        code, output = self.cli("resume", "F001", "--auto")
+        self.assertEqual(code, factory.STOPPED, "a remembered provider is not a consent: nobody is asked under --auto")
+        self.assertIn("[FACTORY] Factory setup required", output)
+        self.assertIn("./factory resume F001 --auto", output)
+        self.assertFalse(self.providers.claude)
+        self.assertEqual(self.state()["provider_override"], {"provider": "claude", "model": None})
         code, _ = self.cli("resume", "F001")
         self.assertEqual(code, 0)
         self.assertEqual(self.state()["stage"], "COMPLETED")
-        self.assertTrue(self.providers.claude, "the remembered choice still authorizes Claude")
+        self.assertTrue(self.providers.claude, "the owner's yes at the terminal authorized Claude for this command")
         default = legacy.CFG["providers"]["claude"]["default_model"]
         self.assertEqual([seen for seen in self.providers.seen if seen[0] == "implement"],
                          [("implement", "codex", "gpt-6.2-sol"), ("implement", "claude", default),

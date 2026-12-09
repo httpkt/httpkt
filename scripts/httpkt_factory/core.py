@@ -77,6 +77,10 @@ def write_json(path, value):
     atomic_write(path, (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode())
 
 
+# Consent to use the owner's subscriptions belongs to one checkout on one machine: only factory.local.toml gives it.
+CONSENTS = ("subscription_confirmed", "claude_authorized")
+
+
 def local_overrides(cfg, root):
     local = safe_path(root, "factory.local.toml")
     if not local.is_file():
@@ -87,7 +91,7 @@ def local_overrides(cfg, root):
             "Unsupported local configuration section")
     # Presentation only, and checked leniently where it is used: a wrong value never stops the factory.
     cfg["display"] = {**cfg.get("display", {}), **overrides.get("display", {})}
-    options = {"factory": {"subscription_confirmed", "interactive", "context_budget_bytes", "context_budgets"},
+    options = {"factory": {*CONSENTS, "interactive", "context_budget_bytes", "context_budgets"},
                "quality": {"jdk_homes"}}
     for section, keys in options.items():
         changes = overrides.get(section, {})
@@ -121,6 +125,9 @@ def load_config(path, *, include_local=True):
     require(cfg.get("schema_version") == 2, "Unsupported factory.toml schema")
     require("tasks" not in cfg, "Remove [tasks] from factory.toml: tasks are registered in .ai-factory/local/tasks.")
     cfg["tasks"] = {}
+    shared = sorted(set(CONSENTS) & set(cfg.get("factory", {})))
+    require(not shared, f"Remove {', '.join(shared)} from {path.name}: consent to use a subscription is personal "
+                        "and is given with ./factory setup in factory.local.toml.")
     if include_local:
         local_overrides(cfg, path.parent)
     budget = cfg["budget"]
@@ -137,7 +144,7 @@ def load_config(path, *, include_local=True):
             and settings["max_correction_iterations"] >= 0,
             "Invalid factory policy or correction limit")
     require(all(type(settings.get(key, default)) is bool for key, default in
-                (("interactive", True), ("subscription_confirmed", False)))
+                (("interactive", True), *((name, False) for name in CONSENTS)))
             and type(settings.get("context_budget_bytes", 10240)) is int
             and 2048 <= settings.get("context_budget_bytes", 10240) <= 100000
             and all(type(n) is int and 2048 <= n <= 100000 for n in settings.get("context_budgets", {}).values()),

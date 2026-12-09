@@ -6,9 +6,21 @@ The factory is a development tool for this repository. It is not part of the pub
 
 ## Quick start
 
-Two commands are enough to remember: `./factory new "what you want"` starts a task and asks its questions, and `./factory status` says where every task is and which command comes next. `./factory` alone lists the rest.
+Run these from the repository root:
 
-Run these from the repository root.
+```sh
+./factory setup
+```
+
+```sh
+./factory new "Describe your change" --auto
+```
+
+```sh
+./factory status
+```
+
+`setup` is needed once per checkout. `new --auto` takes the sentence to a local commit on a branch of its own and stops for you wherever a person is needed. `status` says where every task is and which command comes next. `./factory` alone lists the rest. The steps below show the same flow with every question asked.
 
 **1. Check your machine**
 
@@ -16,7 +28,7 @@ Run these from the repository root.
 ./factory setup
 ```
 
-It tells you what is installed and what is missing, and offers to write your personal settings. Nothing is installed or written without a yes.
+It tells you what is installed and what is missing, asks which signed-in providers you use, and asks for the two consents this project needs (see [Consents](#consents)). Nothing is installed or written without a yes.
 
 **2. Describe what you want**
 
@@ -34,7 +46,7 @@ At a terminal the same command then goes on, and stops at every question:
 
 That is one command and three answers. Enter or `n` at any question stops there with the task saved, and the commands under "The whole flow" continue from wherever it stopped. Without a terminal, or with `interactive = false`, `new` only registers the task as before.
 
-If Claude is one of the models, the first question says for which roles, and your yes authorizes that Claude account for this one command. Nothing is saved. Where nobody can answer, in a script or an agent's shell, `--authorize-claude` on the command does the same, and the command says when it is missing before any model is called.
+If Claude is one of the models and this project has no saved Claude authorization, the first question says for which roles, and your yes authorizes that Claude account for this one command. Nothing is saved: `./factory setup` saves it for the project. Where nobody can answer, in a script or an agent's shell, the command stops before any model is called and says to run `./factory setup`.
 
 **3. Follow the `Next` line**
 
@@ -42,7 +54,7 @@ If Claude is one of the models, the first question says for which roles, and you
 ./factory status
 ```
 
-Every command ends with a `Next` line holding the exact command to run next, including the flags this machine needs. Keep following it. The factory stops and asks whenever something needs your approval. You answer at the terminal: `y` approves, Enter or `n` declines.
+Every command ends with a `Next` line holding the exact command to run next. While this project lacks a consent that command needs, `./factory setup` comes first. Keep following it. The factory stops and asks whenever something needs your approval. You answer at the terminal: `y` approves, Enter or `n` declines.
 
 Run `./factory status ID` in a second terminal to see the current step, whether Factory is working or waiting, and the time so far. Active time covers the running pipeline, including Maven checks and model calls. It stops at approval prompts and between runs, then continues from the saved total on resume. Recorded model time sums the individual calls, so parallel calls can add up to more than the active time. Tasks from before the timer was added have active timings only for subsequent runs. The same measurements are available in `status ID --json` and in the task report.
 
@@ -86,7 +98,7 @@ It stops and leaves the task for you when:
 - no local commit can be made of the candidate;
 - the task would use more model calls than the limit. The limit is the planned calls and two more, enough for one correction and its review. `--max-calls N` sets another total.
 
-Nobody is asked in an automatic run, so if Claude is one of the models the command needs `--authorize-claude`.
+Nobody is asked in an automatic run. Without the consents the run needs it stops before any model call, keeps the task where it is and prints `./factory setup` and the command that continues. No setting turns `--auto` on: you type it on each command, and `Next` repeats it, with `--max-calls N` while that limit still leaves room.
 
 The exit code is `0` when the candidate is committed, `2` when the run stopped for you with the task saved, and `1` when the command itself failed. `./factory status` shows why it stopped and the command that continues.
 
@@ -107,7 +119,7 @@ brew install glow git-delta bat
 | `setup`, `doctor [--json]` | Check tools, providers and configuration. `setup` can create your personal settings and offers to install the display tools, each only after a yes. |
 | `list [--json]` | All tasks, one line each, generated from the task registrations and their saved state. |
 | `status [ID] [--verbose] [--json]` | Where each task is, why it stopped, what is waiting for your approval, and the exact next command. |
-| `new [KIND] "description"`, `intake FILE [--kind KIND]` | Register a feature, or with `KIND` a bug, improvement, security task, refactor or docs task. Optional `--priority P0`–`P3` and repeatable `--depends-on ID`. `intake` calls no model. At a terminal `new` goes on to the refinement, the scope approval and the run, asking before the first model call; it takes `--subscription-only` and `--authorize-claude` for that. |
+| `new [KIND] "description"`, `intake FILE [--kind KIND]` | Register a feature, or with `KIND` a bug, improvement, security task, refactor or docs task. Optional `--priority P0`–`P3` and repeatable `--depends-on ID`. `intake` calls no model. At a terminal `new` goes on to the refinement, the scope approval and the run, asking before the first model call; `--subscription-only` and `--authorize-claude` give a missing consent for that one command. |
 | `refine ID [--provider NAME] [--pipeline NAME]` | Check the request against the repository and write the canonical specification. `--pipeline` is your choice and replaces the refiner's recommendation; the risk rule applies to what you chose. |
 | `show ID [--plan] [--verbose] [--json]` | The task's status and its specification, or with `--plan` the current plan. |
 | `approve ID [--baseline] [--verbose]` | Explain what is being approved and why, then ask. `y`, `yes` or `approve` typed at the terminal approves; Enter, `n` and anything else decline. |
@@ -217,9 +229,27 @@ A changed source file in scope, a changed specification, a changed policy, instr
 
 ## Personal settings
 
-`./factory setup` asks which signed-in providers you use and writes `factory.local.toml` (gitignored) after showing it to you. With fewer than three providers it moves the other roles to one you have and switches the affected pipelines to separate review sessions, which it says plainly and every scope approval repeats. It never rewrites an existing file: choosing a diff viewer, there or with `./factory config`, sets that one line and keeps every other. [factory.local.example.toml](factory.local.example.toml) shows the same settings for editing by hand: executable paths, models per role, JDK homes.
+`./factory setup` asks which signed-in providers you use and writes `factory.local.toml` (gitignored) after showing it to you. With fewer than three providers it moves the other roles to one you have and switches the affected pipelines to separate review sessions, which it says plainly and every scope approval repeats. It never regenerates an existing file: a consent, or a diff viewer chosen there or with `./factory config`, sets that one line and keeps every other line and comment. The new file is checked before it replaces the old one in a single step, with its permissions kept, and a file that changed meanwhile or is a symlink is left alone. [factory.local.example.toml](factory.local.example.toml) shows the same settings for editing by hand: executable paths, models per role, JDK homes.
 
-Subscription use is confirmed either once in that file (`subscription_confirmed = true`, which `setup` writes only after an explicit yes) or per command with `--subscription-only`. Claude additionally needs your yes to the question that names it at the terminal, `--authorize-claude`, or `--provider claude` for the task. The `Next` line already contains the flags that apply. No local setting grants employer-account authorization, and no token or account identifier belongs in any factory file.
+### Consents
+
+Two consents in `factory.local.toml` let model calls start in this checkout:
+
+```toml
+[factory]
+subscription_confirmed = true   # your subscriptions may be used, with paid overages and extra API spending off
+claude_authorized = true        # Factory may use your Claude subscription, until you revoke it
+```
+
+`setup` asks for each one, Claude only when a role runs on Claude, and saves only an explicit `y`. Enter never gives a consent and never takes one away. Run `setup` again to see them: for a consent that is saved it asks whether to revoke it, and `y` writes `false`. Both are `false` when missing. Only this personal file gives them: `factory.toml`, a task, a prompt or a model's result cannot, and the factory refuses a shared `factory.toml` that tries.
+
+`--subscription-only` and `--authorize-claude` still give a missing consent for one command, and save nothing. So does your yes to the question that names Claude at the terminal, and `--provider claude` typed on a command. A provider remembered for a task from an earlier `--provider` is not a consent: once revoked, Claude is not called until you consent again.
+
+A consent is not an approval. The scope, the plan and the final candidate are still approved by you, or by `--auto` on the command you typed, and nothing is merged, pushed or released for you.
+
+### What the factory can and cannot check
+
+The consent is your statement, not something the factory can verify. A program cannot read a provider's billing settings: a valid CLI sign-in does not prove that paid overages, extra credits or on-demand spending are off. Check them in each provider's account or workspace settings before you consent, and again when your plan changes. No local setting grants employer-account authorization, and no token or account identifier belongs in any factory file.
 
 ### Display
 
