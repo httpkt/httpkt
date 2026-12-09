@@ -32,6 +32,14 @@ class Unauthorized(Blocked):
     """A model call the owner has not said yes to. Nothing started, and the task waits at its checkpoint."""
 
 
+class LimitReached(Unauthorized):
+    """The next call would take the task past the --max-calls the owner typed. Nothing started."""
+
+    def __init__(self, made, limit):
+        super().__init__(f"Model call limit reached: {made} of {limit} used")
+        self.made, self.limit = made, limit
+
+
 # What each kind of model call is for, as the owner is told before it runs.
 PURPOSE = {"refine": "turns your description into a specification and proposes the scope",
            "plan": "drafts the implementation plan", "review": "reviews the plan independently",
@@ -75,6 +83,7 @@ class Workflow(Rules):
         self.data["pipeline"] = self.pipeline
         self.on_stage = None  # presentation only: called between stages, after the source check
         self.more_calls = None  # asks the owner about model calls beyond the approved number; None answers no
+        self.call_limit = None  # --max-calls typed on this command: no call starts past it, approved or not
         self.verbose = False  # presentation only: prompt sizes and token counts in the progress lines
         self.session = []  # the model calls this command has started, apart from the task's earlier ones
         self.counting = threading.Lock()
@@ -442,9 +451,10 @@ class Workflow(Rules):
                     self.data["model_calls"]["started"][stage] -= 1
             return self.check_delivery(payload, report, binding, stage, allowed, artifact, cached=True)
         self.ready(model)
-        if stage != "refine" and not reserved:
-            # A refinement is asked for by name, before there is a scope to approve calls with.
-            self.spend([self.call(stage, role, model)], because)
+        if not reserved:
+            self.keep_limit(1)
+            if stage != "refine":  # a refinement is asked for by name, before there is a scope to approve calls with
+                self.spend([self.call(stage, role, model)], because)
         self.session.append(stage)
         run_dir = Path(tempfile.mkdtemp(prefix=f"{stage}-{role}-", dir=self.state.directory))
         label = run_dir.relative_to(self.state.directory).as_posix()
@@ -506,6 +516,15 @@ class Workflow(Rules):
                 atomic_write(native_log, redact(native_log.read_text(errors="replace")).encode())
             write_json(run_dir / "result.json", record)
             shutil.rmtree(work)
+
+    def calls_made(self):
+        """Model calls this task has started, each recorded by its result.json. Reused results are not calls."""
+        return len(list(self.state.directory.glob("*/result.json")))
+
+    def keep_limit(self, calls):
+        """Refuse `calls` more when they would take the task past the typed --max-calls, before any of them starts."""
+        if self.call_limit is not None and self.calls_made() + calls > self.call_limit:
+            raise LimitReached(self.calls_made(), self.call_limit)
 
     def ready(self, model):
         """The provider's own checks of consent and sign-in, before a call is counted or its run recorded.
@@ -587,6 +606,7 @@ class Workflow(Rules):
             # Counted, and asked about if need be, here: a question is never put from two threads at once.
             for role in pending:
                 self.ready(self.model_for(role))
+            self.keep_limit(len(pending))
             self.spend([self.call(stage, role) for role in pending])
             pool = ThreadPoolExecutor(max_workers=len(pending))
             futures = {pool.submit(self.invoke, stage, role, reserved=True): role for role in pending}

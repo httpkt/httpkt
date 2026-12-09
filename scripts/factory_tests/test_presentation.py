@@ -1512,10 +1512,13 @@ class OnboardingTest(Presentation):
             said.append(question)
             return answers.pop(0) if answers else ""  # an unanswered question is Enter
 
-        def run(argv):
+        def run(argv, **options):
             ran.append(argv)
-            return subprocess.CompletedProcess(argv, 0)
+            self.environments.append(options.get("env"))
+            return subprocess.CompletedProcess(argv, self.login_code if argv[-1] in {"login", "--claudeai"} else 0)
 
+        self.environments = getattr(self, "environments", [])
+        self.login_code = getattr(self, "login_code", 0)
         with patch.object(onboarding, "survey", return_value=found):
             code = onboarding.setup(self.root, self.base.cfg, ask=ask if answers else None, run=run,
                                     which=Tools("brew").which if brew else Tools().which, out=said.append)
@@ -1623,6 +1626,8 @@ class OnboardingTest(Presentation):
 
     def signed_out(self, *names, state="sign-in required"):
         found = machine(local=True)
+        found["build"]["java"]["11"] = "openjdk 11"
+        found.update(auth_checked=True, used=["claude", "codex", "gemini"])
         for name in names:
             found["providers"][name]["sign_in"] = {"state": state, "detail": "not signed in"}
         (self.root / onboarding.LOCAL_FILE).write_text(resilience.SESSION_MODE)
@@ -1643,7 +1648,7 @@ class OnboardingTest(Presentation):
         found = self.signed_out("codex")
         before = (self.root / onboarding.LOCAL_FILE).read_text()
 
-        def interrupted(argv):
+        def interrupted(argv, **options):
             raise KeyboardInterrupt
 
         said = []
@@ -1693,9 +1698,67 @@ class OnboardingTest(Presentation):
         text = onboarding.doctor_text(self.root, found) + json.dumps(found)
         self.assertNotIn("sk-", text)
         self.assertIn("codex    9.9.9 · /bin/codex · invalid sign-in mode (not ChatGPT)", text)
-        self.assertTrue(text.split("Next\n")[1].startswith("  ./factory setup"))
+        self.assertNotIn("./factory new", text.split("Next\n")[1], "unclear and refused sign-ins are not ready")
+        self.assertIn("claude   9.9.9 · /bin/claude · could not verify", text, "a status that is not JSON")
         allowed = {("--version",), ("--help",), ("login", "status"), ("auth", "status", "--json"), ("models",)}
         self.assertTrue(all(any(tuple(argv[-len(tail):]) == tail for tail in allowed) for argv in asked), asked)
+
+    def test_a_browser_sign_in_gets_the_terminal_and_desktop_but_no_key_or_endpoint(self):
+        made_up = {"OPENAI_API_KEY": "fake-openai", "ANTHROPIC_API_KEY": "fake-anthropic", "GEMINI_API_KEY": "fake",
+                   "GOOGLE_API_KEY": "fake", "OPENAI_BASE_URL": "https://gateway.invalid",
+                   "ANTHROPIC_BASE_URL": "https://gateway.invalid", "GOOGLE_GENAI_USE_VERTEXAI": "true",
+                   "HOME": "/home/owner", "PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "LANG": "en_US.UTF-8",
+                   "DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0", "XDG_RUNTIME_DIR": "/run/user/1000",
+                   "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus", "BROWSER": "firefox"}
+        before = dict(os.environ)
+        with patch.dict(os.environ, made_up, clear=True), \
+                patch.object(onboarding, "sign_in_status", return_value=("signed in", "ChatGPT")):
+            self.setup_with(self.signed_out("codex"), ["y", "", ""])
+            self.assertEqual(dict(os.environ), made_up, "the factory's own environment is unchanged")
+        self.assertEqual(dict(os.environ), before)
+        env, = self.environments
+        for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_BASE_URL",
+                     "ANTHROPIC_BASE_URL", "GOOGLE_GENAI_USE_VERTEXAI"):
+            self.assertNotIn(name, env)
+        for name in ("HOME", "PATH", "TERM", "LANG", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
+                     "DBUS_SESSION_BUS_ADDRESS", "BROWSER"):
+            self.assertEqual(env[name], made_up[name])
+
+    def test_a_failed_sign_in_is_reported_and_never_called_a_success(self):
+        self.login_code = 1
+        with patch.object(onboarding, "sign_in_status", return_value=("sign-in required", "not signed in")):
+            _, said, ran = self.setup_with(self.signed_out("codex"), ["y", "", ""])
+        self.assertEqual(len(ran), 1)
+        self.assertIn("The Codex sign-in ended with exit code 1.", said)
+        self.assertIn("Codex: sign-in required (not signed in).", said)
+        self.assertNotIn("Codex: signed in", said)
+        self.assertTrue(said.endswith("Next\n  ./factory setup"), said[-200:])
+
+    def test_a_sign_in_that_cannot_start_is_reported(self):
+        def missing(argv, **options):
+            raise FileNotFoundError(argv[0])
+
+        said = []
+        with patch.object(onboarding, "survey", return_value=self.signed_out("codex")), \
+                patch.object(onboarding, "sign_in_status", return_value=("sign-in required", "not signed in")):
+            code = onboarding.setup(self.root, self.base.cfg, ask=lambda question: "y" if "Sign in" in question else "",
+                                    run=missing, which=Tools().which, out=said.append)
+        self.assertIn("Could not start the Codex sign-in.", "\n".join(said))
+        self.assertEqual(code, 1)
+
+    def test_setup_ends_with_the_next_step_the_saved_settings_allow(self):
+        cases = (("consents declined", (), "", ["", ""], ["./factory setup"]),
+                 ("ready", (), "", ["y", "y"], ['./factory new "Describe your change" --auto']),
+                 ("a status unclear", ("codex",), "could not verify", ["y", "y"], ["./factory doctor --auth"]),
+                 ("gemini signed out", ("gemini",), "sign-in required", ["y", "y"], ["agy", "./factory setup"]))
+        for name, names, state, answers, expected in cases:
+            with self.subTest(name):
+                found = self.signed_out(*names, state=state)  # a fresh personal file without consents
+                for provider in ("codex", "claude", "gemini"):
+                    found["providers"][provider].setdefault("sign_in", {"state": "signed in", "detail": "fake"})
+                _, said, _ = self.setup_with(found, answers + [""])
+                self.assertTrue(said.endswith("Next\n" + "\n".join("  " + line for line in expected)), said[-300:])
+                self.assertEqual(said.count("Next"), 1, "one recommendation, at the end")
 
     def test_doctor_separates_required_from_recommended_and_names_the_install_command(self):
         text = onboarding.doctor_text(self.root, machine(providers=("claude",), tools=("glow",)))
@@ -1801,3 +1864,78 @@ class OnboardingTest(Presentation):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def checked(states=None, *, subscription=True, claude=True, missing=()):
+    """What doctor --auth found: every provider installed unless missing, each in the given sign-in state."""
+    found = machine(providers=[name for name in ("codex", "claude", "gemini") if name not in missing])
+    found["build"]["java"]["11"] = "openjdk 11"
+    found.update(subscription_confirmed=subscription, claude_authorized=claude, auth_checked=True,
+                 used=["claude", "codex", "gemini"])
+    for name, state in {"codex": "signed in", "claude": "signed in", "gemini": "model catalog available",
+                        **(states or {})}.items():
+        if name not in missing:
+            found["providers"][name]["sign_in"] = {"state": state, "detail": "fake"}
+    return found
+
+
+class DoctorAuthTest(Presentation):
+    """doctor --auth is ready only when every provider a role uses is signed in and the consents are saved."""
+
+    def doctor(self, found, *argv):
+        with patch("factory.survey", side_effect=lambda root, cfg, auth=False: found):
+            return self.cli("doctor", "--auth", *argv)
+
+    def test_ready_when_every_used_provider_is_signed_in_and_both_consents_are_saved(self):
+        code, output = self.doctor(checked())
+        self.assertEqual(code, 0, output)
+        self.assertIn("Status: READY", output)
+        self.assertTrue(output.rstrip().endswith('./factory new "Describe your change" --auto'))
+
+    def test_each_missing_piece_is_setup_required_with_exit_one(self):
+        cases = {"a used provider signed out": (checked({"claude": "sign-in required"}), "claude: sign-in required"),
+                 "Claude without its consent": (checked(claude=False), "Claude not authorized for this project"),
+                 "no subscription consent": (checked(subscription=False), "subscription use not confirmed"),
+                 "a used provider missing": (checked(missing=("codex",)), "codex: not installed"),
+                 "a wrong sign-in mode": (checked({"codex": "invalid sign-in mode"}), "codex: invalid sign-in mode")}
+        for name, (found, reason) in cases.items():
+            with self.subTest(name):
+                code, output = self.doctor(found)
+                self.assertEqual(code, 1, output)
+                self.assertIn("Status: SETUP REQUIRED", output)
+                self.assertIn(reason, output)
+                self.assertNotIn("\nReady.", output)
+                self.assertTrue(output.rstrip().endswith("./factory setup"), output[-200:])
+
+    def test_an_unknown_status_or_a_network_error_is_not_ready_and_says_check_again(self):
+        code, output = self.doctor(checked({"claude": "could not verify"}))
+        self.assertEqual(code, 1)
+        self.assertIn("claude: could not verify", output)
+        self.assertTrue(output.rstrip().endswith("./factory doctor --auth"))
+
+    def test_a_provider_no_role_uses_does_not_matter(self):
+        found = checked(missing=("gemini",))
+        found["used"] = ["claude", "codex"]
+        self.assertEqual(self.doctor(found)[0], 0)
+
+    def test_a_gemini_catalog_counts_and_a_signed_out_gemini_needs_agy(self):
+        self.assertEqual(self.doctor(checked({"gemini": "model catalog available"}))[0], 0)
+        code, output = self.doctor(checked({"gemini": "sign-in required"}))
+        self.assertEqual(code, 1)
+        self.assertTrue(output.rstrip().endswith("Next\n  agy\n  ./factory setup"), output[-100:])
+
+    def test_json_is_one_document_with_the_same_verdict(self):
+        for found, code in ((checked(), 0), (checked({"claude": "sign-in required"}), 1)):
+            with self.subTest(code=code):
+                answer, output = self.doctor(found, "--json")
+                document = json.loads(output)
+                self.assertEqual(answer, code)
+                self.assertEqual((document["ready"], bool(document["problems"])), (code == 0, code == 1))
+                self.assertEqual(document["providers"]["codex"]["sign_in"], {"state": "signed in", "detail": "fake"})
+
+    def test_plain_doctor_asks_no_cli_about_sign_ins_and_claims_none(self):
+        with patch("httpkt_factory.onboarding.capabilities", side_effect=lambda root, cfg, name: (f"/bin/{name}", "9.9.9")), \
+                patch("httpkt_factory.onboarding.sign_in_status", side_effect=AssertionError("asked a CLI")):
+            code, output = self.cli("doctor")
+        self.assertNotIn("Status: READY", output)
+        self.assertIn("sign-in not checked (./factory doctor --auth)", output)

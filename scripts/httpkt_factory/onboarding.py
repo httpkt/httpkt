@@ -16,8 +16,8 @@ from pathlib import Path
 from .core import (STAGE_ROLES, Blocked, FactoryError, assigned_role, atomic_write, cross_provider,
                    independent_reviewers, load_config, profile, require, safe_path)
 from .display import PURPOSE, TOOLS, VIEWERS, find_tool, install_hint, settings
-from .providers import (ADAPTERS, INVALID_MODE, NAMES, SIGN_IN_REQUIRED, credential_names, executable_for, metadata,
-                        sign_in_status)
+from .providers import (ADAPTERS, CATALOG, INVALID_MODE, NAMES, SIGN_IN_REQUIRED, SIGNED_IN, UNVERIFIED,
+                        credential_names, executable_for, metadata, sign_in_environment, sign_in_status)
 from .quality import java_runtimes
 
 
@@ -92,6 +92,8 @@ def survey(root, cfg, which=shutil.which, *, auth=False):
         "pipelines": sorted(cfg["pipelines"]),
         "subscription_confirmed": cfg["factory"].get("subscription_confirmed", False),
         "claude_authorized": cfg["factory"].get("claude_authorized", False),
+        "used": sorted(used),
+        "auth_checked": auth,
         "display_problems": problems,
         "credential_names_excluded": credential_names(),
     }
@@ -102,7 +104,51 @@ def healthy(found):
                 and any(item["ok"] for item in found["providers"].values()))
 
 
-def doctor_text(root, found):
+def setup_problems(found):
+    """What keeps this machine from running a task, once sign-ins were checked (doctor --auth, setup).
+
+    Only the providers a role uses count. A status that is unknown counts as much as a missing sign-in.
+    Without the check there is nothing to say: plain doctor reports no sign-in as confirmed.
+    """
+    if not found.get("auth_checked"):
+        return []
+    problems = [] if healthy(found) else ["required tools missing"]
+    problems += [f"java {version} missing" for version, detail in found["build"]["java"].items() if not detail]
+    for name in found["used"]:
+        item = found["providers"][name]
+        state = item.get("sign_in", {}).get("state", "not checked") if item["ok"] else "not installed"
+        if state not in {SIGNED_IN, CATALOG}:
+            problems.append(f"{name}: {state}")
+    if not found["subscription_confirmed"]:
+        problems.append("subscription use not confirmed")
+    if "claude" in found["used"] and not found["claude_authorized"]:
+        problems.append("Claude not authorized for this project")
+    return problems
+
+
+def ready(found):
+    """doctor's exit code and the JSON verdict: 0 is ready to run a task as far as was checked."""
+    found["problems"] = setup_problems(found)
+    found["ready"] = healthy(found) and not found["problems"]
+    return found["ready"]
+
+
+def next_steps(found):
+    """The one recommendation, as commands: install, check again, sign in to agy, run setup, or start a task."""
+    states = {found["providers"][name].get("sign_in", {}).get("state") for name in found.get("used", [])}
+    gemini = found["providers"].get("gemini", {}).get("sign_in", {}).get("state")
+    if not healthy(found) or any(problem.startswith("java") for problem in setup_problems(found)):
+        return ["Install what is marked MISSING, then: ./factory doctor --auth"]
+    if UNVERIFIED in states:
+        return ["./factory doctor --auth"]
+    if "gemini" in found.get("used", []) and gemini in {SIGN_IN_REQUIRED, INVALID_MODE}:
+        return ["agy", "./factory setup"]
+    if setup_problems(found) or not found["subscription_confirmed"]:
+        return ["./factory setup"]
+    return ['./factory new "Describe your change" --auto']
+
+
+def doctor_text(root, found, next_step=True):
     def line(name, value, missing):
         return f"  {name.ljust(8)} {value if value else 'MISSING · ' + missing}"
 
@@ -140,9 +186,15 @@ def doctor_text(root, found):
               "  Models, who runs each role (provider, model, effort), the same in every pipeline: ./factory models"]
     lines.append("  Credential variables kept away from agents: "
                  + (", ".join(found["credential_names_excluded"]) or "none detected"))
-    lines += ["", "Ready." if healthy(found) else "Not ready: install what is marked MISSING under Required, "
-              "AI providers (one is enough) and Build checks."]
-    return "\n".join([*lines, "", "Next", "  " + next_command(found)])
+    if found.get("auth_checked"):
+        problems = setup_problems(found)
+        lines += ["", "Status: " + ("SETUP REQUIRED · " + "; ".join(problems) if problems else "READY"),
+                  "  A valid sign-in does not show that paid overages are off; that is checked in each account."]
+    else:
+        lines += ["", "Ready." if healthy(found) else "Not ready: install what is marked MISSING under Required, "
+                  "AI providers (one is enough) and Build checks.",
+                  "Sign-ins were not checked: ./factory doctor --auth asks each configured CLI."]
+    return "\n".join([*lines, *(["", "Next", *("  " + line for line in next_steps(found))] if next_step else [])])
 
 
 def sign_in_text(item):
@@ -151,14 +203,6 @@ def sign_in_text(item):
     if "sign_in" not in item:
         return " · sign-in not checked (./factory doctor --auth)"
     return f" · {item['sign_in']['state']} ({item['sign_in']['detail']})"
-
-
-def next_command(found):
-    signed_out = any(item.get("sign_in", {}).get("state") in {SIGN_IN_REQUIRED, INVALID_MODE}
-                     for item in found["providers"].values())
-    if not healthy(found) or signed_out or not found["subscription_confirmed"]:
-        return "./factory setup"
-    return './factory new "Describe your change" --auto'
 
 
 ROLE_ORDER = ("refiner", "planner", "architect", "tester", "orchestrator", "security_reviewer", "test_writer",
@@ -385,8 +429,14 @@ def offer_sign_in(root, found, yes, run, out):
             out(f"{NAMES[name]}: run `agy` in a terminal and sign in with Google OAuth, using your personal Google "
                 "account. Then run ./factory setup again.")
         elif yes(f"Sign in to {NAMES[name]} using your browser?"):
-            run([item["path"], *login])
-            state, detail = sign_in_status(name, item["path"], root)
+            try:  # the terminal stays the owner's; only the environment is narrowed to what a sign-in needs
+                done = run([item["path"], *login], env=sign_in_environment())
+            except OSError:
+                out(f"Could not start the {NAMES[name]} sign-in.")
+                continue
+            if done.returncode:
+                out(f"The {NAMES[name]} sign-in ended with exit code {done.returncode}.")
+            state, detail = sign_in_status(name, item["path"], root)  # only this check says whether it worked
             item["sign_in"] = {"state": state, "detail": detail}
             out(f"{NAMES[name]}: {state} ({detail}).")
         else:
@@ -396,7 +446,7 @@ def offer_sign_in(root, found, yes, run, out):
 def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=print):
     """Guided first-time setup. `ask` is None when nobody can answer: then nothing is changed."""
     found = survey(root, cfg, which, auth=ask is not None)
-    out(doctor_text(root, found))
+    out(doctor_text(root, found, next_step=False))
     out("")
     yes = lambda question: ask is not None and ask(question + " [y/N] ").strip().lower() in {"y", "yes"}
     try:
@@ -464,5 +514,8 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             configure(root, cfg, ["diff-viewer", answer], out)
         elif answer and answer != "terminal":
             out("Kept the terminal. Change it later with ./factory config diff-viewer, which also takes your own command.")
-    out('\nNext: ./factory new "Describe your change" --auto   ·   ./factory list')
-    return 0 if healthy(found) else 1
+    saved = load_config(root / ".ai-factory/factory.toml")["factory"]  # what setup saved, not what it started with
+    found.update(subscription_confirmed=saved.get("subscription_confirmed", False),
+                 claude_authorized=saved.get("claude_authorized", False))
+    out("\nNext\n" + "\n".join("  " + line for line in next_steps(found)))
+    return 0 if ready(found) else 1

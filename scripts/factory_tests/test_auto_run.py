@@ -460,3 +460,148 @@ class SignInDuringATaskTest(Consenting):
         answer = subprocess.run([sys.executable, "-B", "-c", probe, str(legacy.SCRIPTS), str(self.root)],
                                 capture_output=True, text=True, check=True, env={"PATH": "/usr/bin:/bin"})
         self.assertEqual(answer.stdout.strip(), "(True, True)")
+
+
+class ExplicitBudgetTest(SignInDuringATaskTest.__base__):
+    """--max-calls N typed by the owner: every command that continues the run says N, and no call takes the task past it."""
+
+    def continue_line(self, output):
+        return output.split("Continue:\n  ")[1].splitlines()[0]
+
+    def test_the_limit_is_repeated_while_it_still_leaves_room(self):
+        self.local(BOTH)
+        self.providers.failures.append(("final-review", "claude", "authentication"))
+        _, output = self.auto(*NEW, "--max-calls", "6")
+        self.assertEqual(self.continue_line(output), "./factory resume F001 --auto --max-calls 6")
+
+    def test_the_limit_is_repeated_when_it_is_used_up(self):
+        self.local(BOTH)
+        self.providers.failures.append(("final-review", "claude", "authentication"))
+        _, output = self.auto(*NEW, "--max-calls", "4")
+        self.assertEqual(len(self.state()["runs"]), 4, "the failed review was a call")
+        self.assertEqual(self.continue_line(output), "./factory resume F001 --auto --max-calls 4")
+
+    def test_the_limit_is_repeated_when_made_and_planned_calls_reach_it(self):
+        self.local(BOTH)
+        SignInDuringATaskTest.signed_out_at(self, "claude")
+        _, output = self.auto(*NEW, "--max-calls", "4")
+        self.assertEqual(len(self.state()["runs"]), 3)
+        self.assertEqual(self.continue_line(output), "./factory resume F001 --auto --max-calls 4")
+
+    def test_resume_starts_no_call_past_the_limit_and_keeps_the_task(self):
+        self.local(BOTH)
+        SignInDuringATaskTest.signed_out_at(self, "claude")
+        self.auto(*NEW)
+        del self.providers.ready
+        approvals, edits = self.state()["approvals"], self.state()["edits"]
+        self.providers.seen.clear()
+        code, output = self.auto("resume", "F001", "--auto", "--max-calls", "3")
+        self.assertEqual((code, self.stages()), (factory.STOPPED, []), output)
+        for expected in ("[FACTORY] Model call limit reached", "  Task         F001", "  Calls used   3",
+                         "  Limit        3", "  Next step    Final review", "No additional model call was started.",
+                         "To continue, explicitly increase --max-calls."):
+            self.assertIn(expected, output)
+        self.assertEqual((self.state()["approvals"], self.state()["edits"]), (approvals, edits))
+        self.assertIn("./factory resume F001 --auto --max-calls 3", output, "never a higher or missing limit")
+        code, output = self.auto("resume", "F001", "--auto", "--max-calls", "4")
+        self.assertEqual((code, self.state()["stage"], self.stages()), (0, "COMPLETED", ["final-review"]), output)
+
+    def test_a_used_up_limit_also_refuses_a_call_beyond_the_approved_ones(self):
+        self.local(BOTH)
+        self.providers.failures.append(("final-review", "claude", "authentication"))
+        self.auto(*NEW, "--max-calls", "4")
+        self.providers.seen.clear()
+        code, output = self.auto("resume", "F001", "--auto", "--max-calls", "4")
+        self.assertEqual((code, self.stages()), (factory.STOPPED, []), output)
+        self.assertIn("./factory resume F001 --auto --max-calls 4", output)
+
+    def test_without_a_typed_limit_nothing_changes(self):
+        self.local(BOTH)
+        self.providers.failures.append(("final-review", "claude", "authentication"))
+        _, output = self.auto(*NEW)
+        self.assertEqual(self.continue_line(output), "./factory resume F001 --auto")
+        code, output = self.auto("resume", "F001", "--auto")
+        self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
+
+    def test_a_saved_result_is_reused_without_using_the_limit(self):
+        self.local(BOTH)
+        original, stopped = factory.Workflow.check_delivery, []
+
+        def check_delivery(flow, payload, report, binding, stage, *args, cached=False, **kwargs):
+            if stage == "final-review" and not cached and not stopped:
+                stopped.append(stage)  # the review answered and its result was saved; the run stops after that
+                raise Blocked("simulated stop after the review result was saved")
+            return original(flow, payload, report, binding, stage, *args, cached=cached, **kwargs)
+
+        with patch.object(factory.Workflow, "check_delivery", check_delivery):
+            self.auto(*NEW, "--max-calls", "4")
+            self.assertEqual(len(self.state()["runs"]), 4)
+            self.providers.seen.clear()
+            code, output = self.auto("resume", "F001", "--auto", "--max-calls", "4")
+        self.assertEqual((code, self.state()["stage"], self.stages()), (0, "COMPLETED", []), output)
+
+    def test_parallel_reviews_never_pass_the_limit_together(self):
+        self.local(BOTH)
+        self.providers.detail.update(risk="normal", pipeline="standard")
+        self.refined()
+        self.ok("approve", "F001")
+        self.ok("plan", "F001")
+        self.assertEqual(len(self.state()["runs"]), 2)
+        self.providers.seen.clear()
+        code, output = self.auto("resume", "F001", "--auto", "--max-calls", "3")
+        self.assertEqual((code, self.stages()), (factory.STOPPED, []), "one review fits, two do not: neither starts")
+        self.assertIn("[FACTORY] Model call limit reached", output)
+        self.assertEqual(len(self.state()["runs"]), 2)
+
+
+class AutomaticRefinementTest(SignInDuringATaskTest.__base__):
+    """new --auto: a refinement stopped by a sign-in is continued by resume --auto as the same automatic run."""
+
+    def signed_out(self):
+        SignInDuringATaskTest.signed_out_at(self, "codex")
+
+    def test_a_signed_out_refiner_stops_with_the_automatic_command_to_continue(self):
+        self.local(BOTH)
+        self.signed_out()
+        code, output = self.auto(*NEW, "--max-calls", "4")
+        self.assertEqual((code, self.state()["stage"], self.state()["resume_stage"]),
+                         (factory.STOPPED, "BLOCKED", "REFINING"), output)
+        for expected in ("  Provider   Codex", "  Stage      Refine",
+                         "Continue:\n  ./factory resume F001 --auto --max-calls 4"):
+            self.assertIn(expected, output)
+
+    def test_a_sign_in_that_ends_during_the_refinement_says_the_same(self):
+        self.local(BOTH)
+        self.providers.failures.append(("refine", "codex", "authentication"))
+        code, output = self.auto(*NEW, "--max-calls", "5")
+        self.assertEqual(code, factory.STOPPED, output)
+        self.assertIn("Continue:\n  ./factory resume F001 --auto --max-calls 5", output)
+
+    def test_resume_after_setup_goes_on_to_a_commit_without_new_task_or_extra_call(self):
+        self.local(BOTH)
+        self.signed_out()
+        self.auto(*NEW, "--max-calls", "4")
+        del self.providers.ready
+        code, output = self.auto("resume", "F001", "--auto", "--max-calls", "4")
+        self.assertEqual((code, self.state()["stage"], self.committed()), (0, "COMPLETED", True), output)
+        self.assertEqual(self.stages(), ["refine", "tests", "implement", "final-review"], "each call once")
+        self.assertEqual(sorted((self.root / ".ai-factory/local").glob("F00*")), [self.root / ".ai-factory/local/F001"])
+
+    def test_a_resume_without_auto_stays_manual(self):
+        self.local(BOTH)
+        self.signed_out()
+        self.auto(*NEW)
+        del self.providers.ready
+        code, output = self.auto("resume", "F001")
+        self.assertEqual((code, self.state()["stage"], self.state()["approvals"]), (0, "REFINED", {}), output)
+        self.assertEqual(self.stages(), ["refine"])
+
+    def test_a_refinement_that_needs_clarification_still_stops(self):
+        self.local(BOTH)
+        self.signed_out()
+        self.auto(*NEW)
+        del self.providers.ready
+        self.providers.detail.update(outcome="needs_clarification")
+        code, output = self.auto("resume", "F001", "--auto")
+        self.assertEqual((code, self.state()["stage"], self.state()["approvals"]), (factory.STOPPED, "REFINED", {}))
+        self.assertIn("the refinement says needs_clarification, not ready", output)

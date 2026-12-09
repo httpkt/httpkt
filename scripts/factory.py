@@ -22,10 +22,10 @@ from httpkt_factory.core import (Blocked, FactoryError, INTERRUPTED, State, atom
                                  safe_path)
 from httpkt_factory.display import Display, VIEWERS
 from httpkt_factory.intake import KINDS, PRIORITIES, load_tasks, register
-from httpkt_factory.onboarding import configure, doctor_text, healthy, setup, show_models, survey
+from httpkt_factory.onboarding import configure, doctor_text, ready, setup, show_models, survey
 from httpkt_factory.providers import ADAPTERS, NAMES, ProcessFailure, Providers, SignInRequired
 from httpkt_factory.quality import Quality
-from httpkt_factory.workflow import Unauthorized, Workflow
+from httpkt_factory.workflow import LimitReached, Unauthorized, Workflow
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -139,7 +139,7 @@ MAX_CALLS_HELP = (f"with --auto: the most model calls the task may use in total;
 
 def calls_ahead(flow, planned=None):
     """Model calls of this task that were made, plus the approved ones that have not started yet."""
-    made = len(list(flow.state.directory.glob("*/result.json")))
+    made = flow.calls_made()
     allowance = flow.data.get("model_calls")
     if allowance is None:
         return made + len(flow.planned_calls() if planned is None else planned)
@@ -160,10 +160,9 @@ class Auto:
     def __post_init__(self):
         self.asked = self.limit  # what the owner typed; the limit itself is set later when none was typed
 
-    def flags(self, flow):
-        """The flags that continue this run automatically: --auto, and --max-calls while it still leaves room."""
-        room = self.asked is not None and calls_ahead(flow) < self.asked
-        return ["--auto", *(["--max-calls", str(self.asked)] if room else [])]
+    def flags(self):
+        """The flags that continue this run automatically: --auto, and the --max-calls the owner typed, unchanged."""
+        return ["--auto", *(["--max-calls", str(self.asked)] if self.asked is not None else [])]
 
     @property
     def actor(self):
@@ -233,12 +232,23 @@ def signed_out(error):
     return None
 
 
+def step_name(flow):
+    stage = views.effective_stage(flow.data)
+    return next((name for name, stages in views.STEPS if stage in stages), stage)
+
+
+def limit_reached(flow, error):
+    """The typed --max-calls is used up: nothing more starts, and only the owner can raise it."""
+    print("\n".join(["", "[FACTORY] Model call limit reached", "", f"  Task         {flow.task['id']}",
+                     f"  Calls used   {error.made}", f"  Limit        {error.limit}", f"  Next step    {step_name(flow)}",
+                     "", "No additional model call was started.", "Your task and candidate are saved.", "",
+                     "To continue, explicitly increase --max-calls."]), flush=True)
+
+
 def sign_in_required(flow, provider):
     """A sign-in ended or was never made: what is kept, and the two commands that go on. Nothing signs in here."""
-    stage = views.effective_stage(flow.data)
-    step = next((name for name, stages in views.STEPS if stage in stages), stage)
     print("\n".join(["", "[FACTORY] Authentication required", "", f"  Provider   {NAMES.get(provider, provider)}",
-                     f"  Task       {flow.task['id']}", f"  Stage      {step}", "",
+                     f"  Task       {flow.task['id']}", f"  Stage      {step_name(flow)}", "",
                      "The task, its approvals, the candidate and earlier build results are saved. Nothing "
                      "switches to paid usage or to another provider.", "", "Run:", "  ./factory setup", "",
                      "Continue:", f"  {views.command(flow, 'resume', live=True)}"]), flush=True)
@@ -802,7 +812,7 @@ def auto_result(flow):
     return STOPPED
 
 
-def start(root, cfg, flow, screen, args, session, typed):
+def start(root, cfg, flow, screen, args, session, typed, carried=None):
     """At a terminal, `new` goes on from the registered sentence: one question before the first model call,
     the scope approval, which also covers the planned calls, and the final approval. Every no stops here
     with the task saved, and the step-by-step commands still work from wherever it stopped."""
@@ -837,7 +847,7 @@ def start(root, cfg, flow, screen, args, session, typed):
     if claude:
         flow.providers.claude = True
         flags.append("--authorize-claude")
-    code = main(["refine", key, *flags], root, session=session, chained=True)
+    code = main(["refine", key, *flags], root, session=session, chained=True, typed=typed, carried=carried)
     state = State(flow.state.directory, flow.task)
     if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
         if auto and state.data["stage"] == "REFINED":
@@ -852,10 +862,11 @@ def start(root, cfg, flow, screen, args, session, typed):
     return main(["run", key, *flags], root, session=session, typed=typed)
 
 
-def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
+def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None, carried=None):
     """session: the model calls of the command the owner typed, shared by the commands it runs in turn.
     chained: this command is one of those, so the next one says what there is to say.
-    typed: the command the owner typed, when this one was started by it."""
+    typed: the command the owner typed, when this one was started by it.
+    carried: the Auto of that command, for a step it runs that has no --auto of its own (the refinement)."""
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         build_parser().print_help()
@@ -868,7 +879,7 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
     wants_auto = getattr(args, "auto", False)
     limit = getattr(args, "max_calls", None)
     require(limit is None or (wants_auto and limit > 0), "--max-calls N goes with --auto, and N is at least 1")
-    auto = Auto(typed, limit) if wants_auto else None
+    auto = Auto(typed, limit) if wants_auto else carried
     session = [] if session is None else session
     cfg = load_config(root / ".ai-factory/factory.toml")
     load_tasks(root, cfg)
@@ -893,14 +904,15 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
             return STOPPED
         if command == "new" and flow.data["stage"] == "BACKLOG" and flow.providers.subscription and (
                 auto or (cfg["factory"].get("interactive", True) and at_terminal())):
-            return start(root, cfg, flow, screen, args, session, typed)
+            return start(root, cfg, flow, screen, args, session, typed, auto)
         step = views.next_step(flow)
         print("\n".join(["Next: " + step["text"], *("  " + line for line in step["commands"])]))
         return 0
     if command == "doctor":
         found = survey(root, cfg, auth=args.auth)
+        verdict = ready(found)
         emit(found) if args.json else print(doctor_text(root, found))
-        return 0 if healthy(found) else 1
+        return 0 if verdict else 1
     if command == "setup":
         return setup(root, cfg, ask=input if sys.stdin.isatty() and sys.stdout.isatty() else None)
     if command == "config":
@@ -996,6 +1008,9 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
         flow = flow_for(root, cfg, task, state, args)
         flow.on_stage = lambda: mirror(flow, screen)
         flow.verbose, flow.session = verbose, session
+        if auto:
+            flow.auto_flags = auto.flags  # every command it prints continues automatically, with the same limit
+            flow.call_limit = auto.asked
         try:
             if command in {"pause", "cancel"}:
                 # Before the identity check: stopping a task approves nothing, so it never needs a new
@@ -1075,9 +1090,10 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
                 flow.recheck()
             if command == "refine" or (command == "resume" and flow.data["stage"] == "REFINING"):
                 flow.refine(getattr(args, "provider", None), args.pipeline)
-                if not (chained and flow.data.get("refinement", {}).get("outcome") == "ready"):
-                    describe(flow, verbose=verbose)
-                return 0
+                if not (command == "resume" and auto):  # an automatic run goes on, and stops where Auto says
+                    if not (chained and flow.data.get("refinement", {}).get("outcome") == "ready"):
+                        describe(flow, verbose=verbose)
+                    return 0
             if command in {"plan", "review-plan"} and not flow.planned():
                 # A wrong command is not a reason to stop the task: say what to run instead.
                 print(f"[FACTORY] Pipeline {flow.pipeline} has no plan stage. "
@@ -1102,7 +1118,6 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
                     print(f"\n[FACTORY] Automatic run stopped: {unready}. Nothing was approved.")
                     return STOPPED
                 flow.more_calls = auto.more(flow)
-                flow.auto_flags = lambda: auto.flags(flow)  # Next continues automatically
             elif interactive:
                 flow.more_calls = ask_for_more(flow)
             if flow.data["stage"] == "REFINED" and not flow.has_approval("baseline"):
@@ -1177,6 +1192,8 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
                     describe(flow)
                     if signed_out(error):
                         sign_in_required(flow, signed_out(error))
+                    if isinstance(error, LimitReached):
+                        limit_reached(flow, error)
                 except (FactoryError, KeyError, OSError):
                     pass
             if auto and flow.data["stage"] != "FAILED":

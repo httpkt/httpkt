@@ -159,6 +159,28 @@ class SignInTest(unittest.TestCase):
                         ClaudeProvider().check("claude", ROOT, {"model": "claude-fable-5-2"})
                 self.assertNotIsInstance(raised.exception, SignInRequired)
 
+    def test_an_unclear_claude_status_is_unverified_never_signed_out_or_in(self):
+        cases = {"no loggedIn": answered("{}"), "string": answered('{"loggedIn": "false"}'),
+                 "null": answered('{"loggedIn": null}'), "not JSON": answered("Signed in, probably"),
+                 "a failing command": answered(json.dumps(CLAUDE_STATUS), code=1),
+                 "network": answered("", "getaddrinfo ENOTFOUND api.anthropic.com", 1)}
+        for name, result in cases.items():
+            with self.subTest(name):
+                state, detail = self.status(ClaudeProvider(), result)[0]
+                self.assertEqual(state, UNVERIFIED)
+                with patch("httpkt_factory.providers.metadata", return_value=result):
+                    with self.assertRaisesRegex(Blocked, "Could not verify the Claude sign-in") as raised:
+                        ClaudeProvider().check("claude", ROOT, {"model": "claude-fable-5-2"})
+                self.assertNotIsInstance(raised.exception, SignInRequired)
+        self.assertEqual(self.status(ClaudeProvider(), cases["network"])[0], (UNVERIFIED, "network error"))
+        self.assertEqual(self.status(ClaudeProvider(), answered('{"loggedIn": false}', code=1))[0][0],
+                         SIGN_IN_REQUIRED, "only an explicit false is a missing sign-in")
+
+    def test_an_empty_or_unreadable_gemini_catalog_confirms_nothing(self):
+        for output in ("", "No models.\n", "error: something odd\n"):
+            with self.subTest(output=output):
+                self.assertEqual(self.status(AntigravityProvider(), answered(output))[0][0], UNVERIFIED)
+
     def test_codex_with_chatgpt_is_signed_in_and_any_other_mode_is_refused(self):
         self.assertEqual(self.status(CodexProvider(), answered("Logged in using ChatGPT"))[0], (SIGNED_IN, "ChatGPT"))
         found, argv = self.status(CodexProvider(), answered(f"Logged in using an API key - {FAKE_KEY}"))

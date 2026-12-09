@@ -17,6 +17,9 @@ from .core import Blocked, FactoryError, require
 # standard subscription stores; do not pass alternate homes, gateways, proxies, or ADC.
 INHERIT = {"HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
            "TMPDIR", "TZ", "JAVA_HOME", "SYSTEMROOT", "__CF_USER_TEXT_ENCODING"}
+# A browser sign-in also needs the desktop session, to open the browser on Linux and to draw the terminal.
+SIGN_IN_INHERIT = {"DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "BROWSER",
+                   "COLORTERM"}
 CREDENTIAL_NAMES = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|BASE_URL|VERTEX|BEDROCK|FOUNDRY|PROXY",
                               re.IGNORECASE)
 CREDENTIAL_VALUE = re.compile(
@@ -28,6 +31,12 @@ CREDENTIAL_VALUE = re.compile(
 def environment(source=None):
     source = os.environ if source is None else source
     return {k: v for k, v in source.items() if k in INHERIT}
+
+
+def sign_in_environment(source=None):
+    """The environment for an official sign-in: the same allowlist as a model call, and the desktop session."""
+    source = os.environ if source is None else source
+    return {**environment(source), **{k: v for k, v in source.items() if k in SIGN_IN_INHERIT}}
 
 
 def credential_names(source=None):
@@ -359,12 +368,12 @@ class ClaudeProvider:
 
     def sign_in(self, executable, cwd):
         result = metadata([executable, "--restricted", "auth", "status", "--json"], cwd)
-        auth = structured(result.stdout)
-        if auth is None:
-            return unverified(result)
-        if auth.get("loggedIn") is not True:
+        auth = structured(result.stdout) or {}
+        if auth.get("loggedIn") is False:  # only an explicit false means signed out; anything unclear is unverified
             return SIGN_IN_REQUIRED, "not signed in"
-        if (result.code == 0 and auth.get("authMethod") == "claude.ai" and auth.get("apiProvider") == "firstParty"
+        if auth.get("loggedIn") is not True or result.code:
+            return unverified(result)
+        if (auth.get("authMethod") == "claude.ai" and auth.get("apiProvider") == "firstParty"
                 and auth.get("subscriptionType") in self.plans):
             return SIGNED_IN, f"subscription {auth['subscriptionType']}"
         return INVALID_MODE, "not a first-party Claude subscription"
@@ -415,8 +424,8 @@ class AntigravityProvider:
         return self.read_sign_in(self.models(executable, cwd))
 
     def read_sign_in(self, result):
-        if result.code == 0:
-            return CATALOG, "Google account"
+        if result.code == 0:  # a catalog that names no model confirms nothing
+            return (CATALOG, "Google account") if self.parse_catalog(result) else (UNVERIFIED, "no models listed")
         kind = failure_kind(result.stderr)
         return (SIGN_IN_REQUIRED, "not signed in") if kind == "authentication" else unverified(result)
 
