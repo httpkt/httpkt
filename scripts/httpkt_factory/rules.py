@@ -46,6 +46,8 @@ def validate_result(data, binding, stage, allowed):
         seen.add(path)
     require(not allowed or changes, "Writer returned no file changes")
 
+OWNER = "terminal owner"  # the actor of an approval a person gave at the terminal
+
 # Controller modules whose behavior an approval depends on: configuration and state rules, provider
 # sandboxing, the build gates, scope validation, and this file.
 GUARDED = ("core.py", "providers.py", "quality.py", "intake.py", "rules.py")
@@ -175,7 +177,10 @@ class Rules:
     def has_approval(self, kind):
         return self.data["approvals"].get(kind, {}).get("binding") == self.approval_value(kind)
 
-    def approve(self, kind, confirm):
+    def approve(self, kind, confirm, actor=OWNER):
+        """Store an approval of exactly what confirm was shown. actor: who said yes. An automatic run names
+        its command there, so a stored approval always says whether a person gave it."""
+        by = "Owner" if actor == OWNER else "Automatic run"
         if kind == "baseline" and self.data.get("stale"):
             replacement = identity(self.root, self.cfg)
             task_hash = sha(self.spec_path.read_bytes())
@@ -199,7 +204,7 @@ class Rules:
                         "correction_reason", "review_round", "red_feedback", "red_corrections", "green_correction"):
                 self.data.pop(key, None)
             binding = self.approval_value("baseline")
-            self.data["approvals"]["baseline"] = {"binding": binding, "at": now(), "actor": "terminal owner"}
+            self.data["approvals"]["baseline"] = {"binding": binding, "at": now(), "actor": actor}
             self.write_context()
             self.state.save()
             return True
@@ -227,11 +232,11 @@ class Rules:
             return False
         self.prepare()
         require(binding == self.approval_value(kind), "Approval subject changed during confirmation")
-        self.data["approvals"][kind] = {"binding": binding, "at": now(), "actor": "terminal owner"}
+        self.data["approvals"][kind] = {"binding": binding, "at": now(), "actor": actor}
         if kind == "plan":
-            self.state.move("TEST_IMPLEMENTATION", "Owner approved the source and exact reviewed plan")
+            self.state.move("TEST_IMPLEMENTATION", f"{by} approved the source and exact reviewed plan")
         elif kind == "final":
-            self.state.move("COMPLETED", "Owner approved the verified candidate. The source checkout was not integrated.")
+            self.state.move("COMPLETED", f"{by} approved the verified candidate. The source checkout was not integrated.")
         else:
             self.state.save()
         return True

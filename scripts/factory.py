@@ -7,9 +7,11 @@ if sys.version_info < (3, 11):
     sys.exit(f"The factory needs Python 3.11 or newer. This is Python {sys.version.split()[0]}.")
 
 import argparse
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import termios
@@ -34,6 +36,9 @@ The local AI factory: from one sentence to a tested, reviewed change you approve
 Two commands to remember:
   new "what you want"   start a task and answer its questions
   status                where every task is, and the exact command that comes next
+
+Add --auto to new, run or resume and the command answers the approvals itself, up to a local commit
+on factory/ID. It stops for you at anything unexpected, and merging is still yours.
 
 Everyday:
   new [KIND] "..."      KIND is feature (the default), bug, improvement, refactor, docs or security
@@ -119,6 +124,76 @@ def model_confirm(text, kind, count=1):
     question = ("Use this Claude account for this command?" if kind == "authorize"
                 else f"Run {'this model' if count == 1 else 'these models'}?")
     return affirmative(terminal_answer(f"\n{text}\n\n{question} [y/N] "))
+
+
+AUTO_EXTRA_CALLS = 2  # one correction and the review of it: what --auto adds to the planned calls by default
+AUTO_STOPS = ("Stops for a person at: a specification that is not ready, risk security or deep, a changed source, "
+              "a blocked build, a review that does not end in APPROVED, and any model call beyond that number.")
+
+
+AUTO_HELP = ("answer the approvals for this one command and end in a local commit on factory/ID; nothing is "
+             "merged or pushed, and it stops for a person at anything unexpected")
+MAX_CALLS_HELP = (f"with --auto: the most model calls the task may use in total; by default the planned ones "
+                  f"and {AUTO_EXTRA_CALLS} more")
+
+
+def calls_ahead(flow, planned=None):
+    """Model calls of this task that were made, plus the approved ones that have not started yet."""
+    made = len(list(flow.state.directory.glob("*/result.json")))
+    allowance = flow.data.get("model_calls")
+    if allowance is None:
+        return made + len(flow.planned_calls() if planned is None else planned)
+    return made + sum(max(0, count - allowance["started"].get(stage, 0))
+                      for stage, count in allowance["planned"].items())
+
+
+@dataclass
+class Auto:
+    """One command typed with --auto: the yes a person would give, and the cases where it stops instead.
+
+    It lasts for that command and is never read from a settings file. Its approvals go through the same
+    rules as a person's, bound to the same hashes, and are stored with the command as their actor.
+    """
+    typed: str                 # the command as the owner typed it
+    limit: int | None = None   # --max-calls: the most model calls the task may have used when this command ends
+
+    @property
+    def actor(self):
+        return f"automatic · {self.typed}"
+
+    def within(self, flow, extra=0, planned=None):
+        """Whether the task stays inside the limit with `extra` more calls. Without --max-calls the limit is
+        set the first time it is needed: what is already made and approved, and AUTO_EXTRA_CALLS more."""
+        ahead = calls_ahead(flow, planned)
+        if self.limit is None:
+            self.limit = ahead + AUTO_EXTRA_CALLS
+            print(f"[FACTORY] Automatic run · at most {self.limit} model calls for {flow.task['id']} "
+                  f"({ahead} made or planned, {AUTO_EXTRA_CALLS} more for a correction and its review)", flush=True)
+        return ahead + extra <= self.limit
+
+    def refusal(self, flow, label, calls, offer):
+        """Why this approval is left to a person, or None when the automatic run may give it."""
+        risk = (flow.data.get("refinement") or {}).get("risk")
+        if label == "new source baseline":
+            return "the source, the specification or the factory rules changed since the last approval"
+        if risk in {"security", "deep"}:
+            return f"the task's risk is {risk}, which a person approves"
+        if calls is not None and not self.within(flow, planned=calls):
+            return (f"the task would use {calls_ahead(flow, calls)} model calls, more than the {self.limit} "
+                    "this command allows (--max-calls)")
+        if label == "final" and not offer:
+            return "no local commit can be made of the candidate, so a person decides what happens to it"
+        return None
+
+    def more(self, flow):
+        """The answer to model calls beyond the approved ones: yes while the task stays inside the limit."""
+        def answer(calls, reason, approved):
+            allowed = self.within(flow, extra=len(calls))
+            print(f"[FACTORY] Automatic run · {len(calls)} model call{'s' * (len(calls) > 1)} beyond the "
+                  f"{approved} approved · {'allowed' if allowed else 'not allowed'} within the limit of "
+                  f"{self.limit} · why: {reason}", flush=True)
+            return allowed
+        return answer
 
 
 def ask_for_more(flow):
@@ -348,15 +423,20 @@ def retire_worktree(flow):
         print(f"[FACTORY] IDE worktree · removed: {place}", flush=True)
 
 
-def approval_boundary(flow, kind=None, *, verbose=False, screen=None):
-    """Explain the pending approval, ask for it, and confirm what was stored."""
+def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None):
+    """Explain the pending approval, ask for it, and confirm what was stored.
+
+    auto: the command was typed with --auto. The same explanation is printed and the same binding is
+    stored; the answer comes from Auto.refusal instead of the terminal.
+    """
     def approve(name):
-        asked, wanted, planned = [], [], []
+        asked, wanted, planned, refused = [], [], [], []
 
         def confirm(label, binding):
             asked.append(label)
             offer = commit_offer(flow) if label == "final" else None
             planned[:] = []
+            calls = None
             try:
                 calls = flow.planned_calls() if label in {"baseline", "new source baseline"} else None
                 summary = views.approval_summary(flow, label, binding, verbose=verbose, calls=calls)
@@ -368,19 +448,29 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None):
                 print("[FACTORY] The source changed while this approval was prepared. Nothing was approved; "
                       "run the command again.", flush=True)
                 return False
-            answer = terminal_confirm(label, binding, summary or None, commit=offer)
+            if auto:
+                print("\n" + (summary or f"Approve {label} for this exact identity?\n{json.dumps(binding, indent=2)}"),
+                      flush=True)
+                refused[:] = [reason for reason in [auto.refusal(flow, label, calls, offer)] if reason]
+                answer = False if refused else "commit"
+            else:
+                answer = terminal_confirm(label, binding, summary or None, commit=offer)
             wanted[:] = [bool(offer) and answer == "commit"]
             return answer
 
-        done = flow.approve(name, confirm)
+        done = flow.approve(name, confirm, **({"actor": auto.actor} if auto else {}))
         if done and name == "baseline" and asked:
             # The model calls that were shown are the ones approved. Shown none: every call asks first.
             flow.grant(planned[0] if planned else [])
         if done:
-            print("\n" + views.approved_text(flow, asked[-1] if asked else name), flush=True)
+            print("\n" + views.approved_text(flow, asked[-1] if asked else name)
+                  + (f" Automatically, by {auto.typed}" if auto else ""), flush=True)
             if wanted == [True]:
                 print(flush=True)
                 commit_command(flow, approved=True)
+        elif refused:
+            print(f"\n[FACTORY] Automatic run stopped before this approval: {refused[0]}. Nothing was approved. "
+                  f"A person decides from here: {views.command(flow, 'approve')}", flush=True)
         elif asked:
             print("\nNot approved. Nothing was changed.", flush=True)
         return done
@@ -393,7 +483,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None):
             return False
         return approve("plan")
     if stage == "FINAL_APPROVAL_REQUIRED":
-        offer_review(flow, screen)
+        if not auto:
+            offer_review(flow, screen)
         return approve("final")
     raise Blocked("This stage is not awaiting approval")
 
@@ -454,6 +545,8 @@ def build_parser():
                              help="attest that subscription usage is authorized and overages are off")
             sub.add_argument("--authorize-claude", action="store_true",
                              help="explicitly authorize this Claude account for the invocation")
+            sub.add_argument("--auto", action="store_true", help=AUTO_HELP)
+            sub.add_argument("--max-calls", type=int, metavar="N", help=MAX_CALLS_HELP)
     for name in ("show", "diff", "worktree", "commit", "refine", "plan", "review-plan", "approve", "run", "resume",
                  "run-all", "report", "pause", "cancel"):
         sub = commands.add_parser(name)
@@ -491,6 +584,8 @@ def build_parser():
             group = sub.add_mutually_exclusive_group()
             group.add_argument("--interactive", dest="interactive", action="store_true", default=None)
             group.add_argument("--non-interactive", dest="interactive", action="store_false")
+            group.add_argument("--auto", action="store_true", help=AUTO_HELP)
+            sub.add_argument("--max-calls", type=int, metavar="N", help=MAX_CALLS_HELP)
         if name == "refine":
             sub.add_argument("--provider", choices=sorted(ADAPTERS))
         if name in {"run", "resume"}:
@@ -637,11 +732,29 @@ def worktree_command(flow, screen, args):
     return 0
 
 
-def start(root, cfg, flow, screen, args, session):
+STOPPED = 2  # the exit code of an automatic run that stopped for a person; 0 is a commit, 1 a failed command
+
+
+def auto_result(flow):
+    """How an automatic run ended: 0 with the candidate committed on its branch, otherwise STOPPED."""
+    key = flow.task["id"]
+    try:
+        made = flow.data["stage"] == "COMPLETED" and commit.recorded(flow.root, flow.candidate_hash())
+    except (FactoryError, KeyError, OSError, subprocess.SubprocessError):
+        made = None
+    if made:
+        print(f"\n[FACTORY] Automatic run finished: {key} is committed as {made[0][:10]} on {commit.branch(key)}. "
+              "Nothing was merged or pushed: read it, then merge it yourself.", flush=True)
+        return 0
+    print(f"\n[FACTORY] Automatic run stopped for you at {key}. See Next above.", flush=True)
+    return STOPPED
+
+
+def start(root, cfg, flow, screen, args, session, typed):
     """At a terminal, `new` goes on from the registered sentence: one question before the first model call,
     the scope approval, which also covers the planned calls, and the final approval. Every no stops here
     with the task saved, and the step-by-step commands still work from wherever it stopped."""
-    key = flow.task["id"]
+    key, auto = flow.task["id"], args.auto
     step = views.next_step(flow)
     stepwise = ["Next: " + step["text"], *("  " + line for line in step["commands"])]
     flags = ["--" + name for name in ("subscription-only", "authorize-claude") if getattr(args, name.replace("-", "_"))]
@@ -656,36 +769,55 @@ def start(root, cfg, flow, screen, args, session):
             pass
     claude = claude_unauthorized(flow, likely)
     first = model_block("1 planned call before there is a specification to approve", [flow.call("refine", "refiner")])
-    try:
-        go = model_confirm(first + ("\n\n" + claude_note(claude) if claude else ""), "start")
-    except Blocked:
-        go = False
-    if not go:
-        print("\n".join(["No model was called.", *stepwise]))
-        return 0
+    if auto and claude:
+        print(f"[FACTORY] Claude is the model for {', '.join(claude)}, and nobody is asked in an automatic run: "
+              "add --authorize-claude to the command. No model was called.")
+        return STOPPED
+    if auto:
+        print(f"[FACTORY] Automatic run · {typed}\n  {AUTO_STOPS}\n\n{first}", flush=True)
+    else:
+        try:
+            go = model_confirm(first + ("\n\n" + claude_note(claude) if claude else ""), "start")
+        except Blocked:
+            go = False
+        if not go:
+            print("\n".join(["No model was called.", *stepwise]))
+            return 0
     if claude:
         flow.providers.claude = True
         flags.append("--authorize-claude")
     code = main(["refine", key, *flags], root, session=session, chained=True)
     state = State(flow.state.directory, flow.task)
     if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
-        return code
+        if auto and state.data["stage"] == "REFINED":
+            print(f"\n[FACTORY] Automatic run stopped: the refinement says {state.data['refinement']['outcome']}, "
+                  "not ready. Nothing was approved.")
+        return STOPPED if auto and state.data["stage"] != "FAILED" else code
     print(f"\nSpecification · {flow.spec_path.relative_to(root).as_posix()}\n", flush=True)
     screen.markdown(flow.spec_path.read_text())
     print(flush=True)
-    return main(["run", key, *flags], root, session=session)
+    if auto:
+        flags += ["--auto", *(["--max-calls", str(args.max_calls)] if args.max_calls is not None else [])]
+    return main(["run", key, *flags], root, session=session, typed=typed)
 
 
-def main(argv=None, root=ROOT, *, session=None, chained=False):
+def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
     """session: the model calls of the command the owner typed, shared by the commands it runs in turn.
-    chained: this command is one of those, so the next one says what there is to say."""
+    chained: this command is one of those, so the next one says what there is to say.
+    typed: the command the owner typed, when this one was started by it."""
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         build_parser().print_help()
         return 0
     args = build_parser().parse_args(argv)
+    direct = typed is None
+    typed = typed or shlex.join(["./factory", *argv])
     if args.command == "new":
         args.kind, args.description = new_request(args.words)
+    wants_auto = getattr(args, "auto", False)
+    limit = getattr(args, "max_calls", None)
+    require(limit is None or (wants_auto and limit > 0), "--max-calls N goes with --auto, and N is at least 1")
+    auto = Auto(typed, limit) if wants_auto else None
     session = [] if session is None else session
     cfg = load_config(root / ".ai-factory/factory.toml")
     load_tasks(root, cfg)
@@ -701,9 +833,15 @@ def main(argv=None, root=ROOT, *, session=None, chained=False):
         load_tasks(root, cfg)
         task = cfg["tasks"][key]
         flow = flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args)
-        if (command == "new" and flow.data["stage"] == "BACKLOG" and cfg["factory"].get("interactive", True)
-                and flow.providers.subscription and at_terminal()):
-            return start(root, cfg, flow, screen, args, session)
+        if auto and not (command == "new" and flow.data["stage"] == "BACKLOG" and flow.providers.subscription):
+            print("[FACTORY] Automatic run not started: " + (
+                "the task already exists and is past its registration. Continue it with "
+                f"{views.command(flow, 'resume', '--auto')}" if flow.providers.subscription else
+                "subscription use is not confirmed. Add --subscription-only, or confirm once with ./factory setup."))
+            return STOPPED
+        if command == "new" and flow.data["stage"] == "BACKLOG" and flow.providers.subscription and (
+                auto or (cfg["factory"].get("interactive", True) and at_terminal())):
+            return start(root, cfg, flow, screen, args, session, typed)
         step = views.next_step(flow)
         print("\n".join(["Next: " + step["text"], *("  " + line for line in step["commands"])]))
         return 0
@@ -860,7 +998,7 @@ def main(argv=None, root=ROOT, *, session=None, chained=False):
                 describe(flow, verbose=verbose)
                 print("\nNo model was called. A live command needs --subscription-only as shown under Next, "
                       "or confirm once with ./factory setup.")
-                return 0
+                return STOPPED if auto else 0
             if command in {"run", "resume"}:
                 try:
                     choice = flow.choose_provider(args.provider, args.model)
@@ -895,21 +1033,38 @@ def main(argv=None, root=ROOT, *, session=None, chained=False):
             interactive = getattr(args, "interactive", None)
             if interactive is None:
                 interactive = cfg["factory"].get("interactive", True)
-            if interactive:
+            if auto:
+                # The approvals are answered by the rules of Auto, so the run goes on as an interactive one does.
+                interactive = True
+                if direct:
+                    print(f"[FACTORY] Automatic run · {typed}\n  {AUTO_STOPS}", flush=True)
+                unready = (flow.data["stage"] == "BACKLOG" and "it is not refined yet: "
+                           + views.command(flow, "refine", live=True)
+                           or flow.data["stage"] == "REFINED" and flow.data["refinement"]["outcome"] != "ready"
+                           and f"the refinement says {flow.data['refinement']['outcome']}, not ready"
+                           or "baseline" in flow.data["approvals"] and flow.data.get("model_calls") is None
+                           and "its scope was approved before model calls were counted, so no limit can be kept")
+                if unready:
+                    describe(flow, verbose=verbose)
+                    print(f"\n[FACTORY] Automatic run stopped: {unready}. Nothing was approved.")
+                    return STOPPED
+                flow.more_calls = auto.more(flow)
+            elif interactive:
                 flow.more_calls = ask_for_more(flow)
             if flow.data["stage"] == "REFINED" and not flow.has_approval("baseline"):
                 if not interactive:
                     describe(flow, verbose=verbose)
                     return 0
                 claude = claude_unauthorized(flow, flow.planned_calls())
-                if claude and not authorize_claude(flow, claude):
+                if claude and (auto or not authorize_claude(flow, claude)):
                     # Said before the scope is approved, not after two model calls have been spent on the way.
                     print(f"[FACTORY] Claude is the model for {', '.join(claude)}, and this command was not "
                           "given --authorize-claude. Nothing was approved and no model was called.\n"
-                          f"  {views.command(flow, command, live=True)}", file=sys.stderr)
-                    return 1
-                if not approval_boundary(flow, verbose=verbose, screen=screen):
-                    return 1
+                          f"  {views.command(flow, command, *(['--auto'] if auto else []), live=True)}",
+                          file=sys.stderr)
+                    return STOPPED if auto else 1
+                if not approval_boundary(flow, verbose=verbose, screen=screen, auto=auto):
+                    return STOPPED if auto else 1
             if command in {"plan", "review-plan"} and flow.data["stage"] in {
                     "TEST_IMPLEMENTATION", "RED_VERIFICATION", "IMPLEMENTATION", "GREEN_VERIFICATION",
                     "FINAL_REVIEW", "FINAL_APPROVAL_REQUIRED", "COMPLETED"}:
@@ -917,12 +1072,12 @@ def main(argv=None, root=ROOT, *, session=None, chained=False):
                 return 0
             stop = {"plan": "PLAN_READY", "review-plan": "PLAN_APPROVAL_REQUIRED"}.get(command)
             if command in {"run", "resume"}:
-                mirror(flow, screen, offer=interactive)
+                mirror(flow, screen, offer=interactive and not auto)
             if command != "plan" or flow.data["stage"] in {"BACKLOG", "REFINED", "PLANNING"}:
                 flow.advance(stop=stop)
             while command in {"run", "resume"} and interactive and flow.data["stage"] in {
                     "PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}:
-                if not approval_boundary(flow, verbose=verbose, screen=screen):
+                if not approval_boundary(flow, verbose=verbose, screen=screen, auto=auto):
                     break
                 if flow.data["stage"] == "COMPLETED":
                     break  # nothing is left to run, and the stage hook would write a worktree the commit just removed
@@ -931,6 +1086,8 @@ def main(argv=None, root=ROOT, *, session=None, chained=False):
             describe(flow, verbose=verbose)
             if flow.data["stage"] == "COMPLETED" and worktree.exists(root, state.directory, task["id"]):
                 print(f"\nThe IDE worktree is still there. Remove it with {views.command(flow, 'worktree', '--remove')}")
+            if auto:
+                return auto_result(flow)
             return 0
         except KeyboardInterrupt:
             flow.providers.cancel.set()
@@ -962,6 +1119,9 @@ def main(argv=None, root=ROOT, *, session=None, chained=False):
                     describe(flow)
                 except (FactoryError, KeyError, OSError):
                     pass
+            if auto and flow.data["stage"] != "FAILED":
+                print(f"\n[FACTORY] Automatic run stopped for you: {error}", flush=True)
+                return STOPPED
             return 1
         finally:
             if state.file.exists():

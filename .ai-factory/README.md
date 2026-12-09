@@ -66,6 +66,30 @@ Lines that start with `[MODEL]` are model calls on your subscriptions. Lines tha
 
 A model call that was not in the group you approved asks first, with the reason: a correction after a failed build, a proposal the controller refused, a review that wants changes. A correction and the new final review it leads to are one question. If you say no, or there is no terminal to ask at, the task pauses and `./factory resume ID` asks again. `max_correction_iterations` still limits how many corrections there can be.
 
+### Letting one command answer the approvals
+
+```sh
+./factory new "Support HTTP HEAD requests" --auto
+./factory resume F001 --auto
+```
+
+`--auto` answers the approvals for the command it is typed on: the first model call, the scope with its planned calls, the plan in the Standard pipeline, and the verified candidate. It ends with the candidate as one local commit on `factory/F001`. Nothing is merged or pushed, so reading that branch and merging it is where you decide.
+
+The approvals go through the same checks as yours and are stored as automatic, with the command. `--auto` is a flag only: no settings file can turn it on.
+
+It stops and leaves the task for you when:
+
+- the refinement is not `ready`, or the task's risk is `security` or `deep`;
+- the source, the specification or the factory rules changed after an approval;
+- the build is blocked, or fails without the change;
+- the final review ends in anything but `APPROVED`, or the correction limit is reached;
+- no local commit can be made of the candidate;
+- the task would use more model calls than the limit. The limit is the planned calls and two more, enough for one correction and its review. `--max-calls N` sets another total.
+
+Nobody is asked in an automatic run, so if Claude is one of the models the command needs `--authorize-claude`.
+
+The exit code is `0` when the candidate is committed, `2` when the run stopped for you with the task saved, and `1` when the command itself failed. `./factory status` shows why it stopped and the command that continues.
+
 **Required:** Python 3.11+, Git, Maven, JDK 11 and 21, and at least one signed-in official CLI (`codex`, `claude` or `agy`). macOS and Linux terminals work directly; Windows contributors can use WSL.
 
 **Recommended:** [Glow](https://github.com/charmbracelet/glow) for Markdown, [Delta](https://github.com/dandavison/delta) for diffs, [Bat](https://github.com/sharkdp/bat) for highlighting. The factory works without them and never installs anything unasked.
