@@ -1621,6 +1621,82 @@ class OnboardingTest(Presentation):
         self.assertNotIn("Claude subscription", said)
         self.assertEqual(self.consents(), {"subscription_confirmed": True, "claude_authorized": False})
 
+    def signed_out(self, *names, state="sign-in required"):
+        found = machine(local=True)
+        for name in names:
+            found["providers"][name]["sign_in"] = {"state": state, "detail": "not signed in"}
+        (self.root / onboarding.LOCAL_FILE).write_text(resilience.SESSION_MODE)
+        return found
+
+    def test_a_declined_sign_in_starts_nothing_and_setup_goes_on(self):
+        _, said, ran = self.setup_with(self.signed_out("codex"), ["n", "", ""])
+        self.assertIn("Sign in to Codex using your browser? [y/N]", said)
+        self.assertIn("Codex stays signed out. Factory stops before any call to it until you sign in.", said)
+        self.assertEqual(ran, [])
+        self.assertIn("Consents unchanged.", said, "setup went on to the consents")
+
+    def test_enter_at_the_sign_in_question_is_a_no(self):
+        _, _, ran = self.setup_with(self.signed_out("claude"), ["", "", ""])
+        self.assertEqual(ran, [])
+
+    def test_an_interrupted_sign_in_ends_setup_and_writes_nothing(self):
+        found = self.signed_out("codex")
+        before = (self.root / onboarding.LOCAL_FILE).read_text()
+
+        def interrupted(argv):
+            raise KeyboardInterrupt
+
+        said = []
+        with patch.object(onboarding, "survey", return_value=found):
+            code = onboarding.setup(self.root, self.base.cfg, ask=lambda question: "y", run=interrupted,
+                                    which=Tools("brew").which, out=said.append)
+        self.assertEqual(code, 130)
+        self.assertIn("Sign-in interrupted. Nothing was saved.", "\n".join(said))
+        self.assertEqual((self.root / onboarding.LOCAL_FILE).read_text(), before)
+
+    def test_a_yes_runs_the_official_sign_in_and_then_asks_the_cli_again(self):
+        found = self.signed_out("codex", "claude")
+        found["providers"]["claude"]["sign_in"]["state"] = "invalid sign-in mode"
+        with patch.object(onboarding, "sign_in_status", return_value=("signed in", "ChatGPT")) as again:
+            _, said, ran = self.setup_with(found, ["y", "y", "", "", ""])
+        self.assertEqual(ran, [["/bin/codex", "-c", 'cli_auth_credentials_store="auto"', "login"],
+                               ["/bin/claude", "auth", "login", "--claudeai"]])
+        self.assertEqual([call.args[0] for call in again.call_args_list], ["codex", "claude"])
+        self.assertIn("Codex: signed in (ChatGPT).", said)
+
+    def test_gemini_gets_the_documented_sign_in_steps_and_no_command(self):
+        _, said, ran = self.setup_with(self.signed_out("gemini"), ["", "", ""])
+        self.assertIn("run `agy` in a terminal and sign in with Google OAuth", said)
+        self.assertNotIn("Sign in to Gemini", said)
+        self.assertEqual(ran, [])
+
+    def test_setup_and_doctor_ask_only_status_commands_and_never_print_a_credential(self):
+        asked = []
+
+        def cli(argv, cwd):
+            asked.append(argv[1:])
+            if argv[-1] == "--version":
+                return legacy.ProcessResult(argv, 0, 0, "9.9.9", "")
+            if argv[-1] == "--help":
+                return legacy.ProcessResult(argv, 0, 0, " ".join(sum(onboarding.EXPECTED_FLAGS.values(), [])), "")
+            return legacy.ProcessResult(argv, 0, 0, "Logged in using an API key - sk-" + "b2" * 12, "")
+
+        with patch("httpkt_factory.providers.shutil.which", side_effect=lambda name: f"/bin/{name}"), \
+                patch("httpkt_factory.onboarding.metadata", side_effect=cli), \
+                patch("httpkt_factory.providers.metadata", side_effect=cli), \
+                patch("httpkt_factory.providers.run_streaming", side_effect=AssertionError("a model was called")):
+            plain = onboarding.survey(self.root, self.base.cfg)
+            found = onboarding.survey(self.root, self.base.cfg, auth=True)
+        self.assertNotIn("sign_in", plain["providers"]["codex"], "not checked, so not reported")
+        self.assertIn("sign-in not checked (./factory doctor --auth)", onboarding.doctor_text(self.root, plain))
+        self.assertEqual(found["providers"]["codex"]["sign_in"], {"state": "invalid sign-in mode", "detail": "not ChatGPT"})
+        text = onboarding.doctor_text(self.root, found) + json.dumps(found)
+        self.assertNotIn("sk-", text)
+        self.assertIn("codex    9.9.9 · /bin/codex · invalid sign-in mode (not ChatGPT)", text)
+        self.assertTrue(text.split("Next\n")[1].startswith("  ./factory setup"))
+        allowed = {("--version",), ("--help",), ("login", "status"), ("auth", "status", "--json"), ("models",)}
+        self.assertTrue(all(any(tuple(argv[-len(tail):]) == tail for tail in allowed) for argv in asked), asked)
+
     def test_doctor_separates_required_from_recommended_and_names_the_install_command(self):
         text = onboarding.doctor_text(self.root, machine(providers=("claude",), tools=("glow",)))
         required, recommended = text.split("Recommended")
@@ -1631,7 +1707,8 @@ class OnboardingTest(Presentation):
         self.assertIn("delta    MISSING · diff rendering", recommended)
         self.assertIn("Install: brew install git-delta bat", recommended)
         self.assertIn("./factory setup", text)
-        self.assertTrue(text.rstrip().endswith("Ready."), "one provider and no display tools is a working setup")
+        self.assertIn("\nReady.\n", text, "one provider and no display tools is a working setup")
+        self.assertTrue(text.endswith("Next\n  ./factory setup"), "no subscription consent is saved yet")
         self.assertFalse(onboarding.healthy(machine(providers=())))
         self.assertIn("Not ready", onboarding.doctor_text(self.root, machine(providers=())))
 

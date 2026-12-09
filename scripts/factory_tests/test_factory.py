@@ -17,7 +17,9 @@ sys.path.insert(0, str(SCRIPTS))
 
 from httpkt_factory.core import Blocked, State, identity, load_config, profile, sha
 from httpkt_factory.intake import HEADINGS, load_tasks, register
-from httpkt_factory.providers import (AgentResult, AntigravityProvider, ClaudeProvider, CodexProvider,
+from httpkt_factory.providers import (CATALOG, INVALID_MODE, SIGN_IN_REQUIRED, SIGNED_IN, UNVERIFIED,
+                                     SignInRequired, sign_in_status,
+                                     AgentResult, AntigravityProvider, ClaudeProvider, CodexProvider,
                                      ProcessFailure, ProcessResult, Providers, SCHEMA, environment,
                                      failure_kind, redact, run_process)
 from httpkt_factory.quality import Quality, expected_red, passed, surefire
@@ -113,6 +115,111 @@ class FakeQuality:
         result = self.green_queue.pop(0) if self.green_queue else False
         gate = "MAVEN-JAVA-11" if self.green_missing else "GREEN"
         return [{"gate": gate, "passed": result, "missing": self.green_missing, "tests": 2}]
+
+
+def answered(stdout="", stderr="", code=0):
+    """A fake status or catalog command: what the official CLI would print. No CLI is run."""
+    return ProcessResult(["fake"], code, 0.01, stdout, stderr)
+
+
+CLAUDE_STATUS = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"}
+FAKE_KEY = "sk-" + "a1" * 12
+
+
+class SignInTest(unittest.TestCase):
+    """Each CLI's own status, read without inference: signed in, sign-in required, wrong mode, or not known."""
+
+    def status(self, adapter, result):
+        with patch("httpkt_factory.providers.metadata", return_value=result) as metadata:
+            found = adapter.sign_in("cli", ROOT)
+        return found, metadata.call_args.args[0]
+
+    def test_claude_with_a_first_party_subscription_is_signed_in(self):
+        found, argv = self.status(ClaudeProvider(), answered(json.dumps(CLAUDE_STATUS)))
+        self.assertEqual(found, (SIGNED_IN, "subscription max"))
+        self.assertEqual(argv, ["cli", "--restricted", "auth", "status", "--json"])
+
+    def test_claude_without_a_sign_in_needs_one_and_says_so_before_any_call(self):
+        result = answered(json.dumps({"loggedIn": False}), code=1)
+        self.assertEqual(self.status(ClaudeProvider(), result)[0], (SIGN_IN_REQUIRED, "not signed in"))
+        with patch("httpkt_factory.providers.metadata", return_value=result):
+            with self.assertRaises(SignInRequired) as raised:
+                ClaudeProvider().check("claude", ROOT, {"model": "claude-fable-5-2"})
+        self.assertEqual(raised.exception.provider, "claude")
+        self.assertIn("Run ./factory setup", str(raised.exception))
+
+    def test_claude_on_api_billing_or_an_unknown_plan_is_refused_not_offered_a_sign_in(self):
+        for change in ({"authMethod": "api_key"}, {"apiProvider": "bedrock"}, {"subscriptionType": "free"},
+                       {"subscriptionType": None}):
+            with self.subTest(change=change):
+                result = answered(json.dumps({**CLAUDE_STATUS, **change}))
+                self.assertEqual(self.status(ClaudeProvider(), result)[0][0], INVALID_MODE)
+                with patch("httpkt_factory.providers.metadata", return_value=result):
+                    with self.assertRaisesRegex(Blocked, "first-party") as raised:
+                        ClaudeProvider().check("claude", ROOT, {"model": "claude-fable-5-2"})
+                self.assertNotIsInstance(raised.exception, SignInRequired)
+
+    def test_codex_with_chatgpt_is_signed_in_and_any_other_mode_is_refused(self):
+        self.assertEqual(self.status(CodexProvider(), answered("Logged in using ChatGPT"))[0], (SIGNED_IN, "ChatGPT"))
+        found, argv = self.status(CodexProvider(), answered(f"Logged in using an API key - {FAKE_KEY}"))
+        self.assertEqual(found, (INVALID_MODE, "not ChatGPT"))
+        self.assertEqual(argv[-2:], ["login", "status"])
+        self.assertEqual(self.status(CodexProvider(), answered("", "Not logged in", 1))[0],
+                         (SIGN_IN_REQUIRED, "not signed in"))
+
+    def test_gemini_reports_a_catalog_not_a_confirmed_plan(self):
+        found, argv = self.status(AntigravityProvider(), answered("  gemini-4-carbon-high  Gemini\n"))
+        self.assertEqual(found, (CATALOG, "Google account"))
+        self.assertNotEqual(CATALOG, SIGNED_IN, "a catalog shows access, not every term of the plan")
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        self.assertEqual((settings["useG1Credits"], settings["modelProvider"], settings["gcp"]), (False, "", {}),
+                         "the catalog check itself runs without API mode or Google AI credits")
+        self.assertEqual(argv[-1], "models")
+
+    def test_gemini_without_a_sign_in_or_without_a_catalog(self):
+        signed_out = answered("", "Authentication required. Please log in.", 1)
+        self.assertEqual(self.status(AntigravityProvider(), signed_out)[0], (SIGN_IN_REQUIRED, "not signed in"))
+        broken = answered("", "internal error", 1)
+        self.assertEqual(self.status(AntigravityProvider(), broken)[0], (UNVERIFIED, "unexpected answer"))
+        with patch("httpkt_factory.providers.metadata", return_value=broken):
+            with self.assertRaisesRegex(Blocked, "Could not verify the Gemini sign-in"):
+                AntigravityProvider().check("agy", ROOT, {"model": "gemini-4-carbon-high"})
+
+    def test_a_network_error_or_a_timeout_is_never_read_as_an_expired_sign_in(self):
+        refused = answered("", "error sending request: connection refused", 1)
+        self.assertEqual(self.status(CodexProvider(), refused)[0], (UNVERIFIED, "network error"))
+        with patch("httpkt_factory.providers.metadata", return_value=refused):
+            with self.assertRaisesRegex(Blocked, r"Could not verify the Codex sign-in \(network error\)") as raised:
+                CodexProvider().check("codex", ROOT, {"model": "gpt-6.2-sol"})
+        self.assertNotIsInstance(raised.exception, SignInRequired)
+        with patch("httpkt_factory.providers.metadata", side_effect=ProcessFailure("timeout", "codex")):
+            self.assertEqual(sign_in_status("codex", "codex", ROOT), (UNVERIFIED, "timed out"))
+        with patch("httpkt_factory.providers.metadata", side_effect=Blocked("could not start executable")):
+            self.assertEqual(sign_in_status("claude", "claude", ROOT), (UNVERIFIED, "could not start the CLI"))
+
+    def test_a_missing_cli_or_model_and_an_exhausted_quota_stay_what_they_are(self):
+        missing = copy.deepcopy(CFG)
+        missing["providers"]["codex"]["executable"] = "codex-not-installed-here"
+        with self.assertRaisesRegex(Blocked, "Executable not found"):
+            Providers(missing, subscription=True).ready({"provider": "codex", "model": "gpt-6.2-sol"}, ROOT)
+        with patch("httpkt_factory.providers.metadata", return_value=answered("Logged in using ChatGPT")), \
+                patch.object(CodexProvider, "catalog", return_value={"gpt-6.2-sol": ["high"]}):
+            with self.assertRaisesRegex(Blocked, "unavailable in catalog"):
+                CodexProvider().check("codex", ROOT, {"model": "gpt-retired"})
+        self.assertEqual(failure_kind("You've hit your usage limit"), "quota")
+
+    def test_a_passed_check_serves_parallel_calls_of_one_command_and_is_never_stored(self):
+        providers = Providers(CFG, subscription=True, claude=True)
+        model = {"provider": "claude", "model": "claude-fable-5-2", "effort": "high"}
+        with patch("httpkt_factory.providers.executable_for", return_value="claude"), \
+                patch("httpkt_factory.providers.metadata", return_value=answered(json.dumps(CLAUDE_STATUS))) as status:
+            providers.ready(model, ROOT)
+            providers.ready(model, ROOT)
+            self.assertEqual(status.call_count, 1)
+            providers.checked[("claude", "claude-fable-5-2", "high")] = (time.monotonic() - 61, "old")
+            providers.ready(model, ROOT)
+            self.assertEqual(status.call_count, 2, "after a minute the CLI is asked again")
+        self.assertEqual(Providers(CFG, subscription=True, claude=True).checked, {}, "a new command starts empty")
 
 
 class ConfigAndAdaptersTest(unittest.TestCase):
@@ -225,7 +332,8 @@ class ConfigAndAdaptersTest(unittest.TestCase):
                 patch.object(CodexProvider, "catalog", return_value={}):
             with self.assertRaisesRegex(Blocked, "unavailable"):
                 CodexProvider().check("codex", ROOT, {"model": "missing"})
-        with patch.object(AntigravityProvider, "catalog", return_value={"gemini-other"}):
+        listed = ProcessResult([], 0, 0.01, "  gemini-other  Gemini Other\n", "")
+        with patch.object(AntigravityProvider, "models", return_value=listed):
             with self.assertRaisesRegex(Blocked, "unavailable"):
                 AntigravityProvider().check("agy", ROOT, {"model": "gemini-4-carbon-high"})
         result.stdout = '{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty","subscriptionType":"team"}'

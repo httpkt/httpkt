@@ -23,7 +23,7 @@ from httpkt_factory.core import (Blocked, FactoryError, INTERRUPTED, State, atom
 from httpkt_factory.display import Display, VIEWERS
 from httpkt_factory.intake import KINDS, PRIORITIES, load_tasks, register
 from httpkt_factory.onboarding import configure, doctor_text, healthy, setup, show_models, survey
-from httpkt_factory.providers import ADAPTERS, ProcessFailure, Providers
+from httpkt_factory.providers import ADAPTERS, NAMES, ProcessFailure, Providers, SignInRequired
 from httpkt_factory.quality import Quality
 from httpkt_factory.workflow import Unauthorized, Workflow
 
@@ -224,6 +224,24 @@ def setup_required(reason, then):
 
 SUBSCRIPTION_REASON = ("This project has no saved confirmation that your subscriptions may be used, with paid "
                        "overages and additional API spending disabled.")
+
+
+def signed_out(error):
+    """The provider whose sign-in is missing or expired, when that is what stopped the task."""
+    if isinstance(error, SignInRequired) or isinstance(error, ProcessFailure) and error.kind == "authentication":
+        return getattr(error, "provider", None)
+    return None
+
+
+def sign_in_required(flow, provider):
+    """A sign-in ended or was never made: what is kept, and the two commands that go on. Nothing signs in here."""
+    stage = views.effective_stage(flow.data)
+    step = next((name for name, stages in views.STEPS if stage in stages), stage)
+    print("\n".join(["", "[FACTORY] Authentication required", "", f"  Provider   {NAMES.get(provider, provider)}",
+                     f"  Task       {flow.task['id']}", f"  Stage      {step}", "",
+                     "The task, its approvals, the candidate and earlier build results are saved. Nothing "
+                     "switches to paid usage or to another provider.", "", "Run:", "  ./factory setup", "",
+                     "Continue:", f"  {views.command(flow, 'resume', live=True)}"]), flush=True)
 
 
 def claude_reason(roles):
@@ -546,8 +564,10 @@ def build_parser():
     technical = "also show hashes, paths and timings"
     machine = "print one JSON document instead of text"
     commands.add_parser("setup", help="check this machine and create personal settings")
-    commands.add_parser("doctor", help="check tools, providers and configuration").add_argument(
-        "--json", action="store_true", help=machine)
+    doctor = commands.add_parser("doctor", help="check tools, providers and configuration")
+    doctor.add_argument("--json", action="store_true", help=machine)
+    doctor.add_argument("--auth", action="store_true",
+                        help="also ask each configured provider's CLI whether it is signed in (no model call)")
     commands.add_parser("list", help="all tasks, one line each").add_argument(
         "--json", action="store_true", help=machine)
     status = commands.add_parser("status", help="where each task is and what to run next")
@@ -878,7 +898,7 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
         print("\n".join(["Next: " + step["text"], *("  " + line for line in step["commands"])]))
         return 0
     if command == "doctor":
-        found = survey(root, cfg)
+        found = survey(root, cfg, auth=args.auth)
         emit(found) if args.json else print(doctor_text(root, found))
         return 0 if healthy(found) else 1
     if command == "setup":
@@ -1155,6 +1175,8 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
                 try:
                     flow.collect_runs()
                     describe(flow)
+                    if signed_out(error):
+                        sign_in_required(flow, signed_out(error))
                 except (FactoryError, KeyError, OSError):
                     pass
             if auto and flow.data["stage"] != "FAILED":

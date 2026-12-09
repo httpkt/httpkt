@@ -7,7 +7,7 @@ import shutil
 import signal
 import subprocess
 from tempfile import TemporaryFile
-from threading import Event
+from threading import Event, Lock
 import time
 
 from .core import Blocked, FactoryError, require
@@ -49,6 +49,45 @@ def failure_kind(message):
         "permission": r"permission denied|operation not permitted|sandbox.*not available|requires approval",
     }
     return next((kind for kind, rx in rules.items() if re.search(rx, message, re.I)), "process_error")
+
+
+# What a sign-in check found. A model catalog shows that agy can reach the account, not every term of the plan.
+SIGNED_IN, CATALOG = "signed in", "model catalog available"
+SIGN_IN_REQUIRED, INVALID_MODE, UNVERIFIED = "sign-in required", "invalid sign-in mode", "could not verify"
+NETWORK = re.compile(r"network|connection|timed? ?out|dns|unreachable|offline|getaddrinfo|ENOTFOUND|ECONN", re.I)
+NAMES = {"codex": "Codex", "claude": "Claude", "gemini": "Gemini"}
+
+
+class SignInRequired(Blocked):
+    """The provider's CLI is not signed in. Only ./factory setup offers its official sign-in."""
+
+    def __init__(self, provider):
+        super().__init__(f"{NAMES.get(provider, provider)} sign-in required. Run ./factory setup to sign in. "
+                         "No model call was started.")
+        self.provider = provider
+
+
+def unverified(result):
+    """A status command that neither confirmed nor refused the sign-in: never read as an expired login."""
+    return UNVERIFIED, "network error" if NETWORK.search(result.stdout + result.stderr) else "unexpected answer"
+
+
+def sign_in_status(name, executable, cwd):
+    """The sign-in state of one CLI from its own status or catalog command. No inference, no credential file."""
+    try:
+        return ADAPTERS[name].sign_in(executable, cwd)
+    except ProcessFailure as error:
+        return UNVERIFIED, "timed out" if error.kind == "timeout" else error.kind
+    except Blocked:
+        return UNVERIFIED, "could not start the CLI"
+
+
+def require_signed_in(name, state, detail, invalid):
+    if state == SIGN_IN_REQUIRED:
+        raise SignInRequired(name)
+    require(state != INVALID_MODE, invalid)
+    require(state in {SIGNED_IN, CATALOG}, f"Could not verify the {NAMES[name]} sign-in ({detail}). "
+                                           "No model call was started; try again.")
 
 
 class ProcessFailure(FactoryError):
@@ -266,10 +305,19 @@ class CodexProvider:
                 error = str(event.get("error", event.get("message", "")))
         return AgentResult(result, message, model, usage, session, error if result.code or not message else None)
 
+    login = ["-c", 'cli_auth_credentials_store="auto"', "login"]  # the official browser sign-in with ChatGPT
+
+    def sign_in(self, executable, cwd):
+        result = metadata([executable, *self.login, "status"], cwd)
+        text = (result.stdout + result.stderr).lower()
+        if result.code == 0 and "logged in using chatgpt" in text:
+            return SIGNED_IN, "ChatGPT"
+        if "not logged in" in text:
+            return SIGN_IN_REQUIRED, "not signed in"
+        return (INVALID_MODE, "not ChatGPT") if result.code == 0 and "logged in" in text else unverified(result)
+
     def check(self, executable, cwd, model):
-        auth = metadata([executable, "-c", 'cli_auth_credentials_store="auto"', "login", "status"], cwd)
-        require(auth.code == 0 and "logged in using chatgpt" in (auth.stdout + auth.stderr).lower(),
-                "Codex requires the ChatGPT login mode")
+        require_signed_in("codex", *self.sign_in(executable, cwd), "Codex requires the ChatGPT login mode")
         catalog = self.catalog(executable, cwd)
         require(model["model"] in catalog, f"Codex model unavailable in catalog: {model['model']}")
         require(model.get("effort", "high") in catalog[model["model"]], "Codex reasoning effort is unsupported")
@@ -306,15 +354,27 @@ class ClaudeProvider:
         return AgentResult(result, structured(event.get("structured_output")) or structured(event.get("result")),
                            observed, event.get("usage", {}), event.get("session_id"), error)
 
-    def check(self, executable, cwd, model):
+    login = ["auth", "login", "--claudeai"]  # the official browser sign-in with a Claude subscription
+    plans = {"pro", "max", "max_5x", "max_20x", "ultra", "team", "enterprise"}
+
+    def sign_in(self, executable, cwd):
         result = metadata([executable, "--restricted", "auth", "status", "--json"], cwd)
-        auth = structured(result.stdout) or {}
-        require(result.code == 0 and auth.get("loggedIn") is True and auth.get("authMethod") == "claude.ai"
-                and auth.get("apiProvider") == "firstParty"
-                and auth.get("subscriptionType") in {"pro", "max", "max_5x", "max_20x", "ultra", "team", "enterprise"},
-                "Claude requires a first-party Claude subscription login; API, gateway and unknown modes are blocked")
+        auth = structured(result.stdout)
+        if auth is None:
+            return unverified(result)
+        if auth.get("loggedIn") is not True:
+            return SIGN_IN_REQUIRED, "not signed in"
+        if (result.code == 0 and auth.get("authMethod") == "claude.ai" and auth.get("apiProvider") == "firstParty"
+                and auth.get("subscriptionType") in self.plans):
+            return SIGNED_IN, f"subscription {auth['subscriptionType']}"
+        return INVALID_MODE, "not a first-party Claude subscription"
+
+    def check(self, executable, cwd, model):
+        state, detail = self.sign_in(executable, cwd)
+        require_signed_in("claude", state, detail, "Claude requires a first-party Claude subscription login; "
+                                                   "API, gateway and unknown modes are blocked")
         require(model["model"].startswith("claude-"), "Use a pinned Claude model identifier")
-        return f"Claude subscription mode ({auth['subscriptionType']}); entitlement checked at invocation"
+        return f"Claude {detail} mode; entitlement checked at invocation"
 
 
 class AntigravityProvider:
@@ -349,15 +409,35 @@ class AntigravityProvider:
         return AgentResult(result, structured(end.get("structured_output")) or structured(end.get("response")),
                            start.get("model"), end.get("usage", {}), end.get("conversation_id"), error)
 
+    login = None  # agy has no sign-in subcommand: running `agy` itself offers the Google sign-in
+
+    def sign_in(self, executable, cwd):
+        return self.read_sign_in(self.models(executable, cwd))
+
+    def read_sign_in(self, result):
+        if result.code == 0:
+            return CATALOG, "Google account"
+        kind = failure_kind(result.stderr)
+        return (SIGN_IN_REQUIRED, "not signed in") if kind == "authentication" else unverified(result)
+
     def check(self, executable, cwd, model):
-        catalog = self.catalog(executable, cwd)
-        require(model["model"] in catalog, f"Antigravity model unavailable in account catalog: {model['model']}")
+        result = self.models(executable, cwd)
+        require_signed_in("gemini", *self.read_sign_in(result), "Antigravity sign-in mode is not supported")
+        require(model["model"] in self.parse_catalog(result),
+                f"Antigravity model unavailable in account catalog: {model['model']}")
         return "Google sign-in model catalog; per-run settings disable API mode and Google AI credits"
 
-    def catalog(self, executable, cwd):
+    def models(self, executable, cwd):
         # Pin the same subscription settings for the read-only catalog check.
-        result = metadata([executable, "--settings", json.dumps(self.settings), "models"], cwd)
+        return metadata([executable, "--settings", json.dumps(self.settings), "models"], cwd)
+
+    def catalog(self, executable, cwd):
+        result = self.models(executable, cwd)
         require(result.code == 0, f"Antigravity model catalog unavailable ({failure_kind(result.stderr)})")
+        return self.parse_catalog(result)
+
+    @staticmethod
+    def parse_catalog(result):
         return {m.group(1) for line in result.stdout.splitlines()
                 if (m := re.match(r"^\s*([a-z][a-z0-9.-]*-[a-z0-9.-]+)\s+", line))}
 
@@ -383,22 +463,43 @@ class Providers:
     """The official CLIs for one command. subscription and claude: the consents this command has, from its
     flags or from ./factory setup. A signed-in CLI alone is never taken as either."""
 
+    REUSE = 60  # seconds a passed check serves this command again: two reviews in parallel, not a cache
+
     def __init__(self, cfg, *, subscription=False, claude=False):
         self.cfg = cfg
         self.subscription = subscription
         self.claude = claude
         self.cancel = Event()
+        self.checked, self.checking = {}, Lock()
 
-    def invoke(self, role, model, prompt, cwd, schema):
+    def ready(self, model, cwd):
+        """Consent, sign-in, mode and model for one call, checked before the call is counted.
+
+        Status and catalog commands only: nothing here starts inference. A passed check is reused within this
+        process for REUSE seconds and is never stored.
+        """
         provider = model["provider"]
         require(self.subscription, SUBSCRIPTION_MISSING)
         require(provider != "claude" or self.claude, CLAUDE_MISSING)
+        key = (provider, model["model"], model.get("effort"))
+        with self.checking:
+            passed = self.checked.get(key)
+        if passed and time.monotonic() - passed[0] < self.REUSE:
+            return passed[1]
+        detail = ADAPTERS[provider].check(executable_for(self.cfg["providers"][provider]), cwd, model)
+        with self.checking:
+            self.checked[key] = (time.monotonic(), detail)
+        return detail
+
+    def invoke(self, role, model, prompt, cwd, schema):
+        provider = model["provider"]
+        detail = self.ready(model, cwd)
         spec = self.cfg["providers"][provider]
         executable = executable_for(spec)
         adapter = ADAPTERS[provider]
         label = f"{provider.upper()}/{role}"
         print(f"[{label}] {model['model']} · effort {model.get('effort', 'model preset')} · starting", flush=True)
-        print(f"[{label}] {adapter.check(executable, cwd, model)}", flush=True)
+        print(f"[{label}] {detail}", flush=True)
         argv = adapter.command(executable, spec["arguments"], model, schema)
         settings = self.cfg["factory"]
         result = run_streaming(argv, cwd, label, settings["timeout_seconds"], settings["heartbeat_seconds"],

@@ -16,7 +16,8 @@ from pathlib import Path
 from .core import (STAGE_ROLES, Blocked, FactoryError, assigned_role, atomic_write, cross_provider,
                    independent_reviewers, load_config, profile, require, safe_path)
 from .display import PURPOSE, TOOLS, VIEWERS, find_tool, install_hint, settings
-from .providers import ADAPTERS, credential_names, executable_for, metadata
+from .providers import (ADAPTERS, INVALID_MODE, NAMES, SIGN_IN_REQUIRED, credential_names, executable_for, metadata,
+                        sign_in_status)
 from .quality import java_runtimes
 
 
@@ -59,15 +60,23 @@ def capabilities(root, cfg, name):
     return executable, match.group()
 
 
-def survey(root, cfg, which=shutil.which):
-    """What this machine has, as data: doctor prints it, setup acts on it, --json returns it."""
+def survey(root, cfg, which=shutil.which, *, auth=False):
+    """What this machine has, as data: doctor prints it, setup acts on it, --json returns it.
+
+    auth: also ask each installed CLI that a role uses whether it is signed in. Without it no sign-in is
+    reported, so nothing is shown as confirmed that was not checked.
+    """
     providers = {}
+    used = {item["provider"] for item in cfg["roles"].values()}
     for name in cfg["providers"]:
         try:
             path, version = capabilities(root, cfg, name)
             providers[name] = {"ok": True, "version": version, "path": path}
         except FactoryError as error:
             providers[name] = {"ok": False, "detail": str(error)}
+        if auth and providers[name]["ok"] and name in used:
+            state, detail = sign_in_status(name, providers[name]["path"], root)
+            providers[name]["sign_in"] = {"state": state, "detail": detail}
     required = cfg["quality"]["java_versions"]
     runtimes = java_runtimes(root, required, cfg["quality"].get("jdk_homes"))
     _, problems = settings(cfg.get("display"))
@@ -104,7 +113,7 @@ def doctor_text(root, found):
     lines += ["", "AI providers (at least one signed-in official CLI)"]
     for name, item in found["providers"].items():
         lines.append(line(name, f"{item['version']} · {item['path']}" if item["ok"] else None,
-                          item.get("detail", "")))
+                          item.get("detail", "")) + sign_in_text(item))
     working = [name for name, item in found["providers"].items() if item["ok"]]
     if working and len(working) < len(found["providers"]):
         lines.append("  Not every provider is installed. `./factory setup` moves their roles to one you have.")
@@ -117,13 +126,15 @@ def doctor_text(root, found):
     lines.append(line("rg", found["recommended"]["rg"], "faster, better targeted refinement context"))
     if found["install_hint"]:
         lines.append(f"  Install: {found['install_hint']}")
-    lines += ["", "Configuration",
-              f"  Personal settings: {LOCAL_FILE} " + ("(present)" if found["local_configuration"]
-                                                        else "(none yet · ./factory setup creates it)"),
+    lines += ["", "Project authorization",
               "  Subscription use confirmed: " + ("yes" if found["subscription_confirmed"]
                                                     else "no · ./factory setup saves it for this project"),
               "  Claude authorized for this project: " + ("yes" if found["claude_authorized"]
-                                                            else "no · ./factory setup saves it, if Claude runs a role")]
+                                                            else "no · ./factory setup saves it, if Claude runs a role"),
+              "  A sign-in is not a consent, and a consent is not an approval.",
+              "", "Configuration",
+              f"  Personal settings: {LOCAL_FILE} " + ("(present)" if found["local_configuration"]
+                                                        else "(none yet · ./factory setup creates it)")]
     lines += [f"  Display setting ignored: {problem}" for problem in found["display_problems"]]
     lines += [f"  Pipelines, the steps a task goes through: {', '.join(found['pipelines'])}",
               "  Models, who runs each role (provider, model, effort), the same in every pipeline: ./factory models"]
@@ -131,7 +142,23 @@ def doctor_text(root, found):
                  + (", ".join(found["credential_names_excluded"]) or "none detected"))
     lines += ["", "Ready." if healthy(found) else "Not ready: install what is marked MISSING under Required, "
               "AI providers (one is enough) and Build checks."]
-    return "\n".join(lines)
+    return "\n".join([*lines, "", "Next", "  " + next_command(found)])
+
+
+def sign_in_text(item):
+    if not item["ok"]:
+        return ""
+    if "sign_in" not in item:
+        return " · sign-in not checked (./factory doctor --auth)"
+    return f" · {item['sign_in']['state']} ({item['sign_in']['detail']})"
+
+
+def next_command(found):
+    signed_out = any(item.get("sign_in", {}).get("state") in {SIGN_IN_REQUIRED, INVALID_MODE}
+                     for item in found["providers"].values())
+    if not healthy(found) or signed_out or not found["subscription_confirmed"]:
+        return "./factory setup"
+    return './factory new "Describe your change" --auto'
 
 
 ROLE_ORDER = ("refiner", "planner", "architect", "tester", "orchestrator", "security_reviewer", "test_writer",
@@ -344,12 +371,39 @@ def configure(root, cfg, words, out=print):
     return 0
 
 
+def offer_sign_in(root, found, yes, run, out):
+    """For each CLI a role uses that is not signed in: its official sign-in, after an explicit yes.
+
+    The CLI opens the browser and keeps its own tokens; the factory only asks its status again afterwards.
+    agy has no sign-in subcommand, so it gets the documented steps instead. No time limit: it is the owner's.
+    """
+    for name, item in found["providers"].items():
+        if item.get("sign_in", {}).get("state") not in {SIGN_IN_REQUIRED, INVALID_MODE}:
+            continue
+        login = ADAPTERS[name].login
+        if login is None:
+            out(f"{NAMES[name]}: run `agy` in a terminal and sign in with Google OAuth, using your personal Google "
+                "account. Then run ./factory setup again.")
+        elif yes(f"Sign in to {NAMES[name]} using your browser?"):
+            run([item["path"], *login])
+            state, detail = sign_in_status(name, item["path"], root)
+            item["sign_in"] = {"state": state, "detail": detail}
+            out(f"{NAMES[name]}: {state} ({detail}).")
+        else:
+            out(f"{NAMES[name]} stays signed out. Factory stops before any call to it until you sign in.")
+
+
 def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=print):
     """Guided first-time setup. `ask` is None when nobody can answer: then nothing is changed."""
-    found = survey(root, cfg, which)
+    found = survey(root, cfg, which, auth=ask is not None)
     out(doctor_text(root, found))
     out("")
     yes = lambda question: ask is not None and ask(question + " [y/N] ").strip().lower() in {"y", "yes"}
+    try:
+        offer_sign_in(root, found, yes, run, out)
+    except KeyboardInterrupt:
+        out("\nSign-in interrupted. Nothing was saved. Run ./factory setup again when you are ready.")
+        return 130
     working = [name for name, item in found["providers"].items() if item["ok"]]
     local = root / LOCAL_FILE
     if found["local_configuration"] and ask is not None:

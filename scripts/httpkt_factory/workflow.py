@@ -441,6 +441,7 @@ class Workflow(Rules):
                 with self.counting:  # counted before the saved result was found: no call starts after all
                     self.data["model_calls"]["started"][stage] -= 1
             return self.check_delivery(payload, report, binding, stage, allowed, artifact, cached=True)
+        self.ready(model)
         if stage != "refine" and not reserved:
             # A refinement is asked for by name, before there is a scope to approve calls with.
             self.spend([self.call(stage, role, model)], because)
@@ -505,6 +506,15 @@ class Workflow(Rules):
                 atomic_write(native_log, redact(native_log.read_text(errors="replace")).encode())
             write_json(run_dir / "result.json", record)
             shutil.rmtree(work)
+
+    def ready(self, model):
+        """The provider's own checks of consent and sign-in, before a call is counted or its run recorded.
+
+        A check that fails here started no inference: it uses no approved call and leaves no result.json.
+        """
+        check = getattr(self.providers, "ready", None)
+        if check:
+            check(model, self.root)
 
     def cache_deliverable(self, cached, payload, artifact, binding, schema_definition, allowed):
         # Cache only scan-clean data for this scope. Redaction stays in the logs.
@@ -575,6 +585,8 @@ class Workflow(Rules):
         pending = [role for role in self.review_roles() if role not in reviews]
         if self.cfg["factory"]["parallel_reviews"] and pending:
             # Counted, and asked about if need be, here: a question is never put from two threads at once.
+            for role in pending:
+                self.ready(self.model_for(role))
             self.spend([self.call(stage, role) for role in pending])
             pool = ThreadPoolExecutor(max_workers=len(pending))
             futures = {pool.submit(self.invoke, stage, role, reserved=True): role for role in pending}

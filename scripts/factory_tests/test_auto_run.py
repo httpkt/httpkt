@@ -5,12 +5,16 @@ proved: that no question is asked, that every approval is stored as automatic wi
 run ends in a local commit and never in a merge, and each case where it stops with nothing approved.
 """
 import json
+import subprocess
+import sys
 import unittest
+from unittest.mock import patch
 
 import test_factory as legacy
 import test_fast_flow as fast
 import factory
 from httpkt_factory.core import Blocked, load_config
+from httpkt_factory.providers import SignInRequired
 import test_resilience as resilience
 
 NEW = ("new", "bug", "Keep path encoding stable", "--auto")
@@ -209,7 +213,7 @@ WITHOUT_CLAUDE = "".join(f'[roles.{role}]\nprovider = "codex"\nmodel = "gpt-6.2-
                          for role in ("architect", "security_reviewer", "code_reviewer"))
 
 
-class ConsentTest(AutoRun):
+class Consenting(AutoRun):
     """The consents setup saves, as each command sees them: from its flags or from factory.local.toml, nothing else.
 
     The fake agents refuse a call the real ones would refuse, so a command that reached a model without the
@@ -258,6 +262,8 @@ class ConsentTest(AutoRun):
     def state_file(self):
         return self.root / ".ai-factory/local/F001/state.json"
 
+
+class ConsentTest(Consenting):
     def test_without_personal_settings_nothing_is_consented(self):
         cfg = load_config(self.root / ".ai-factory/factory.toml")
         self.assertEqual(factory.permissions(cfg, object()), (False, False))
@@ -375,3 +381,82 @@ class ConsentTest(AutoRun):
         output = self.ok("new", "bug", "Keep path encoding stable")
         self.assertIn("F001 · registered", output)
         self.assertEqual((self.stages(), self.asked), ([], []), "without --auto nothing ran and nothing was approved")
+
+
+class SignInDuringATaskTest(Consenting):
+    """A sign-in that ends while a task runs: the task stops where it is, keeps what it has, and says how to go on."""
+
+    def signed_out_at(self, provider):
+        """The provider's own check refuses: its CLI is no longer signed in. No inference starts."""
+        def ready(model, cwd):
+            if model["provider"] == provider:
+                raise SignInRequired(provider)
+        self.providers.ready = ready
+
+    def test_an_expired_sign_in_stops_at_its_checkpoint_and_keeps_the_candidate(self):
+        self.local(BOTH)
+        self.providers.failures.append(("final-review", "claude", "authentication"))
+        code, output = self.auto(*NEW)
+        data = self.state()
+        self.assertEqual((code, data["stage"], data["resume_stage"]), (factory.STOPPED, "BLOCKED", "FINAL_REVIEW"))
+        for expected in ("[FACTORY] Authentication required", "  Provider   Claude", "  Task       F001",
+                         "  Stage      Final review", "Run:\n  ./factory setup\n",
+                         "Continue:\n  ./factory resume F001 --auto"):
+            self.assertIn(expected, output)
+        self.assertEqual(sorted(data["approvals"]), ["baseline"], "the scope approval is kept")
+        self.assertTrue(data["edits"], "the candidate is kept")
+        self.assertTrue(data["gates"], "the build results are kept")
+        self.assertNotIn("codex", [provider for stage, provider, _ in self.providers.seen if stage == "final-review"],
+                         "no other provider was tried")
+        self.providers.seen.clear()
+        code, output = self.auto("resume", "F001", "--auto")
+        self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
+        self.assertEqual(self.stages(), ["final-review"], "only the interrupted review ran again")
+
+    def test_a_refused_precheck_is_not_a_model_call(self):
+        self.local(BOTH)
+        self.signed_out_at("claude")
+        code, output = self.auto(*NEW)
+        data = self.state()
+        self.assertEqual((code, data["stage"], data["resume_stage"]), (factory.STOPPED, "BLOCKED", "FINAL_REVIEW"))
+        self.assertEqual(data["model_calls"]["started"].get("final-review", 0), 0, "nothing was counted")
+        self.assertNotIn("final-review", [run["stage"] for run in data.get("runs", [])])
+        self.assertEqual(list((self.root / ".ai-factory/local/F001").glob("final-review-*")), [], "no run was recorded")
+        self.assertIn("Claude sign-in required", output)
+        self.assertIn("[FACTORY] Authentication required", output)
+
+    def test_no_sign_in_is_started_by_a_live_command(self):
+        self.local(BOTH)
+        self.signed_out_at("claude")
+        original = subprocess.run
+
+        def run(argv, *args, **kwargs):  # Git and the build checks still run; a sign-in command never does
+            self.assertFalse({"login", "auth"} & set(map(str, argv)), argv)
+            return original(argv, *args, **kwargs)
+
+        with patch("httpkt_factory.onboarding.offer_sign_in", side_effect=AssertionError("sign-in offered")), \
+                patch("subprocess.run", side_effect=run):
+            code, _ = self.auto(*NEW)
+            self.assertEqual(code, factory.STOPPED)
+            code, _ = self.auto("resume", "F001", "--auto")
+            self.assertEqual(code, factory.STOPPED)
+            self.assertEqual(self.ok("status", "F001").count("Authentication required"), 0)
+
+    def test_status_and_json_still_say_where_the_task_is(self):
+        self.local(BOTH)
+        self.signed_out_at("claude")
+        self.auto(*NEW)
+        status = json.loads(self.ok("status", "F001", "--json"))["tasks"][0]
+        self.assertEqual((status["stage"], status["resume_stage"]), ("BLOCKED", "FINAL_REVIEW"))
+        self.assertEqual(status["next"]["commands"], ["./factory resume F001"])
+        self.assertIn("Claude sign-in required", status["stopped"])
+
+    def test_a_new_factory_process_uses_the_saved_consents(self):
+        self.local(BOTH)
+        probe = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import factory; "
+                 "from httpkt_factory.core import load_config; "
+                 "cfg = load_config(Path(sys.argv[2]) / '.ai-factory/factory.toml'); "
+                 "print(factory.permissions(cfg, object()))")
+        answer = subprocess.run([sys.executable, "-B", "-c", probe, str(legacy.SCRIPTS), str(self.root)],
+                                capture_output=True, text=True, check=True, env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual(answer.stdout.strip(), "(True, True)")

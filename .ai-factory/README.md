@@ -116,7 +116,7 @@ brew install glow git-delta bat
 
 | Command | What it does |
 | --- | --- |
-| `setup`, `doctor [--json]` | Check tools, providers and configuration. `setup` can create your personal settings and offers to install the display tools, each only after a yes. |
+| `setup`, `doctor [--auth] [--json]` | Check tools, providers and configuration. `setup` asks each configured CLI whether it is signed in, offers its official browser sign-in, saves your consents and offers to install the display tools, each only after a yes. `doctor` is quick and checks no sign-in unless you add `--auth`. |
 | `list [--json]` | All tasks, one line each, generated from the task registrations and their saved state. |
 | `status [ID] [--verbose] [--json]` | Where each task is, why it stopped, what is waiting for your approval, and the exact next command. |
 | `new [KIND] "description"`, `intake FILE [--kind KIND]` | Register a feature, or with `KIND` a bug, improvement, security task, refactor or docs task. Optional `--priority P0`–`P3` and repeatable `--depends-on ID`. `intake` calls no model. At a terminal `new` goes on to the refinement, the scope approval and the run, asking before the first model call; `--subscription-only` and `--authorize-claude` give a missing consent for that one command. |
@@ -246,6 +246,32 @@ claude_authorized = true        # Factory may use your Claude subscription, unti
 `--subscription-only` and `--authorize-claude` still give a missing consent for one command, and save nothing. So does your yes to the question that names Claude at the terminal, and `--provider claude` typed on a command. A provider remembered for a task from an earlier `--provider` is not a consent: once revoked, Claude is not called until you consent again.
 
 A consent is not an approval. The scope, the plan and the final candidate are still approved by you, or by `--auto` on the command you typed, and nothing is merged, pushed or released for you.
+
+### Sign-in and consent
+
+A sign-in and a consent are different things. The sign-in is the provider's: the official CLI (`codex`, `claude`, `agy`) keeps it, with its own tokens, and every terminal, shell and later Factory process on the machine uses it for as long as the provider keeps it valid. The consent is yours, saved for this project. The factory needs both before a model call starts, and never takes one for the other.
+
+`./factory setup` asks each CLI that one of your roles uses for its sign-in status, with the CLI's own status or catalog command and no model call. For one that is not signed in, or is signed in a mode the factory refuses (an API key, a gateway, an unknown plan), it asks `Sign in to Codex using your browser? [y/N]` and on `y` starts the official sign-in, `codex login` or `claude auth login --claudeai`, then asks the CLI again. `agy` has no sign-in command: setup tells you to run `agy` and sign in with Google OAuth. Declining leaves that provider signed out, and Ctrl-C ends setup with nothing saved. No other command starts a sign-in, `--auto` included. `./factory doctor --auth` shows the same status without offering anything; plain `doctor`, `status`, `list`, `show` and `diff` ask no CLI about sign-ins.
+
+The status is checked again before each model call, without counting that call: a refused check uses none of the approved calls and records no run. A passed check is reused for a minute within one command, for reviews running in parallel, and never stored. When a sign-in has ended, the task stops where it is with its approvals, candidate and build results, and says so:
+
+```text
+[FACTORY] Authentication required
+
+  Provider   Claude
+  Task       F013
+  Stage      Final review
+
+Run:
+  ./factory setup
+
+Continue:
+  ./factory resume F013 --auto
+```
+
+Nothing switches to paid usage or to another provider. A status the CLI could not give, after a network error or a timeout, is reported as unverified and stops the call the same way, without calling it an expired sign-in.
+
+The factory does not tie a consent to an account. It stores no email address or account identifier and never reads a CLI's credential store, so it does not notice that you signed in to another account or organisation: it only checks that the new sign-in is in an allowed mode. After such a switch, run `./factory setup` and revoke the consents that no longer apply.
 
 ### What the factory can and cannot check
 
