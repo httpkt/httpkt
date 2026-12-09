@@ -4,7 +4,11 @@ The real CLI runs here with fake agents and fake build checks, and with nobody a
 proved: that no question is asked, that every approval is stored as automatic with the command, that the
 run ends in a local commit and never in a merge, and each case where it stops with nothing approved.
 """
+import contextlib
+import io
 import json
+import re
+import shlex
 import subprocess
 import sys
 import unittest
@@ -605,3 +609,163 @@ class AutomaticRefinementTest(SignInDuringATaskTest.__base__):
         code, output = self.auto("resume", "F001", "--auto")
         self.assertEqual((code, self.state()["stage"], self.state()["approvals"]), (factory.STOPPED, "REFINED", {}))
         self.assertIn("the refinement says needs_clarification, not ready", output)
+
+
+# A command the factory prints on a line of its own, or after "with", ": " or "· ", up to a full stop or the line end.
+PRINTED = re.compile(r"(?:^[ \t]*|with |: |· )(\./factory(?: (?:[\w-]+|\"[^\"\n]*\"|'[^'\n]*'))*)", re.MULTILINE)
+
+
+class GeneratedCommandTest(Consenting):
+    """Every ./factory command a run prints is one the factory's own parser accepts. None of them is run here."""
+
+    def parsed(self, output):
+        printed = PRINTED.findall(output)
+        self.assertTrue(printed, output)
+        parser = factory.build_parser()
+        for line in printed:
+            words = shlex.split(line)
+            with self.subTest(line):
+                try:
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        parser.parse_args(words[1:])
+                except SystemExit:
+                    self.fail(f"the factory printed a command its parser refuses: {line}")
+                self.assertLessEqual((words.count("--auto"), words.count("--max-calls")), (1, 1))
+                if "--max-calls" in words:
+                    self.assertIn("--auto", words)
+        return printed
+
+    def test_a_duplicate_task_keeps_the_typed_limit_and_starts_nothing(self):
+        self.local(BOTH)
+        self.refined()
+        code, output = self.auto(*NEW, "--max-calls", "4")
+        self.assertEqual((code, self.stages()), (factory.STOPPED, []), output)
+        self.assertIn("duplicate of existing task", output)
+        self.assertIn("Continue it with ./factory resume F001 --auto --max-calls 4\n", output)
+        self.assertEqual(sorted(path.name for path in (self.root / ".ai-factory/local").iterdir()
+                                if path.name.startswith("F")), ["F001"], "no second task")
+        self.parsed(output)
+
+    def test_a_duplicate_task_without_a_typed_limit_says_only_auto(self):
+        self.local(BOTH)
+        self.refined()
+        code, output = self.auto(*NEW)
+        self.assertEqual((code, self.stages()), (factory.STOPPED, []), output)
+        self.assertIn("Continue it with ./factory resume F001 --auto\n", output)
+
+    def test_a_manual_duplicate_stays_manual(self):
+        self.local(BOTH)
+        self.refined()
+        code, output = self.auto("new", "bug", "Keep path encoding stable")
+        self.assertEqual((code, self.stages()), (0, []), output)
+        self.assertNotIn("--auto", output)
+        self.parsed(output)
+
+    def test_a_refinement_that_needs_clarification_offers_show_and_a_plain_refine(self):
+        self.local(BOTH)
+        self.providers.detail.update(outcome="needs_clarification")
+        code, output = self.auto(*NEW, "--max-calls", "4")
+        self.assertEqual((code, self.stages()), (factory.STOPPED, ["refine"]), output)
+        printed = self.parsed(output)
+        self.assertIn("./factory show F001", printed)
+        self.assertIn("./factory refine F001", printed)
+
+    def test_an_automatic_run_on_a_backlog_task_names_a_plain_refine(self):
+        self.local(BOTH)
+        self.auto("new", "bug", "Keep path encoding stable")
+        code, output = self.auto("run", "F001", "--auto", "--max-calls", "4")
+        self.assertEqual((code, self.stages()), (factory.STOPPED, []), output)
+        self.assertIn("it is not refined yet: ./factory refine F001.", output)
+        self.parsed(output)
+
+    def test_an_interrupted_refinement_continues_with_resume_auto_and_its_limit(self):
+        self.local(BOTH)
+        SignInDuringATaskTest.signed_out_at(self, "codex")
+        _, output = self.auto(*NEW, "--max-calls", "4")
+        self.assertIn("./factory resume F001 --auto --max-calls 4", self.parsed(output))
+
+    def test_a_run_stopped_at_its_limit_prints_only_commands_that_parse(self):
+        self.local(BOTH)
+        SignInDuringATaskTest.signed_out_at(self, "claude")
+        self.auto(*NEW)
+        del self.providers.ready
+        _, output = self.auto("resume", "F001", "--auto", "--max-calls", "3")
+        self.assertIn("./factory resume F001 --auto --max-calls 3", self.parsed(output))
+
+    def test_a_manual_task_gets_no_automatic_flags(self):
+        self.local(BOTH)
+        self.refined()
+        for argv in (("status", "F001"), ("show", "F001")):
+            with self.subTest(argv):
+                _, output = self.auto(*argv)
+                self.assertNotIn("--auto", output)
+                self.parsed(output)
+
+
+class SavedReviewTest(SignInDuringATaskTest.__base__):
+    """Parallel reviews whose results were saved before the run stopped: a saved result is reused, never paid for twice.
+
+    The stop is simulated after the review-plan command: the task goes back to its review step with no review
+    registered, as if the run had ended between saving the results and recording them. Nothing else changes.
+    """
+
+    def reviewed_then_stopped(self, *saved):
+        self.local(BOTH)
+        self.providers.detail.update(risk="normal", pipeline="standard")
+        self.refined()
+        self.ok("approve", "F001")
+        self.ok("plan", "F001")
+        self.ok("review-plan", "F001")
+        path = self.root / ".ai-factory/local/F001/state.json"
+        data = json.loads(path.read_text())
+        data.update(stage="PLAN_REVIEW", reviews={})
+        path.write_text(json.dumps(data))
+        for deliverable in (self.root / ".ai-factory/local/F001/deliverables").glob("*.json"):
+            role = json.loads(deliverable.read_text())["artifact"]["path"].split("-")[1]
+            if deliverable.read_text().count('"path": "review-') and role not in saved:
+                deliverable.unlink()  # this reviewer's result was never saved
+        self.assertEqual(len(self.state()["runs"]), 4)
+        self.providers.seen.clear()
+
+    def reviewed(self):
+        return sorted(self.state()["reviews"].get("review", {}))
+
+    def test_two_reviews_that_need_a_call_and_room_for_one_start_none(self):
+        self.reviewed_then_stopped()
+        code, output = self.auto("resume", "F001", "--auto", "--max-calls", "5")
+        self.assertEqual((code, self.stages()), (factory.STOPPED, []), output)
+        self.assertIn("  Calls used   4\n  Limit        5", output)
+
+    def test_a_saved_review_needs_no_room_so_the_other_one_starts(self):
+        self.reviewed_then_stopped("architect")
+        # Only the saved call was counted as started, so the missing one is within the approved calls: what is
+        # tested is the limit. A missing call that was counted already is an extra call, which Auto leaves to a person.
+        path = self.root / ".ai-factory/local/F001/state.json"
+        data = json.loads(path.read_text())
+        data["model_calls"]["started"]["review"] = 1
+        path.write_text(json.dumps(data))
+        code, output = self.auto("resume", "F001", "--auto", "--max-calls", "5")
+        self.assertEqual(self.stages(), ["review"], output)
+        self.assertEqual(self.reviewed(), ["architect", "tester"])
+        self.assertEqual(len(self.state()["runs"]), 5)
+
+    def test_saved_reviews_are_reused_with_the_limit_used_up_and_their_providers_signed_out(self):
+        self.reviewed_then_stopped("architect", "tester")
+        SignInDuringATaskTest.signed_out_at(self, "claude")
+        code, output = self.auto("resume", "F001", "--auto", "--max-calls", "4")
+        self.assertEqual((code, self.stages(), self.reviewed()), (factory.STOPPED, [], ["architect", "tester"]), output)
+        self.assertNotIn("Authentication required", output)
+        self.assertIn("  Calls used   4\n  Limit        4", output, "it stops at the next call, after the reviews")
+
+    def test_a_changed_saved_review_is_refused(self):
+        self.reviewed_then_stopped("architect", "tester")
+        for deliverable in (self.root / ".ai-factory/local/F001/deliverables").glob("*.json"):
+            saved = json.loads(deliverable.read_text())
+            if saved["artifact"]["path"].startswith("review-architect"):
+                saved["result"]["verdict"] = "APPROVED" if saved["result"]["verdict"] != "APPROVED" else "BLOCKED"
+                deliverable.write_text(json.dumps(saved))
+        code, output = self.auto("resume", "F001", "--auto", "--max-calls", "6")
+        self.assertNotEqual(code, 0)
+        self.assertIn("Cached deliverable digest differs", output)
+        self.assertEqual(self.stages(), [])
+        self.assertNotIn("architect", self.reviewed(), "the changed result is never accepted; the intact one may be")

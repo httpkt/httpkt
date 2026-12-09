@@ -422,6 +422,17 @@ class Workflow(Rules):
         key = json_sha([binding, model, sha(prompt.encode()), json_sha(schema_definition), list(allowed)])
         return safe_path(self.state.directory, f"deliverables/{key}.json")
 
+    def saved_call(self, stage, role, model, binding, allowed=(), context=None):
+        """The prompt and schema of this call, where its result is saved, and whether a saved one may be reused.
+
+        Reuse is checked again when the result is read (digest, artifact, delivery); --retry-agent asks for a new one.
+        """
+        prompt = self.compact_prompt(stage, role, binding, allowed, context or {})
+        schema_definition = self.schema_for(stage, allowed)
+        cached = self.deliverable(binding, model, prompt, schema_definition, allowed)
+        reuse = cached.exists() and not getattr(self.providers, "retry_agent", False)
+        return prompt, schema_definition, cached, reuse
+
     def consolidation_context(self, reports):
         """The independent reports in role order, so the prompt does not depend on which reviewer finished first."""
         return {f"Independent report {role}": reports[role] for role in reports}
@@ -437,10 +448,8 @@ class Workflow(Rules):
                             ("refiner", "developer", "architect", "tester")]
             require(any(p["provider"] == provider for p in alternatives), "No profile configured for that refinement provider")
             model = next(p for p in alternatives if p["provider"] == provider)
-        prompt = self.compact_prompt(stage, role, binding, allowed, context)
-        schema_definition = self.schema_for(stage, allowed)
-        cached = self.deliverable(binding, model, prompt, schema_definition, allowed)
-        if cached.exists() and not getattr(self.providers, "retry_agent", False):
+        prompt, schema_definition, cached, reuse = self.saved_call(stage, role, model, binding, allowed, context)
+        if reuse:
             saved = json.loads(cached.read_text())
             require(saved["digest"] == json_sha(saved["result"]), "Cached deliverable digest differs")
             payload = saved["result"]
@@ -604,12 +613,15 @@ class Workflow(Rules):
         pending = [role for role in self.review_roles() if role not in reviews]
         if self.cfg["factory"]["parallel_reviews"] and pending:
             # Counted, and asked about if need be, here: a question is never put from two threads at once.
-            for role in pending:
+            # A saved result of the same call is reused without a model call, so only the others are counted.
+            binding = {**self.binding(), "stage": stage}
+            calls = [role for role in pending if not self.saved_call(stage, role, self.model_for(role), binding)[3]]
+            for role in calls:
                 self.ready(self.model_for(role))
-            self.keep_limit(len(pending))
-            self.spend([self.call(stage, role) for role in pending])
+            self.keep_limit(len(calls))
+            self.spend([self.call(stage, role) for role in calls])
             pool = ThreadPoolExecutor(max_workers=len(pending))
-            futures = {pool.submit(self.invoke, stage, role, reserved=True): role for role in pending}
+            futures = {pool.submit(self.invoke, stage, role, reserved=role in calls): role for role in pending}
             errors = []
             try:
                 for future in as_completed(futures):

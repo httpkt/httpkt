@@ -67,7 +67,7 @@ def survey(root, cfg, which=shutil.which, *, auth=False):
     reported, so nothing is shown as confirmed that was not checked.
     """
     providers = {}
-    used = {item["provider"] for item in cfg["roles"].values()}
+    used = used_providers(cfg)
     for name in cfg["providers"]:
         try:
             path, version = capabilities(root, cfg, name)
@@ -75,8 +75,7 @@ def survey(root, cfg, which=shutil.which, *, auth=False):
         except FactoryError as error:
             providers[name] = {"ok": False, "detail": str(error)}
         if auth and providers[name]["ok"] and name in used:
-            state, detail = sign_in_status(name, providers[name]["path"], root)
-            providers[name]["sign_in"] = {"state": state, "detail": detail}
+            check_sign_in(root, name, providers[name])
     required = cfg["quality"]["java_versions"]
     runtimes = java_runtimes(root, required, cfg["quality"].get("jdk_homes"))
     _, problems = settings(cfg.get("display"))
@@ -92,11 +91,22 @@ def survey(root, cfg, which=shutil.which, *, auth=False):
         "pipelines": sorted(cfg["pipelines"]),
         "subscription_confirmed": cfg["factory"].get("subscription_confirmed", False),
         "claude_authorized": cfg["factory"].get("claude_authorized", False),
-        "used": sorted(used),
+        "used": used,
         "auth_checked": auth,
         "display_problems": problems,
         "credential_names_excluded": credential_names(),
     }
+
+
+def used_providers(cfg):
+    """The providers that run at least one role in these settings."""
+    return sorted({item["provider"] for item in cfg["roles"].values()})
+
+
+def check_sign_in(root, name, item):
+    """Ask an installed CLI whether it is signed in, with its own status command and no model call."""
+    state, detail = sign_in_status(name, item["path"], root)
+    item["sign_in"] = {"state": state, "detail": detail}
 
 
 def healthy(found):
@@ -436,9 +446,8 @@ def offer_sign_in(root, found, yes, run, out):
                 continue
             if done.returncode:
                 out(f"The {NAMES[name]} sign-in ended with exit code {done.returncode}.")
-            state, detail = sign_in_status(name, item["path"], root)  # only this check says whether it worked
-            item["sign_in"] = {"state": state, "detail": detail}
-            out(f"{NAMES[name]}: {state} ({detail}).")
+            check_sign_in(root, name, item)  # only this check says whether it worked
+            out(f"{NAMES[name]}: {item['sign_in']['state']} ({item['sign_in']['detail']}).")
         else:
             out(f"{NAMES[name]} stays signed out. Factory stops before any call to it until you sign in.")
 
@@ -514,8 +523,12 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             configure(root, cfg, ["diff-viewer", answer], out)
         elif answer and answer != "terminal":
             out("Kept the terminal. Change it later with ./factory config diff-viewer, which also takes your own command.")
-    saved = load_config(root / ".ai-factory/factory.toml")["factory"]  # what setup saved, not what it started with
-    found.update(subscription_confirmed=saved.get("subscription_confirmed", False),
-                 claude_authorized=saved.get("claude_authorized", False))
+    saved = load_config(root / ".ai-factory/factory.toml")  # what setup saved, not what it started with
+    found.update(subscription_confirmed=saved["factory"].get("subscription_confirmed", False),
+                 claude_authorized=saved["factory"].get("claude_authorized", False), used=used_providers(saved))
+    for name in found["used"]:
+        item = found["providers"][name]
+        if found.get("auth_checked") and item["ok"] and "sign_in" not in item:
+            check_sign_in(root, name, item)  # it runs a role now, and nobody had asked it
     out("\nNext\n" + "\n".join("  " + line for line in next_steps(found)))
     return 0 if ready(found) else 1

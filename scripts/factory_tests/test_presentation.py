@@ -1628,10 +1628,93 @@ class OnboardingTest(Presentation):
         found = machine(local=True)
         found["build"]["java"]["11"] = "openjdk 11"
         found.update(auth_checked=True, used=["claude", "codex", "gemini"])
-        for name in names:
-            found["providers"][name]["sign_in"] = {"state": state, "detail": "not signed in"}
+        for name in ("codex", "claude", "gemini"):  # as survey(auth=True) finds them: every used CLI was asked
+            found["providers"][name]["sign_in"] = (
+                {"state": state, "detail": "not signed in"} if name in names
+                else {"state": "model catalog available" if name == "gemini" else "signed in", "detail": "fake"})
         (self.root / onboarding.LOCAL_FILE).write_text(resilience.SESSION_MODE)
         return found
+
+    def first_setup(self, installed, answers, states=None):
+        """A first setup on a machine with these CLIs installed and signed in (or in `states`), no personal file yet."""
+        found = machine(providers=installed)
+        found["build"]["java"]["11"] = "openjdk 11"
+        found.update(auth_checked=True, used=["claude", "codex", "gemini"])  # what the shared settings use
+        signed = {"codex": "signed in", "claude": "signed in", "gemini": "model catalog available", **(states or {})}
+        for name in installed:
+            found["providers"][name]["sign_in"] = {"state": signed[name], "detail": "fake"}
+        code, said, _ = self.setup_with(found, answers)
+        return code, said, found
+
+    def next_lines(self, said):
+        return said.split("\nNext\n")[-1].splitlines()
+
+    def test_a_first_setup_needs_only_the_providers_it_saved(self):
+        start = ['  ./factory new "Describe your change" --auto']
+        cases = (("only codex", ("codex",), ["codex", "y", "y", ""], ["codex"]),
+                 ("only claude, both consents", ("claude",), ["claude", "y", "y", "y", ""], ["claude"]),
+                 ("only gemini, a catalog", ("gemini",), ["gemini", "y", "y", ""], ["gemini"]),
+                 ("codex and gemini", ("codex", "gemini"), ["codex,gemini", "y", "y", ""], ["codex", "gemini"]))
+        for name, installed, answers, used in cases:
+            with self.subTest(name):
+                (self.root / onboarding.LOCAL_FILE).unlink(missing_ok=True)
+                code, said, found = self.first_setup(installed, answers)
+                self.assertIn("Wrote .ai-factory/factory.local.toml.", said)
+                self.assertEqual((code, found["used"], found["problems"]), (0, used, []), said[-400:])
+                self.assertEqual(self.next_lines(said), start)
+
+    def test_a_proposal_that_is_not_written_changes_nothing_that_is_needed(self):
+        code, said, found = self.first_setup(("codex",), ["codex", "y", "n", ""])
+        self.assertIn("Nothing was written.", said)
+        self.assertFalse((self.root / onboarding.LOCAL_FILE).exists())
+        self.assertEqual((code, found["used"]), (1, ["claude", "codex", "gemini"]))
+        self.assertIn("claude: not installed", found["problems"])
+        self.assertEqual(self.next_lines(said), ["  ./factory setup"])
+
+    def test_existing_personal_settings_decide_what_is_needed(self):
+        local = self.root / onboarding.LOCAL_FILE
+        text = onboarding.local_configuration(self.base.cfg, ["codex"])[0]
+        local.write_text(onboarding.with_consents(text, {"subscription_confirmed": True}))
+        before = local.read_text()
+        found = machine(providers=("codex",), local=True)
+        found["build"]["java"]["11"] = "openjdk 11"
+        found.update(auth_checked=True, used=["claude", "codex", "gemini"])
+        found["providers"]["codex"]["sign_in"] = {"state": "signed in", "detail": "fake"}
+        code, said, _ = self.setup_with(found, ["n", ""])  # no to taking the confirmation back
+        self.assertEqual((code, local.read_text(), found["used"]), (0, before, ["codex"]), said[-400:])
+
+    def test_a_needed_provider_that_is_still_signed_out_keeps_setup_required(self):
+        code, said, found = self.first_setup(("codex",), ["n", "codex", "y", "y", ""],
+                                             states={"codex": "sign-in required"})
+        self.assertEqual((code, found["problems"]), (1, ["codex: sign-in required"]))
+        self.assertEqual(self.next_lines(said), ["  ./factory setup"])
+
+    def test_a_provider_the_saved_settings_now_use_is_asked_before_it_counts(self):
+        found = machine(providers=("codex", "gemini"))
+        found["build"]["java"]["11"] = "openjdk 11"
+        found.update(auth_checked=True, used=["codex"])  # gemini ran no role before, so nobody asked it
+        found["providers"]["codex"]["sign_in"] = {"state": "signed in", "detail": "fake"}
+        with patch.object(onboarding, "sign_in_status", return_value=("model catalog available", "fake")) as asked:
+            code, said, _ = self.setup_with(found, ["gemini", "y", "y", ""])
+        asked.assert_called_once_with("gemini", "/bin/gemini", self.root)
+        self.assertEqual((code, found["used"]), (0, ["gemini"]), said[-400:])
+
+    def test_setup_and_a_later_doctor_auth_agree_on_the_saved_settings(self):
+        code, said, found = self.first_setup(("codex",), ["codex", "y", "y", ""])
+        cfg = load_config(self.root / ".ai-factory/factory.toml")
+
+        def capabilities(root, cfg, name):
+            if name != "codex":
+                raise FactoryError(f"Executable not found: {name}")
+            return "/bin/codex", "1.0.0"
+
+        with patch.object(onboarding, "capabilities", side_effect=capabilities), \
+                patch.object(onboarding, "sign_in_status", return_value=("signed in", "fake")), \
+                patch.object(onboarding, "java_runtimes",
+                             side_effect=lambda root, required, homes: {v: ("/jdk", f"openjdk {v}") for v in required}):
+            later = onboarding.survey(self.root, cfg, lambda name: f"/bin/{name}", auth=True)
+        self.assertEqual((onboarding.ready(later), later["used"], later["problems"]),
+                         (code == 0, found["used"], found["problems"]))
 
     def test_a_declined_sign_in_starts_nothing_and_setup_goes_on(self):
         _, said, ran = self.setup_with(self.signed_out("codex"), ["n", "", ""])
@@ -1754,8 +1837,6 @@ class OnboardingTest(Presentation):
         for name, names, state, answers, expected in cases:
             with self.subTest(name):
                 found = self.signed_out(*names, state=state)  # a fresh personal file without consents
-                for provider in ("codex", "claude", "gemini"):
-                    found["providers"][provider].setdefault("sign_in", {"state": "signed in", "detail": "fake"})
                 _, said, _ = self.setup_with(found, answers + [""])
                 self.assertTrue(said.endswith("Next\n" + "\n".join("  " + line for line in expected)), said[-300:])
                 self.assertEqual(said.count("Next"), 1, "one recommendation, at the end")
@@ -1912,6 +1993,17 @@ class DoctorAuthTest(Presentation):
         self.assertEqual(code, 1)
         self.assertIn("claude: could not verify", output)
         self.assertTrue(output.rstrip().endswith("./factory doctor --auth"))
+
+    def test_a_missing_build_tool_is_installed_first_and_then_checked_again(self):
+        for name, change in (("maven", lambda found: found["build"].update(mvn=None)),
+                             ("jdk 11", lambda found: found["build"]["java"].update({"11": None}))):
+            with self.subTest(name):
+                found = checked()
+                change(found)
+                code, output = self.doctor(found)
+                self.assertEqual(code, 1)
+                self.assertTrue(output.rstrip().endswith(
+                    "Next\n  Install what is marked MISSING, then: ./factory doctor --auth"), output[-200:])
 
     def test_a_provider_no_role_uses_does_not_matter(self):
         found = checked(missing=("gemini",))

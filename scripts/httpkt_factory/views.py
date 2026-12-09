@@ -199,12 +199,16 @@ SETUP = "./factory setup"
 LIVE = {"refine", "plan", "review-plan", "run", "resume"}
 
 
+AUTOMATIC = {"run", "resume"}  # the task commands that take --auto and --max-calls
+
+
 def command(flow, verb, *extra, live=False):
-    """A command for this task. live: it calls a model, so in an automatic run it goes on automatically.
+    """A command for this task. live: it calls a model, so in an automatic run, run and resume go on automatically.
 
     Consents are never added as flags: ./factory setup saves them once (next_step puts it first when needed).
+    Other commands, refine included, have no --auto: a person decides on them.
     """
-    more = getattr(flow, "auto_flags", None) if live else None
+    more = getattr(flow, "auto_flags", None) if live and verb in AUTOMATIC else None
     return " ".join(["./factory", verb, flow.task["id"], *extra, *(more() if more else [])])
 
 

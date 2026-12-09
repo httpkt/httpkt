@@ -900,7 +900,7 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None, carri
             return STOPPED
         if auto and not (command == "new" and flow.data["stage"] == "BACKLOG"):
             print("[FACTORY] Automatic run not started: the task already exists and is past its registration. "
-                  f"Continue it with {views.command(flow, 'resume', '--auto')}")
+                  f"Continue it with {views.command(flow, 'resume', *auto.flags())}")
             return STOPPED
         if command == "new" and flow.data["stage"] == "BACKLOG" and flow.providers.subscription and (
                 auto or (cfg["factory"].get("interactive", True) and at_terminal())):
