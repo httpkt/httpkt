@@ -6,6 +6,8 @@ The factory is a development tool for this repository. It is not part of the pub
 
 ## Quick start
 
+Two commands are enough to remember: `./factory new "what you want"` starts a task and asks its questions, and `./factory status` says where every task is and which command comes next. `./factory` alone lists the rest.
+
 Run these from the repository root.
 
 **1. Check your machine**
@@ -19,10 +21,10 @@ It tells you what is installed and what is missing, and offers to write your per
 **2. Describe what you want**
 
 ```sh
-./factory new feature "Support HTTP HEAD requests"
+./factory new "Support HTTP HEAD requests"
 ```
 
-This registers a task and prints its ID, `F001` in a fresh clone. No model is called yet.
+This registers a task and prints its ID, `F001` in a fresh clone. No model is called yet. The task is a feature unless you name another kind first: `./factory new bug "..."`, or `improvement`, `refactor`, `docs`, `security`.
 
 At a terminal the same command then goes on, and stops at every question:
 
@@ -32,7 +34,7 @@ At a terminal the same command then goes on, and stops at every question:
 
 That is one command and three answers. Enter or `n` at any question stops there with the task saved, and the commands under "The whole flow" continue from wherever it stopped. Without a terminal, or with `interactive = false`, `new` only registers the task as before.
 
-If Claude is one of the models, add `--authorize-claude` to the command. The command tells you when it is missing, before any model is called.
+If Claude is one of the models, the first question says for which roles, and your yes authorizes that Claude account for this one command. Nothing is saved. Where nobody can answer, in a script or an agent's shell, `--authorize-claude` on the command does the same, and the command says when it is missing before any model is called.
 
 **3. Follow the `Next` line**
 
@@ -81,7 +83,7 @@ brew install glow git-delta bat
 | `setup`, `doctor [--json]` | Check tools, providers and configuration. `setup` can create your personal settings and offers to install the display tools, each only after a yes. |
 | `list [--json]` | All tasks, one line each, generated from the task registrations and their saved state. |
 | `status [ID] [--verbose] [--json]` | Where each task is, why it stopped, what is waiting for your approval, and the exact next command. |
-| `new KIND "description"`, `intake FILE [--kind KIND]` | Register a feature, bug, improvement, security task, refactor or docs task. Optional `--priority P0`–`P3` and repeatable `--depends-on ID`. `intake` calls no model. At a terminal `new` goes on to the refinement, the scope approval and the run, asking before the first model call; it takes `--subscription-only` and `--authorize-claude` for that. |
+| `new [KIND] "description"`, `intake FILE [--kind KIND]` | Register a feature, or with `KIND` a bug, improvement, security task, refactor or docs task. Optional `--priority P0`–`P3` and repeatable `--depends-on ID`. `intake` calls no model. At a terminal `new` goes on to the refinement, the scope approval and the run, asking before the first model call; it takes `--subscription-only` and `--authorize-claude` for that. |
 | `refine ID [--provider NAME] [--pipeline NAME]` | Check the request against the repository and write the canonical specification. `--pipeline` is your choice and replaces the refiner's recommendation; the risk rule applies to what you chose. |
 | `show ID [--plan] [--verbose] [--json]` | The task's status and its specification, or with `--plan` the current plan. |
 | `approve ID [--baseline] [--verbose]` | Explain what is being approved and why, then ask. `y`, `yes` or `approve` typed at the terminal approves; Enter, `n` and anything else decline. |
@@ -193,7 +195,7 @@ A changed source file in scope, a changed specification, a changed policy, instr
 
 `./factory setup` asks which signed-in providers you use and writes `factory.local.toml` (gitignored) after showing it to you. With fewer than three providers it moves the other roles to one you have and switches the affected pipelines to separate review sessions, which it says plainly and every scope approval repeats. It never rewrites an existing file: choosing a diff viewer, there or with `./factory config`, sets that one line and keeps every other. [factory.local.example.toml](factory.local.example.toml) shows the same settings for editing by hand: executable paths, models per role, JDK homes.
 
-Subscription use is confirmed either once in that file (`subscription_confirmed = true`, which `setup` writes only after an explicit yes) or per command with `--subscription-only`. Claude additionally needs `--authorize-claude`, or `--provider claude` for the task. The `Next` line already contains the flags that apply. No local setting grants employer-account authorization, and no token or account identifier belongs in any factory file.
+Subscription use is confirmed either once in that file (`subscription_confirmed = true`, which `setup` writes only after an explicit yes) or per command with `--subscription-only`. Claude additionally needs your yes to the question that names it at the terminal, `--authorize-claude`, or `--provider claude` for the task. The `Next` line already contains the flags that apply. No local setting grants employer-account authorization, and no token or account identifier belongs in any factory file.
 
 ### Display
 

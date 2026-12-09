@@ -10,7 +10,6 @@ import argparse
 import json
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import termios
@@ -28,6 +27,40 @@ from httpkt_factory.workflow import Unauthorized, Workflow
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+HELP = """\
+The local AI factory: from one sentence to a tested, reviewed change you approve.
+
+Two commands to remember:
+  new "what you want"   start a task and answer its questions
+  status                where every task is, and the exact command that comes next
+
+Everyday:
+  new [KIND] "..."      KIND is feature (the default), bug, improvement, refactor, docs or security
+  status [ID]           one task, or all of them
+  resume ID             continue a task that stopped
+  diff ID               the change, in the terminal or with --open in your diff viewer
+  commit ID             the approved change as one local commit on factory/ID
+
+First time on this machine:
+  setup                 check the tools and write your personal settings
+  doctor                what is installed and what is missing
+  config                show or change a personal setting
+  models                which model runs which role
+
+Step by step, instead of answering the questions of new:
+  refine ID   show ID   approve ID   plan ID   review-plan ID   run ID
+
+More:
+  intake FILE           register a task from a text or Markdown file
+  list   backlog        every task on one line; the historical findings
+  report ID             the result, its checks, approvals and measurements
+  worktree ID           the candidate as a folder for your IDE
+  run-all               run the open tasks in order
+  pause ID   cancel ID
+
+Every command takes --help. Model calls need your yes; Maven, Git and reports never call a model.
+"""
 
 
 def emit(value):
@@ -81,8 +114,11 @@ def model_block(heading, calls):
 
 def model_confirm(text, kind, count=1):
     """Ask the owner whether the model calls just shown may start. kind: "start" for the first call of a
-    new task, "extra" for calls beyond the approved number. Only the terminal answers, and Enter means no."""
-    return affirmative(terminal_answer(f"\n{text}\n\nRun {'this model' if count == 1 else 'these models'}? [y/N] "))
+    new task, "extra" for calls beyond the approved number, "authorize" for the Claude account alone.
+    Only the terminal answers, and Enter means no."""
+    question = ("Use this Claude account for this command?" if kind == "authorize"
+                else f"Run {'this model' if count == 1 else 'these models'}?")
+    return affirmative(terminal_answer(f"\n{text}\n\n{question} [y/N] "))
 
 
 def ask_for_more(flow):
@@ -102,6 +138,26 @@ def claude_unauthorized(flow, calls):
     if getattr(flow.providers, "claude", True):
         return []
     return list(dict.fromkeys(call["role"] for call in calls if call["provider"] == "claude"))
+
+
+def claude_note(roles, also="also "):
+    return (f"Claude is the model for {', '.join(roles)}. Your yes {also}authorizes this Claude account for "
+            "this command. Nothing is saved: the next command asks again or takes --authorize-claude.")
+
+
+def authorize_claude(flow, roles):
+    """The owner's yes, at the terminal, to this Claude account for this one command.
+
+    The same authorization as --authorize-claude, given after the roles Claude runs were shown. Without a
+    terminal there is nobody to ask, so the answer is no and the flag is the only way.
+    """
+    try:
+        allowed = model_confirm("[MODEL] " + claude_note(roles, also=""), "authorize")
+    except Blocked:
+        allowed = False
+    if allowed:
+        flow.providers.claude = True
+    return allowed
 
 
 def review_copies(flow):
@@ -359,8 +415,10 @@ def describe(flow, *, attention=None, verbose=False, full=False, gap=True):
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
+    parser = argparse.ArgumentParser(prog="./factory", usage="./factory COMMAND [options]", description=HELP,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND", prog="./factory",
+                                     help=argparse.SUPPRESS)
     technical = "also show hashes, paths and timings"
     machine = "print one JSON document instead of text"
     commands.add_parser("setup", help="check this machine and create personal settings")
@@ -381,10 +439,11 @@ def build_parser():
     models.add_argument("--pipeline")
     models.add_argument("--catalog", action="store_true", help="official non-inference catalog/auth probes")
     for name in ("new", "intake"):
-        sub = commands.add_parser(name)
+        sub = commands.add_parser(name, usage='./factory new [KIND] "DESCRIPTION" [options]' if name == "new" else None)
         if name == "new":
-            sub.add_argument("kind", choices=sorted(KINDS))
-            sub.add_argument("description")
+            sub.add_argument("words", nargs="+", metavar='[KIND] "DESCRIPTION"',
+                             help=f"what you want, in quotes; KIND is feature unless you name one of: "
+                                  f"{', '.join(sorted(KINDS))}")
         else:
             sub.add_argument("file", type=Path)
             sub.add_argument("--kind", choices=sorted(KINDS), default="feature")
@@ -445,6 +504,15 @@ def build_parser():
         if name == "approve":
             sub.add_argument("--baseline", action="store_true")
     return parser
+
+
+def new_request(words):
+    """The kind and the sentence of `new`: `new "sentence"` is a feature, `new bug "sentence"` names the kind."""
+    usage = ('Use: ./factory new "what you want", or ./factory new KIND "what you want" with KIND one of '
+             + ", ".join(sorted(KINDS)))
+    require(len(words) <= 2 and (len(words) == 1 or words[0] in KINDS), usage)
+    require(words[-1].strip() and not (len(words) == 1 and words[0] in KINDS), usage)
+    return (words[0] if len(words) == 2 else "feature"), words[-1]
 
 
 def flow_for(root, cfg, task, state, args):
@@ -587,22 +655,17 @@ def start(root, cfg, flow, screen, args, session):
         except (Blocked, KeyError):
             pass
     claude = claude_unauthorized(flow, likely)
-    if claude:
-        again = " ".join(["./factory new", args.kind, shlex.quote(args.description),
-                          *dict.fromkeys([*flags, "--authorize-claude"])])
-        print("\n".join([f"[FACTORY] Claude is the model for {', '.join(claude)}, and this command was not "
-                         "given --authorize-claude. No model was called.",
-                         "To go on from here to the final approval in one command:", f"  {again}",
-                         "Or step by step.", *stepwise]))
-        return 0
+    first = model_block("1 planned call before there is a specification to approve", [flow.call("refine", "refiner")])
     try:
-        go = model_confirm(model_block("1 planned call before there is a specification to approve",
-                                       [flow.call("refine", "refiner")]), "start")
+        go = model_confirm(first + ("\n\n" + claude_note(claude) if claude else ""), "start")
     except Blocked:
         go = False
     if not go:
         print("\n".join(["No model was called.", *stepwise]))
         return 0
+    if claude:
+        flow.providers.claude = True
+        flags.append("--authorize-claude")
     code = main(["refine", key, *flags], root, session=session, chained=True)
     state = State(flow.state.directory, flow.task)
     if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
@@ -616,7 +679,13 @@ def start(root, cfg, flow, screen, args, session):
 def main(argv=None, root=ROOT, *, session=None, chained=False):
     """session: the model calls of the command the owner typed, shared by the commands it runs in turn.
     chained: this command is one of those, so the next one says what there is to say."""
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        build_parser().print_help()
+        return 0
     args = build_parser().parse_args(argv)
+    if args.command == "new":
+        args.kind, args.description = new_request(args.words)
     session = [] if session is None else session
     cfg = load_config(root / ".ai-factory/factory.toml")
     load_tasks(root, cfg)
@@ -833,7 +902,7 @@ def main(argv=None, root=ROOT, *, session=None, chained=False):
                     describe(flow, verbose=verbose)
                     return 0
                 claude = claude_unauthorized(flow, flow.planned_calls())
-                if claude:
+                if claude and not authorize_claude(flow, claude):
                     # Said before the scope is approved, not after two model calls have been spent on the way.
                     print(f"[FACTORY] Claude is the model for {', '.join(claude)}, and this command was not "
                           "given --authorize-claude. Nothing was approved and no model was called.\n"

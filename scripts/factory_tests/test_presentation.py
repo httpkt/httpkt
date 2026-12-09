@@ -217,7 +217,8 @@ class Presentation(resilience.Fixture):
         self.look = "\n"     # the owner's answer to the offer to look at the candidate first: Enter
         self.terminal = False  # whether `new` finds an owner to ask, and so goes on by itself
         # The owner's answer to model calls: the first one of a new task, and those beyond the approved number.
-        self.models = {"start": True, "extra": True}
+        # "authorize" is the question about the Claude account alone; with nobody at the terminal it is a no.
+        self.models = {"start": True, "extra": True, "authorize": False}
         self.model_questions = []
 
     def cli(self, *argv, screen=None):

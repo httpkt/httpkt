@@ -451,7 +451,7 @@ def task_list(root, cfg, local):
 
 def list_text(entries):
     if not entries:
-        return 'No tasks yet. Add one: ./factory new feature "What you want"'
+        return 'No tasks yet. Add one: ./factory new "What you want"'
     table = [("ID", "STATUS", "PRI", "KIND", "TITLE")]
     table += [(e["id"], e["status"], e["priority"] or "-", e["kind"] or "-", e["title"]) for e in entries]
     widths = [max(len(row[i]) for row in table) for i in range(4)]

@@ -9,6 +9,8 @@ import unittest
 
 import test_factory as legacy
 import test_commit as committing
+import factory
+from httpkt_factory.core import Blocked
 
 FAILED = [{"gate": "MAVEN-JAVA-21", "passed": False, "exit_code": 1, "tests": 2, "failures": 1, "errors": 0,
            "failure_details": [{"suite": "pkg.Other", "test": "redaction", "type": "org.opentest4j.AssertionFailedError",
@@ -113,20 +115,72 @@ class OneCommandTest(FastFlow):
         self.assertIn("F001 · registered", output)
         self.assertIn("./factory refine F001", output)
 
-    def test_claude_is_authorized_on_the_command_and_its_absence_is_said_before_anything_runs(self):
-        self.terminal, self.providers.claude = True, False
-        output = self.ok("new", "bug", "Keep path encoding stable")
-        self.assertEqual((self.stages(), self.model_questions), ([], []))
-        self.assertIn("Claude is the model for code_reviewer", output)
-        self.assertIn("./factory new bug 'Keep path encoding stable' --authorize-claude", output)
+    def test_the_first_yes_also_authorizes_claude_when_the_question_named_it(self):
+        self.terminal, self.providers.claude, self.answer = True, False, "commit"
+        self.ok("new", "bug", "Keep path encoding stable")
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+        self.assertEqual(self.stages(), ["refine", "tests", "implement", "final-review"])
+        (kind, start), = self.model_questions
+        self.assertEqual(kind, "start", "one question: the scope approval does not ask about Claude again")
+        self.assertIn("Claude is the model for code_reviewer. Your yes also authorizes this Claude account", start)
+        self.assertLess(start.index("refine"), start.index("Claude is the model"), "under the call it is asked with")
 
-        self.terminal = False
+    def test_no_to_that_question_authorizes_nothing_and_calls_no_model(self):
+        self.terminal, self.providers.claude, self.models["start"] = True, False, False
+        output = self.ok("new", "bug", "Keep path encoding stable")
+        self.assertEqual((self.stages(), self.providers.claude, self.asked), ([], False, []))
+        self.assertIn("No model was called.", output)
+
+    def test_claude_is_not_mentioned_when_the_command_already_authorized_it(self):
+        self.terminal, self.models["start"] = True, False
+        self.ok("new", "bug", "Keep path encoding stable")
+        self.assertNotIn("Claude is the model", self.model_questions[0][1])
+
+    def test_a_run_asks_about_claude_before_the_scope_and_a_no_approves_nothing(self):
+        self.providers.claude = False
+        self.ok("new", "bug", "Keep path encoding stable")
         self.ok("refine", "F001")
         self.providers.seen.clear()
         code, _ = self.cli("run", "F001")
         self.assertEqual((code, self.asked, self.stages()), (1, [], []), "said before the scope is approved")
+        (kind, question), = self.model_questions
+        self.assertEqual(kind, "authorize")
+        self.assertIn("Claude is the model for code_reviewer. Your yes authorizes this Claude account", question)
         self.assertIn("Nothing was approved and no model was called.", self.err.getvalue())
+        self.assertRegex(self.err.getvalue(), r"\./factory run F001 .*--authorize-claude", "the flag still works")
         self.assertNotIn("model_calls", self.state())
+        self.assertFalse(self.providers.claude)
+
+        self.models["authorize"] = True
+        self.ok("run", "F001")
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+        self.assertEqual(self.stages(), ["tests", "implement", "final-review"])
+
+    def test_new_takes_the_sentence_alone_and_calls_it_a_feature(self):
+        self.ok("new", "Support HTTP HEAD requests")
+        self.assertEqual(self.flow().task["kind"], "feature")
+        self.ok("new", "bug", "Keep path encoding stable")
+        self.assertEqual(self.flow("F002").task["kind"], "bug")
+
+    def test_new_refuses_a_kind_without_a_sentence_and_more_than_one_sentence(self):
+        for words in (["bug"], ["bug", "one", "two"], ["one", "two"], ["  "]):
+            with self.subTest(words=words), self.assertRaisesRegex(Blocked, 'Use: ./factory new "what you want"'):
+                self.cli("new", *words)
+        self.assertFalse((self.root / ".ai-factory/local/tasks/F001").exists(), "nothing was registered")
+
+
+class HelpTest(FastFlow):
+    def test_no_command_shows_the_two_to_remember_and_every_command_there_is(self):
+        code, output = self.cli()
+        self.assertEqual(code, 0)
+        self.assertLess(output.index("Two commands to remember"), output.index("Everyday"))
+        subcommands = factory.build_parser()._subparsers._group_actions[0].choices
+        for name in subcommands:
+            self.assertRegex(output, rf"(?m)^  .*\b{re.escape(name)}\b", name)
+
+    def test_every_command_names_itself_as_it_is_typed(self):
+        for name, sub in factory.build_parser()._subparsers._group_actions[0].choices.items():
+            self.assertTrue(sub.format_usage().startswith(f"usage: ./factory {name}"), name)
 
 
 class ExtraCallsTest(FastFlow):

@@ -346,5 +346,5 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             configure(root, cfg, ["diff-viewer", answer], out)
         elif answer and answer != "terminal":
             out("Kept the terminal. Change it later with ./factory config diff-viewer, which also takes your own command.")
-    out('\nNext: ./factory new feature "What you want"   ·   ./factory list')
+    out('\nNext: ./factory new "What you want"   ·   ./factory list')
     return 0 if healthy(found) else 1
