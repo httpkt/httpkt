@@ -87,6 +87,8 @@ class FakeProviders:
         if isinstance(status, Exception):
             raise status
         result = {**sample_result(binding, status or verdict, changes), **extra}
+        if "test_changes_required" in json.loads(schema.read_text())["required"]:
+            result["test_changes_required"] = False  # the answer a final review owes when the task has tests
         return AgentResult(ProcessResult(["fake"], 0, 0.01, "", ""), result,
                            self.observed_model or model["model"], {}, "fake-session")
 

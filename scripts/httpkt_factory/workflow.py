@@ -317,11 +317,16 @@ class Workflow(Rules):
         return roles
 
     def test_route(self):
-        """True on the GREEN-only route with tests, where a final review may send tests back to their writer.
+        """True when the task has tests of its own: a final review may then send them back to their writer."""
+        return bool(self.task.get("test_files"))
 
-        A RED task keeps its tests frozen: its evidence belongs to the exact tests that failed before the fix.
+    def red_route(self):
+        """True when the task's tests must fail before the fix.
+
+        RED evidence belongs to the exact tests that failed, so tests that change afterwards are shown to fail
+        again without the production changes before anything else happens.
         """
-        return bool(self.task.get("verification") == "green" and self.task.get("test_files"))
+        return bool(self.task.get("verification", "red") == "red" and self.task.get("test_files"))
 
     def compact_prompt(self, stage, role, binding, allowed, context, report=True):
         """The prompt of one model call. The wording is in .ai-factory/prompts/; this chooses the parts."""
@@ -374,6 +379,8 @@ class Workflow(Rules):
             parts.append(self.wording("review"))
             if stage == "final-review" and self.test_route():
                 parts.append(self.wording("final-review-test-route", test_files=", ".join(self.task["test_files"])))
+                if self.red_route():
+                    parts.append(self.wording("final-review-test-route-red"))
         elif allowed:
             parts.append(self.wording("edit-contract", allowed=", ".join(allowed), max_hunks=MAX_EDIT_HUNKS,
                                       max_new_file_chars=MAX_NEW_FILE_CHARS, max_edit_chars=MAX_EDIT_CHARS))
@@ -784,7 +791,7 @@ class Workflow(Rules):
         lines = [f"GREEN of the verified candidate {candidate[:12]}, full logs in {folder}:",
                  f"Diff checks (git diff --check per changed file): {diffs} passed"]
         lines += [self.gate_line(record, real) for record in records if not record["gate"].startswith("DIFF-")]
-        red_route = self.task.get("verification", "red") == "red" and self.task.get("test_files")
+        red_route = self.red_route()
         red = None
         if red_route:
             tests = {path: self.data["edits"][path] for path in self.task["test_files"] if path in self.data["edits"]}
@@ -846,10 +853,15 @@ class Workflow(Rules):
 
     def tests_back(self, reason, note):
         """Return the tests to their writer. Only the test writer changes tests: the rejected proposal leaves
-        the candidate and the production changes stay, so the writer sees the implementation the tests run against."""
+        the candidate and the production changes stay, so the writer sees the implementation the tests run against.
+
+        On the RED route the production changes are set aside instead, and return unchanged once the changed
+        tests have failed without them."""
         rejected = self.diff_text(self.task["test_files"])
         for path in self.task["test_files"]:
             self.data["edits"].pop(path, None)
+        if self.red_route():
+            self.data["set_aside"], self.data["edits"] = self.data["edits"], {}
         for key in ("red_feedback", "test_failures", "green_correction"):
             self.data.pop(key, None)
         self.data["correction_reason"] = f"{reason}\n\nThe rejected test proposal:\n{rejected}"
@@ -888,7 +900,9 @@ class Workflow(Rules):
                             f"Test correction {self.data['corrections']}/{budget}: final review requires test changes")
             return
         own = {Path(name).stem for name in self.task.get("test_files") or []}
-        if self.test_route() and failing and all((test.get("suite") or "").rsplit(".", 1)[-1] in own for test in failing):
+        # Not on the RED route: those tests have failed before the fix, so a failure after it is the fix's.
+        if (self.test_route() and not self.red_route() and failing
+                and all((test.get("suite") or "").rsplit(".", 1)[-1] in own for test in failing)):
             # Every failure is in the task's own tests: the implementation writer may say the test is wrong.
             self.data["test_failures"] = failing
         # The first line says where the correction comes from: the writer reads it, and so does the owner
@@ -980,6 +994,10 @@ class Workflow(Rules):
             except Blocked as error:
                 self.retry_tests(f"The controller rejected the proposal before Maven ran: {error}")
                 return
+            if correcting and self.red_route():
+                self.state.move("RED_VERIFICATION", "Tests corrected by the test writer; they must fail again "
+                                                    "without the production changes")
+                return
             if correcting:
                 self.data.pop("correction_reason", None)
                 self.state.move("GREEN_VERIFICATION", "Tests corrected by the test writer; production changes kept")
@@ -1005,6 +1023,13 @@ class Workflow(Rules):
                 self.retry_tests(reason, limit=1 if no_gap else None)
                 return
             self.data.pop("red_feedback", None)
+            if "set_aside" in self.data:
+                # Tests corrected after a final review: the implementation is not written again.
+                self.data["edits"].update(self.data.pop("set_aside"))
+                self.data.pop("correction_reason", None)
+                self.state.move("GREEN_VERIFICATION", "Corrected tests failed before the fix as expected; "
+                                                      "production changes returned unchanged")
+                return
             self.state.move("IMPLEMENTATION", "Expected regression failure verified")
         elif stage == "IMPLEMENTATION":
             correcting = self.data.get("correction_reason")

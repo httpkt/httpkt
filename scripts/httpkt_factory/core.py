@@ -308,7 +308,8 @@ TRANSITIONS = {
     "PLAN_APPROVAL_REQUIRED": {"TEST_IMPLEMENTATION"},
     # GREEN_VERIFICATION: tests corrected after a final review on the GREEN-only route; the implementation stays.
     "TEST_IMPLEMENTATION": {"RED_VERIFICATION", "IMPLEMENTATION", "GREEN_VERIFICATION"},
-    "RED_VERIFICATION": {"IMPLEMENTATION", "TEST_IMPLEMENTATION"},
+    # GREEN_VERIFICATION: tests corrected after a final review failed again; the implementation is kept.
+    "RED_VERIFICATION": {"IMPLEMENTATION", "TEST_IMPLEMENTATION", "GREEN_VERIFICATION"},
     # TEST_IMPLEMENTATION: on the GREEN-only route the implementation writer attributes a Maven failure to a test.
     "IMPLEMENTATION": {"GREEN_VERIFICATION", "TEST_IMPLEMENTATION"},
     "GREEN_VERIFICATION": {"FINAL_REVIEW", "IMPLEMENTATION"},

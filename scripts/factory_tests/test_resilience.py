@@ -360,7 +360,7 @@ REVIEW = "## Required change\nThe new test never names the new declaration in so
 
 
 class TestCorrectionRouteTest(Fixture):
-    """A final review that requires test changes on the GREEN-only route returns to the test writer."""
+    """A final review that requires test changes returns them to the test writer, on either route."""
 
     def script(self, *, final=(), architect=()):
         """Fake agents that follow a script: (verdict, test changes required) per final review, in order,
@@ -458,7 +458,10 @@ class TestCorrectionRouteTest(Fixture):
         self.assertIn("redaction()", flow.data["edits"][legacy.TEST_PATH], "tests stay frozen for the developer")
         self.assertEqual(flow.data["edits"][legacy.PROD_PATH], "implemented and corrected\n")
 
-    def test_the_final_reviewer_is_asked_only_on_the_green_only_route(self):
+    def final_review_prompt(self):
+        return next(p for p in self.providers.inputs if '"stage": "final-review"' in p)
+
+    def test_the_final_reviewer_is_asked_whenever_the_task_has_tests(self):
         self.green_only()
         self.script()
         with redirect_stdout(StringIO()):
@@ -466,24 +469,101 @@ class TestCorrectionRouteTest(Fixture):
         self.assertIn("test_changes_required", self.schemas["final-review"]["required"])
         self.assertEqual(self.schemas["final-review"]["properties"]["test_changes_required"], {"type": "boolean"})
         self.assertNotIn("test_changes_required", self.schemas["review"]["required"])
-        prompt = next(p for p in self.providers.inputs if '"stage": "final-review"' in p)
+        prompt = self.final_review_prompt()
         self.assertIn("test_changes_required", prompt)
         self.assertIn(legacy.TEST_PATH, prompt)
+        self.assertNotIn("This task verifies with RED", prompt)
 
-    def test_a_behavior_gap_keeps_its_demonstrated_tests_frozen(self):
-        # RED evidence belongs to the exact tests that failed before the fix, so this route stays closed.
+    def test_on_the_red_route_the_final_reviewer_is_told_that_changed_tests_must_fail_again(self):
+        self.script()
+        with redirect_stdout(StringIO()):
+            self.approved().advance()
+        self.assertIn("test_changes_required", self.schemas["final-review"]["required"])
+        prompt = self.final_review_prompt()
+        self.assertIn("Set test_changes_required to true only when", prompt)
+        self.assertIn("This task verifies with RED: tests that return to their writer are built again without the "
+                      "production changes and must fail there on an assertion, not on a compile error.", prompt)
+
+    def test_on_the_red_route_changed_tests_fail_again_without_the_production_changes(self):
+        # Live regression: F012's final review accepted the production code and rejected only the test. On the
+        # RED route the correction went to the developer, who may not edit tests and returned nothing: the task
+        # blocked, and asking again could only give the same answer.
         self.script(final=[("CHANGES_REQUIRED", True), ("APPROVED", False)])
         flow = self.approved()
         with redirect_stdout(StringIO()):
             flow.advance()
         self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
-        self.assertNotIn("test_changes_required", self.schemas["final-review"]["required"])
-        self.assertNotIn("test_changes_required", next(p for p in self.providers.inputs
-                                                       if '"stage": "final-review"' in p))
+        self.assertEqual([self.providers.count(stage) for stage in ("tests", "implement", "correct", "final-review")],
+                         [2, 1, 0, 2], "one test correction, no implementation call, a new final review")
+        # The fake RED gate fails the test when the workspace it is given holds a production change.
+        self.assertEqual(self.gates.calls, ["red", "green", "red", "green"], "the changed tests are shown to fail first")
+        moves = self.moves(flow)
+        self.assertIn(("FINAL_REVIEW", "TEST_IMPLEMENTATION"), moves)
+        self.assertEqual(moves.count(("TEST_IMPLEMENTATION", "RED_VERIFICATION")), 2)
+        self.assertIn(("RED_VERIFICATION", "GREEN_VERIFICATION"), moves)
+        self.assertEqual(moves.count(("RED_VERIFICATION", "IMPLEMENTATION")), 1, "the implementation is not written again")
+        self.assertIn("alias2()", flow.data["edits"][legacy.TEST_PATH])
+        self.assertNotIn("redaction()", flow.data["edits"][legacy.TEST_PATH], "the rejected test is replaced")
+        self.assertEqual(flow.data["edits"][legacy.PROD_PATH], "implemented\n", "production changes return unchanged")
+        self.assertEqual(self.production_seen_by_test_writer, ["dirty original\n", "dirty original\n"],
+                         "tests that must fail before the fix are written against the source without it")
+        self.assertEqual(flow.data["corrections"], 1)
+        for key in ("correction_reason", "set_aside", "red_feedback"):
+            self.assertNotIn(key, flow.data)
+        correction = [prompt for prompt in self.providers.inputs if "final review requires test changes" in prompt]
+        self.assertEqual(len(correction), 1)
+        self.assertIn(REVIEW, correction[0])
+        self.assertIn("+    fun redaction()", correction[0], "the writer sees the proposal that was rejected")
+        self.assertIn("Before the fix the new tests must fail", correction[0])
+        with redirect_stdout(StringIO()):
+            self.assertTrue(flow.approve("final", self.base.fixture.confirm))
+        self.assertEqual(flow.data["stage"], "COMPLETED")
+
+    def test_on_the_red_route_production_findings_still_go_to_the_implementation_writer(self):
+        self.script(final=[("CHANGES_REQUIRED", False), ("APPROVED", False)])
+        flow = self.approved()
+        with redirect_stdout(StringIO()):
+            flow.advance()
+        self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
         self.assertEqual([self.providers.count(stage) for stage in ("tests", "correct")], [1, 1])
         self.assertNotIn(("FINAL_REVIEW", "TEST_IMPLEMENTATION"), self.moves(flow))
-        self.assertIn("redaction()", flow.data["edits"][legacy.TEST_PATH])
+        self.assertIn("redaction()", flow.data["edits"][legacy.TEST_PATH], "the demonstrated tests stay as they are")
         self.assertEqual(self.gates.calls, ["red", "green", "green"])
+
+    def stopped_with_changed_tests_that_pass_before_the_fix(self):
+        """A RED task whose final review sent the tests back, and whose changed tests never failed before the fix."""
+        self.script(final=[("CHANGES_REQUIRED", True)])
+        verdicts = iter([True])
+
+        def red(task, workspace, evidence):
+            self.gates.calls.append("red")
+            return [{"gate": "RED", "passed": next(verdicts, False)}]
+
+        self.gates.red = red
+        flow = self.approved()
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "RED assertion was not demonstrated"):
+            flow.advance()
+        return flow
+
+    def test_changed_tests_that_do_not_fail_before_the_fix_stop_the_task_and_keep_the_production_changes(self):
+        flow = self.stopped_with_changed_tests_that_pass_before_the_fix()
+        self.assertEqual(self.providers.count("final-review"), 1, "nothing unverified reaches a review")
+        self.assertEqual(self.providers.count("correct"), 0)
+        self.assertEqual(self.gates.calls.count("green"), 1)
+        self.assertEqual(flow.data["set_aside"], {legacy.PROD_PATH: "implemented\n"})
+        self.assertNotIn(legacy.PROD_PATH, flow.data["edits"])
+        self.assertNotIn("final", flow.data["approvals"])
+
+    def test_a_new_baseline_drops_the_production_changes_that_were_set_aside(self):
+        flow = self.stopped_with_changed_tests_that_pass_before_the_fix()
+        workflow = self.root / ".ai-factory/WORKFLOW.md"
+        workflow.write_text(workflow.read_text() + "\nA changed rule.\n")
+        with redirect_stdout(StringIO()):
+            with self.assertRaisesRegex(Blocked, "drifted"):
+                flow.prepare()
+            self.assertTrue(flow.approve("baseline", self.base.fixture.confirm))
+        self.assertNotIn("set_aside", flow.data, "they belong to the source that was replaced")
+        self.assertEqual(flow.data["edits"], {})
 
     def test_a_rule_change_reuses_the_plan_and_all_three_review_rounds(self):
         # F002's shape: the architect required changes twice, so the plan went through three review rounds

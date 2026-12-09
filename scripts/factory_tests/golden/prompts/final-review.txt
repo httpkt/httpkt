@@ -32,6 +32,10 @@ Current plan:
 
 Review only this stage. Return verdict and actionable, concise findings without edits.
 
+Set test_changes_required to true only when a required change must be made in a test file (httpkt-dsl/src/test/kotlin/io/github/httpkt/dsl/PathTest.kt): the implementation writer cannot edit tests, so those changes return to the test writer, the production changes are kept, and Maven and the final review run again. Set it to false in every other case.
+
+This task verifies with RED: tests that return to their writer are built again without the production changes and must fail there on an assertion, not on a compile error.
+
 Candidate diff:
 --- a/x
 +++ b/x

@@ -57,6 +57,9 @@ VARIANTS = {
                      {"Candidate diff": "--- a/x\n+++ b/x\n", "Quality results": "GREEN passed"}),
     "final-review-test-route": ("final-review", "code_reviewer", "standard", refinement(**GREEN), True, (),
                                 {"Candidate diff": "--- a/x\n+++ b/x\n", "Quality results": "GREEN passed"}),
+    "final-review-without-tests": ("final-review", "code_reviewer", "standard",
+                                   refinement(test_files=[], red_suite=None, **GREEN), True, (),
+                                   {"Candidate diff": "--- a/x\n+++ b/x\n", "Quality results": "GREEN passed"}),
     "final-review-without-plan-stage": ("final-review", "code_reviewer", "fast",
                                         refinement(pipeline="fast", risk="low", **GREEN), False, (), {}),
     "tests-red": ("tests", "test_writer", "standard", refinement(), True, (TEST_FILE,),
@@ -133,6 +136,7 @@ class GoldenPromptTest(PromptFixture):
             "plan": "Refinement evidence: ",
             "consolidate": "Provide a focused plan",
             "review": "Review only this stage.",
+            "final-review": "Set test_changes_required to true",
             "final-review-test-route": "Set test_changes_required to true",
             "final-review-without-plan-stage": "This pipeline has no plan stage.",
             "tests-red": "Before the fix the new tests must fail",
@@ -144,7 +148,12 @@ class GoldenPromptTest(PromptFixture):
         }
         for name, text in expected.items():
             self.assertIn(text, prompts[name], name)
-        self.assertNotIn("Set test_changes_required", prompts["final-review"])
+        self.assertIn("This task verifies with RED", prompts["final-review"])
+        self.assertNotIn("This task verifies with RED", prompts["final-review-test-route"])
+        self.assertNotIn("Set test_changes_required", prompts["final-review-without-tests"])
+        # Live regression: F012 added a function and was sent down the RED route. Its test could only fail on
+        # an assertion by calling the function through reflection, which the final review then rejected.
+        self.assertIn("Choose GREEN when the tests must name a declaration the change adds", prompts["refine"])
         self.assertNotIn("Refinement evidence", prompts["implement-without-findings"])
         self.assertNotIn("Refinement evidence", prompts["plan-without-refinement"])
         self.assertIn("Current plan:\n", prompts["review"])
