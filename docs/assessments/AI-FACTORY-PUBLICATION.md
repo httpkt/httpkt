@@ -26,7 +26,7 @@ The work is split into four commits, so that the library changes can be read and
 | Tests | `scripts/factory_tests/`: `test_factory.py`, `test_intake.py`, `test_resilience.py`, `test_presentation.py` |
 | Shared configuration | `.ai-factory/factory.toml`, `.ai-factory/factory.local.example.toml` |
 | Rules and instructions | `.ai-factory/PROJECT.md`, `.ai-factory/WORKFLOW.md`, `.ai-factory/policies/` (4 files), `.ai-factory/agents/` (7 files) |
-| Templates and backlog | `.ai-factory/templates/` (4 files), `.ai-factory/BACKLOG.md` |
+| Backlog | `.ai-factory/BACKLOG.md` |
 | Documentation | `.ai-factory/README.md`, `docs/architecture/AI-FACTORY-ARCHITECTURE.md`, `docs/assessments/AI-FACTORY-IMPLEMENTATION-REPORT.md`, this file |
 | Agent entry file | `CLAUDE.md`, which imports `AGENTS.md` and `.ai-factory/PROJECT.md` |
 | Ignore rules | `.gitignore`, `.ai-factory/.gitignore`, `scripts/.gitignore` |

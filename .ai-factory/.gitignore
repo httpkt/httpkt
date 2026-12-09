@@ -1,7 +1,3 @@
 /local/
-/runs/*/ARCHITECTURE-REVIEW.md
-/runs/*/TEST-PLAN.md
-/runs/*/FINAL-REVIEW.md
-/runs/*/evidence/
+/runs/
 /factory.local.toml
-/runs/pilot/

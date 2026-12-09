@@ -69,12 +69,11 @@ References below abbreviate production source packages as D (DSL) and F (Functio
 - **Risk and next action.** Mutation can change request data between attempts or race iteration. Agree on ownership and snapshot timing, then check `copy`, destructuring and constructor ABI before altering Functions storage.
 - **Acceptance.** Tests mutate an input map after the agreed snapshot boundary and prove stable outgoing headers across attempts. Documentation accurately distinguishes header snapshots and caller-owned mutable dependencies.
 
-## R9 · Error response metadata · P1 · OPEN
+## R9 · Error response metadata · P1 · RESOLVED · integrated in `ba283f0`, compatibility in `7d874ec`
 
-- **Evidence and existing behavior.** F/`HttpResult` exposes headers on success. F/`HttpException` exposes status/body and typed body conversion, but `statusException` discards response headers for exchange and download. DSL callers retaining the original response have its headers.
-- **Regression evidence.** Functions tests cover exception classes, typed error body conversion, 302/304 status handling and the download error path. No test can assert error headers through the current Functions exception API.
-- **Risk and next action.** Callers lose `Retry-After`, `WWW-Authenticate` and redirect metadata. Design an additive response-header contract and preserve the prior constructors and any `@PublishedApi` helpers used by old inline callers.
-- **Acceptance.** Representative non-2xx exchange and file responses expose original header values, including multi-value behavior. Legacy compiled callers and existing error decoding continue working. Diagnostic messages keep sensitive headers out.
+- **Integrated behavior.** F/`HttpException` carries the final response headers for exchange and `downloadFile`, also after a 401 retry: `e.header(name)` gives the first value case-insensitively and `e.headers.allValues(name)` all of them. Header values stay out of exception messages, `toString()` and Java serialization.
+- **Regression evidence.** `HttpExceptionHeadersTest` and `HttpExceptionSubclassCompatibilityTest` in the Functions module cover the headers and the earlier constructors.
+- **Residual exposure.** An exception created directly with a constructor has empty headers. Callers compiled against 1.1.x get headers from inline calls such as `get` and `post` only after recompiling.
 
 ## R10 · Diagnostics and redaction · P2 · RESOLVED · integrated in `1db912a`
 
