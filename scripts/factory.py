@@ -945,6 +945,14 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
         flow.on_stage = lambda: mirror(flow, screen)
         flow.verbose, flow.session = verbose, session
         try:
+            if command in {"pause", "cancel"}:
+                # Before the identity check: stopping a task approves nothing, so it never needs a new
+                # baseline first. A change in the source is still found when the task is taken up again.
+                if flow.data["stage"] == "COMPLETED":
+                    raise Blocked("Task already completed")
+                state.move("PAUSED" if command == "pause" else "CANCELLED", "Requested from terminal")
+                describe(flow)
+                return 0
             if command == "approve" and args.baseline:
                 if not flow.data.get("stale"):
                     try:
@@ -986,12 +994,6 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None):
                 if not approval_boundary(flow, "baseline" if args.baseline else None, verbose=verbose,
                                          screen=screen):
                     return 1
-                describe(flow)
-                return 0
-            if command in {"pause", "cancel"}:
-                if flow.data["stage"] == "COMPLETED":
-                    raise Blocked("Task already completed")
-                state.move("PAUSED" if command == "pause" else "CANCELLED", "Requested from terminal")
                 describe(flow)
                 return 0
             if not flow.providers.subscription:
