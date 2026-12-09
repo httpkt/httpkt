@@ -306,6 +306,7 @@ class ApprovalTest(Presentation):
         self.assertIn("Scope approval · F001 · Keep path encoding stable", scope)
         self.assertIn(f"Test files: {legacy.TEST_PATH}", scope)
         self.assertIn(f"Implementation files: {legacy.PROD_PATH}", scope)
+        self.assertIn("Commit title: Fix path encoding", scope)
         self.assertIn("Risk normal · pipeline standard · reviews by separate providers", scope)
         self.assertIn("./factory show F001", scope)
         self.assertIn("No earlier approval is affected", scope)

@@ -599,6 +599,9 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
                         f"Risk {binding['risk']} · pipeline {binding['pipeline']} · "
                         + ("reviews by separate providers" if binding["review_independence"] == "provider"
                            else "reviews in separate sessions, not separate providers")]
+        title = data.get("refinement", {}).get("title")
+        if title:
+            subject.append(f"Commit title: {title}")
         subject.append(f"Source: commit {binding['baseline_commit'][:10]} plus the working tree as it is now "
                        f"({len(data['baseline']['manifest'])} files in scope)")
         after = (["The plan is drafted and reviewed independently.",

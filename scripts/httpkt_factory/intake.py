@@ -23,15 +23,6 @@ MAX_NEW_FILE_CHARS = 32_768
 HEADINGS = ("Problem", "User value", "Current behavior", "Desired behavior", "Requirements",
             "Acceptance criteria", "Examples", "Scope", "Security and compatibility", "Dependencies",
             "Out of scope", "Uncertainties")
-TITLE_VERBS = {
-    "accept", "add", "allow", "avoid", "bump", "cache", "check", "clarify", "correct", "cover",
-    "defer", "disable", "document", "drop", "enable", "enforce", "ensure", "expose", "extract",
-    "fix", "format", "guard", "handle", "hide", "ignore", "keep", "limit", "log", "make", "move",
-    "normalize", "parse", "preserve", "prevent", "read", "record", "redact", "reduce", "refactor",
-    "reject", "remove", "rename", "replace", "report", "require", "restore", "retry", "return",
-    "reuse", "run", "save", "set", "show", "simplify", "skip", "split", "stop", "support", "test",
-    "update", "upgrade", "use", "validate", "verify", "write",
-}
 REFINEMENT = {
     "type": "object", "additionalProperties": False,
     "properties": {
@@ -148,17 +139,20 @@ def discovery(root, cfg, task, spec):
                                       f"Working-tree excerpt:\n{delta_excerpt}", *excerpts]))
 
 
-def validate_title(title):
-    require(isinstance(title, str) and 0 < len(title) <= 60 and title == title.strip()
-            and title.isprintable() and not title.endswith(".")
-            and title.split(" ", 1)[0].lower() in TITLE_VERBS,
-            "Invalid refinement title: use an English command verb such as Add or Fix, "
-            "at most 60 characters on one line, without a final period")
+def clean_title(title):
+    """The commit title as it is stored: surrounding space and a final period are removed here, because a
+    refinement call costs too much to refuse over them. English is asked for in the prompt and read by the
+    owner at the scope approval; no word list can check it."""
+    require(isinstance(title, str), "Invalid refinement title: a title is required")
+    title = title.strip().rstrip(".").rstrip()
+    require(0 < len(title) <= 60 and title.isprintable(),
+            "Invalid refinement title: at most 60 characters on one line")
+    return title
 
 
 def validate_refinement(root, cfg, task, detail, spec):
     require(isinstance(detail, dict), "Invalid refinement metadata")
-    validate_title(detail.get("title"))
+    title = clean_title(detail.get("title"))
     require(set(detail) == set(REFINEMENT["required"]), "Invalid refinement metadata")
     require(detail["outcome"] in REFINEMENT["properties"]["outcome"]["enum"]
             and detail["risk"] in {"low", "normal", "security", "deep"}
@@ -218,7 +212,7 @@ def validate_refinement(root, cfg, task, detail, spec):
         # written, reviewed and approved with the code and is part of the candidate. Added here, not asked of
         # the model, so it never depends on one remembering it.
         prod = [*prod, CHANGELOG]
-    return {**detail, "risk": risk, "implementation_files": prod}
+    return {**detail, "title": title, "risk": risk, "implementation_files": prod}
 
 
 def declared_suite(root, path):

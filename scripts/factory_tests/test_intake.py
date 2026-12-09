@@ -179,15 +179,27 @@ class PhaseThreeTest(unittest.TestCase):
             validate_refinement(self.root, self.cfg, flow.task, {**self.providers.detail, "title": title + "s"},
                                 flow.spec_path.read_text())
 
-    def test_refinement_rejects_a_title_with_a_final_period(self):
+    def test_refinement_stores_the_title_without_a_final_period_or_surrounding_space(self):
         flow = self.flow(self.register())
-        self.providers.detail["title"] = "Fix path encoding."
-        with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "without a final period"):
+        self.providers.detail["title"] = "  Fix path encoding. "
+        with redirect_stdout(StringIO()):
             flow.refine()
+        self.assertEqual(flow.data["refinement"]["title"], "Fix path encoding")
 
-    def test_refinement_title_requires_an_english_command_on_one_line(self):
+    def test_refinement_title_is_not_refused_for_its_first_word(self):
+        # A word list refused "Implement" after the refinement call was already paid for.
         flow = self.flow(self.register())
-        for title in (None, "", "Legg til en test", "Added a test", "Fix path\nencoding", "Fix path\u2028encoding"):
+        with redirect_stdout(StringIO()):
+            flow.refine()
+        for title in ("Implement OPTIONS requests", "Introduce a request timeout", "Create the file on first use"):
+            with self.subTest(title=title):
+                detail = validate_refinement(self.root, self.cfg, flow.task, {**self.providers.detail, "title": title},
+                                             flow.spec_path.read_text())
+                self.assertEqual(detail["title"], title)
+
+    def test_refinement_title_must_be_one_line_of_text(self):
+        flow = self.flow(self.register())
+        for title in (None, 7, "", "   ", ".", "Fix path\nencoding", "Fix path\u2028encoding"):
             with self.subTest(title=title), self.assertRaisesRegex(Blocked, "Invalid refinement title"):
                 validate_refinement(self.root, self.cfg, flow.task, {**self.providers.detail, "title": title}, "")
 

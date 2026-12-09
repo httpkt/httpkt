@@ -146,7 +146,7 @@ shows the branch, the files and the first line of the message, asks once, and th
 - The approved baseline commit plus exactly the files of the approved candidate, taken from the task state. Its parent is the baseline commit, not wherever `HEAD` is now.
 - Built without your working tree, your index or the IDE worktree. Uncommitted, staged and untracked files of yours are neither included nor touched, and the branch you are on does not move.
 - Checked first: the candidate's hash must be the one in your final approval and the one the build checks passed. No model is called and nothing is built again.
-- Described by a generated message: `fix(dsl): <the task's title>` from the kind of task and the module it changes, the task, the approval time, and the trailers `Factory-Task` and `Factory-Candidate`. `--message` replaces the first line.
+- Described by a generated message: `fix(dsl): <title>` from the kind of task, the module it changes and the English title the refinement returned, then the task, the approval time, and the trailers `Factory-Task` and `Factory-Candidate`. The title is shown with the scope approval, so you read it before anything is written. `--message` replaces the first line, and a task refined before titles were saved needs it.
 - Yours to bring in. Nothing is merged, pushed or published. The command says whether `HEAD` is still the baseline (`git merge --ff-only factory/F001`) or has moved on, and whether the commits since then change the candidate's files.
 
 It refuses, and creates nothing, when:
