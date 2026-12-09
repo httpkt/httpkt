@@ -23,6 +23,7 @@ MAX_NEW_FILE_CHARS = 32_768
 HEADINGS = ("Problem", "User value", "Current behavior", "Desired behavior", "Requirements",
             "Acceptance criteria", "Examples", "Scope", "Security and compatibility", "Dependencies",
             "Out of scope", "Uncertainties")
+RISKS = ("low", "normal", "security", "deep")
 REFINEMENT = {
     "type": "object", "additionalProperties": False,
     "properties": {
@@ -150,22 +151,55 @@ def clean_title(title):
     return title
 
 
+def task_risk(task, detail):
+    """The refinement's rating, or security when the owner registered the task as that. Words in the
+    description decide nothing: quoting a line of code that names a header is not a security task."""
+    return "security" if task["kind"] == "security" else detail["risk"]
+
+
+def risk_source(task, detail):
+    return ("this task was registered as kind security" if task_risk(task, detail) != detail["risk"]
+            else f"the refinement rated this task {detail['risk']}")
+
+
+def planned_pipeline(cfg):
+    return next((name for name, pipeline in cfg["pipelines"].items() if pipeline.get("plan", True)), None)
+
+
+def planned_instead(cfg, task, detail):
+    """The pipeline with a plan stage this task needs when the recommended one has none, else None.
+
+    A recommendation of Fast for work above low risk is not an error to stop at: the task takes the
+    pipeline with the plan and its reviews instead. Reads an answer that is not validated yet.
+    """
+    recommended = cfg["pipelines"].get(detail.get("pipeline")) if isinstance(detail.get("pipeline"), str) else None
+    if recommended is None or recommended.get("plan", True) or detail.get("risk") not in RISKS:
+        return None
+    return None if task_risk(task, detail) == "low" else planned_pipeline(cfg)
+
+
+def unplanned_refusal(cfg, task, detail):
+    """Why a pipeline without a plan stage is refused for this task, and the command that goes on."""
+    planned = planned_pipeline(cfg)
+    onward = (f" Leave out --pipeline, or name one with a plan stage. The saved answer is judged again without "
+              f"a new model call: ./factory refine {task['id']} --pipeline {planned}") if planned else ""
+    return (f"Selected pipeline does not satisfy the task risk: {detail['pipeline']} has no plan stage and takes "
+            f"low risk only, and {risk_source(task, detail)}.{onward}")
+
+
 def validate_refinement(root, cfg, task, detail, spec):
     require(isinstance(detail, dict), "Invalid refinement metadata")
     title = clean_title(detail.get("title"))
     require(set(detail) == set(REFINEMENT["required"]), "Invalid refinement metadata")
     require(detail["outcome"] in REFINEMENT["properties"]["outcome"]["enum"]
-            and detail["risk"] in {"low", "normal", "security", "deep"}
+            and detail["risk"] in RISKS
             and detail["verification"] in {"red", "green"}, "Invalid refinement outcome, risk or gate")
-    security_subject = re.search(r"\b(authenticat\w*|authorizat\w*|credential\w*|redirect\w*|redact\w*|bearer|TLS)\b",
-                                 task.get("title", ""), re.I)
-    risk = "security" if task["kind"] == "security" or detail["risk"] == "security" or security_subject else detail["risk"]
+    risk = task_risk(task, detail)
     pipeline = detail["pipeline"]
     require(pipeline in cfg["pipelines"], "Selected pipeline does not exist")
     # Without a plan and its two independent reviews, only low-risk work is accepted. Security and deep risk
     # add the independent security review to the plan reviews and to the final review (Rules.security_review).
-    require(risk == "low" or cfg["pipelines"][pipeline].get("plan", True),
-            "Selected pipeline does not satisfy the task risk")
+    require(risk == "low" or cfg["pipelines"][pipeline].get("plan", True), unplanned_refusal(cfg, task, detail))
     for key in ("paths", "test_files", "implementation_files", "findings"):
         values = detail[key]
         require(isinstance(values, list) and len(values) <= 16 and len(set(values)) == len(values)

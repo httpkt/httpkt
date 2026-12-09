@@ -15,7 +15,7 @@ from . import prompts
 from .display import effort_text
 from .metrics import engine_identity
 from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
-                     validate_edit_changes, validate_refinement)
+                     planned_instead, risk_source, validate_edit_changes, validate_refinement)
 from .providers import ProcessFailure, SCHEMA, failure_kind, redact
 from .quality import Quality
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
@@ -267,7 +267,17 @@ class Workflow(Rules):
         """The refiner recommends a pipeline and the owner decides: an explicit --pipeline replaces the
         recommendation before anything is judged, so the risk rule is applied to the owner's choice."""
         pipeline = getattr(self, "owner_pipeline", None)
-        return {**detail, "pipeline": pipeline} if pipeline and isinstance(detail, dict) else detail
+        if not isinstance(detail, dict):
+            return detail
+        if pipeline:
+            return {**detail, "pipeline": pipeline}
+        # No choice by the owner: a recommendation the risk does not allow becomes the pipeline with a plan.
+        needed = planned_instead(self.cfg, self.task, detail)
+        if needed and getattr(self, "replaced", None) != (detail["pipeline"], needed):
+            self.replaced = (detail["pipeline"], needed)
+            print(f"[FACTORY] Pipeline {needed} instead of the recommended {detail['pipeline']}: "
+                  f"{risk_source(self.task, detail)}, and {detail['pipeline']} takes low risk only.", flush=True)
+        return {**detail, "pipeline": needed} if needed else detail
 
     def finish_refinement(self, pending):
         detail = pending["detail"]

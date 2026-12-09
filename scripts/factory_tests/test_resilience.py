@@ -930,18 +930,65 @@ class FastPipelineTest(Fixture):
             self.assertNotIn("Current plan:", prompt)
         self.assertNotIn("Independent test strategy", tests)
 
-    def test_fast_is_refused_for_anything_above_low_risk(self):
+    def test_fast_is_never_used_above_low_risk_and_the_task_takes_the_plan_instead(self):
+        # A recommendation of Fast for riskier work was a refusal the owner could only read and retry. The
+        # rule is the same: nothing above low risk runs without a plan. The task now gets the plan.
         for number, risk in enumerate(("normal", "security", "deep"), start=1):
             with self.subTest(risk=risk):
                 self.providers.detail.update(risk=risk, pipeline="fast")
                 key = f"F00{number}"
                 self.assertEqual(self.cli("new", "bug", f"Change with {risk} risk")[0], 0)
                 code, output = self.cli("refine", key)
-                self.assertEqual(code, 1)
-                self.assertIn("Selected pipeline does not satisfy the task risk", output)
+                self.assertEqual(code, 0, output)
+                self.assertEqual(output.count(f"[FACTORY] Pipeline standard instead of the recommended fast: the "
+                                              f"refinement rated this task {risk}, and fast takes low risk only."), 1)
                 data = self.flow(key).data
-                self.assertEqual(data["approvals"], {})
-                self.assertNotIn("refinement", data)
+                self.assertEqual((data["stage"], data["pipeline"], data["refinement"]["pipeline"],
+                                  data["refinement"]["risk"]), ("REFINED", "standard", "standard", risk))
+                self.assertEqual(data["approvals"], {}, "nothing is approved for the owner")
+
+    def test_words_in_the_description_do_not_decide_the_risk(self):
+        # Live regression (F010): a one-line KDoc fix quoted `authorization = Authorization.bearer(token)`. The
+        # controller read those words in the title as a security task, refused Fast and gave no way forward.
+        self.providers.detail.update(risk="low", pipeline="fast")
+        self.assertEqual(self.cli("new", "In the doc: HttpClientDsl(url, authorization = Authorization.bearer(token)) "
+                                         "should say HttpKt, credentials and redirects untouched")[0], 0)
+        code, output = self.cli("refine", "F001")
+        self.assertEqual(code, 0, output)
+        data = self.flow().data
+        self.assertEqual((data["stage"], data["refinement"]["risk"], data["pipeline"]), ("REFINED", "low", "fast"))
+
+    def test_the_owner_and_the_refinement_still_make_a_task_security(self):
+        self.providers.detail.update(risk="low", pipeline="standard")
+        self.assertEqual(self.cli("new", "security", "Tighten the token handling")[0], 0)
+        self.assertEqual(self.cli("refine", "F001")[0], 0)
+        self.assertEqual(self.flow().data["refinement"]["risk"], "security", "registered as security by the owner")
+        self.providers.detail.update(risk="security", pipeline="standard")
+        self.assertEqual(self.cli("new", "bug", "Keep query encoding stable")[0], 0)
+        self.assertEqual(self.cli("refine", "F002")[0], 0)
+        self.assertEqual(self.flow("F002").data["refinement"]["risk"], "security", "rated security by the refinement")
+
+    def test_fast_asked_for_by_name_above_low_risk_is_refused_with_the_reason_and_the_way_on(self):
+        self.providers.detail.update(risk="normal", pipeline="standard")
+        self.assertEqual(self.cli("new", "bug", "Keep path encoding stable")[0], 0)
+        code, output = self.cli("refine", "F001", "--pipeline", "fast")
+        self.assertEqual(code, 1)
+        self.assertIn("Selected pipeline does not satisfy the task risk: fast has no plan stage and takes low risk "
+                      "only, and the refinement rated this task normal.", output)
+        self.assertIn("./factory refine F001 --pipeline standard", output)
+        calls = len(self.providers.seen)
+        code, output = self.cli("refine", "F001", "--pipeline", "standard")  # the command the message gives
+        self.assertEqual((code, self.flow().data["stage"], self.flow().data["pipeline"]), (0, "REFINED", "standard"),
+                         output)
+        self.assertEqual(len(self.providers.seen), calls, "the saved answer is judged again: no second model call")
+
+    def test_a_task_registered_as_security_takes_the_plan_whatever_was_recommended(self):
+        self.providers.detail.update(risk="low", pipeline="fast")
+        self.assertEqual(self.cli("new", "security", "Tighten the token handling")[0], 0)
+        code, output = self.cli("refine", "F001")
+        self.assertEqual((code, self.flow().data["pipeline"], self.flow().data["refinement"]["risk"]),
+                         (0, "standard", "security"), output)
+        self.assertIn("this task was registered as kind security, and fast takes low risk only.", output)
 
     def test_an_explicit_pipeline_choice_wins_over_the_recommendation(self):
         # The refiner recommends; the owner decides. The risk rule still applies to the owner's choice.
