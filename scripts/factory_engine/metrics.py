@@ -7,6 +7,8 @@ from functools import cache
 import hashlib
 from pathlib import Path
 
+from .classification import CATEGORIES
+
 CONTROLLER = Path(__file__).resolve().parent
 
 # Usage field names per meaning, as the providers report them. Thinking is part of the output for every
@@ -19,7 +21,7 @@ TOKEN_FIELDS = {
     "cache_read": (("cache_read_input_tokens",), ("cache_read_tokens",), ("cached_input_tokens",)),
     "cache_write": (("cache_creation_input_tokens",),),
 }
-FILE_KINDS = ("production", "test", "documentation", "other")
+FILE_KINDS = CATEGORIES
 
 
 @cache
@@ -54,30 +56,25 @@ def tokens(runs):
     return dict(sorted(result.items()))
 
 
-def file_kind(path):
-    """The same split as the scope rules: src/main is production, src/test is tests, Markdown is documentation."""
-    if "/src/test/" in path:
-        return "test"
-    if "/src/main/" in path:
-        return "production"
-    return "documentation" if path.endswith(".md") else "other"
+def files(found, changes, rules):
+    """Unique files of the final candidate diff, not the planned scope or the edits of earlier attempts.
 
-
-def files(found, changes):
-    """Unique files of the final candidate diff, not the planned scope or the edits of earlier attempts."""
+    rules: the project's FileRules, the same classification the scope rules use.
+    """
     if not found:
         return None
     paths = {kind: [] for kind in FILE_KINDS}
     for name in dict.fromkeys(item["path"] for item in changes(found["diff"])):
-        paths[file_kind(name)].append(name)
+        paths[rules.category(name)].append(name)
     return {"verified": found["verified"], **{kind: len(paths[kind]) for kind in FILE_KINDS},
             "paths": {kind: sorted(names) for kind, names in paths.items()}}
 
 
-def benchmark(data, timing, found, changes=None):
+def benchmark(data, timing, found, rules, changes=None):
     """The measurements of one task as plain data, for report --json and the report's text.
 
     timing: the status view's reading of the task's clock. found: the candidate diff, or None.
+    rules: the project's FileRules, which sort the changed files.
     """
     if changes is None:
         from .views import changes
@@ -108,7 +105,7 @@ def benchmark(data, timing, found, changes=None):
                   "corrections": data.get("corrections", 0), "test_corrections": data.get("red_corrections", 0),
                   "steps": list(steps.values())},
         "tokens": tokens(runs),
-        "files": files(found, changes),
+        "files": files(found, changes, rules),
     }
 
 

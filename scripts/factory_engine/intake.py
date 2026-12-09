@@ -103,7 +103,7 @@ def register(root, cfg, text, kind, priority, dependencies, *, imported=False, t
 
 def discovery(root, cfg, task, spec):
     names, _ = enumerate_source(root, cfg)
-    code = [p for p in names if p.endswith((".kt", ".java"))]
+    code = [p for p in names if cfg["file_rules"].is_source(p)]
     terms = list(dict.fromkeys(word.lower() for word in re.findall(r"[A-Za-z][\w-]{2,}", spec)
                               if word.lower() not in {"the", "for", "and", "with", "feature", "support", "request", "http"}))
     terms = terms[:14]
@@ -211,12 +211,11 @@ def validate_refinement(root, cfg, task, detail, spec):
     modules = set(cfg["quality"]["modules"])
     for path in tests + prod:
         relative_path(path)
-        require(selected(cfg, path) or path.startswith("docs/"), f"Writer path is outside allowed project inputs: {path}")
+        require(selected(cfg, path), f"Writer path is outside allowed project inputs: {path}")
         safe_path(root, path)
-    require(all(p.endswith((".kt", ".java")) and "/src/test/" in p for p in tests)
-            and all((p.endswith((".kt", ".java")) and "/src/main/" in p)
-                    or (p.endswith(".md") and (p in {"README.md", "CHANGELOG.md", "AGENTS.md"} or p.startswith("docs/")))
-                    for p in prod)
+    files = cfg["file_rules"]
+    require(all(files.writable_test(p) for p in tests)
+            and all(files.writable_production(p) or files.writable_documentation(p) for p in prod)
             and not (set(tests) & set(prod)), "Test and production scope must be separate")
     require(detail["outcome"] != "ready" or prod, "A ready specification requires concrete implementation scope")
     require(detail["outcome"] != "ready" or risk != "security" or task["kind"] == "docs" or tests,
@@ -240,7 +239,7 @@ def validate_refinement(root, cfg, task, detail, spec):
                 for line in spec.splitlines() if line.startswith("## ")}
     missing = [heading for heading in HEADINGS if heading.casefold() not in headings]
     require(not missing, f"Refined specification is missing required sections ({', '.join(missing)})")
-    if (detail["outcome"] == "ready" and any("/src/main/" in p for p in prod) and CHANGELOG not in prod
+    if (detail["outcome"] == "ready" and any(files.category(p) == "production" for p in prod) and CHANGELOG not in prod
             and len(prod) < 16 and selected(cfg, CHANGELOG) and safe_path(root, CHANGELOG).is_file()):
         # A change to shipped code has its changelog entry in the scope the owner approves, so the entry is
         # written, reviewed and approved with the code and is part of the candidate. Added here, not asked of

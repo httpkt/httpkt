@@ -225,7 +225,7 @@ The worktree is a view. What it means in practice:
 
 ### What invalidates an approval
 
-A changed source file in scope, a changed specification, a changed policy, instruction or prompt file, changed gate or scope configuration, and a change to the controller modules that enforce them (`core.py`, `providers.py`, `quality.py`, `intake.py`, `rules.py`). The wording of every model prompt is in `.ai-factory/prompts/`, one plain text file per part with named `$placeholders`; the controller only chooses the parts and fills in the values. Stage sequencing, the CLI, how output looks (`display.py`, `views.py`, `onboarding.py`, the `[display]` settings), timeouts and the provider or model behind a role are outside: fixing the controller, changing the presentation or switching provider does not restart a task. After a new approval of an unchanged task, earlier agent deliverables are reused, and `status` counts them as avoided model calls.
+A changed source file in scope, a changed specification, a changed policy, instruction or prompt file, changed gate or scope configuration (`[classification]` included), and a change to the controller modules that enforce them (`core.py`, `providers.py`, `quality.py`, `intake.py`, `rules.py`, `classification.py`). The wording of every model prompt is in `.ai-factory/prompts/`, one plain text file per part with named `$placeholders`; the controller only chooses the parts and fills in the values. Stage sequencing, the CLI, how output looks (`display.py`, `views.py`, `onboarding.py`, the `[display]` settings), timeouts and the provider or model behind a role are outside: fixing the controller, changing the presentation or switching provider does not restart a task. After a new approval of an unchanged task, earlier agent deliverables are reused, and `status` counts them as avoided model calls.
 
 ## Personal settings
 
@@ -360,6 +360,47 @@ Historical runs, read from their saved state. None has active time or an engine,
 Each comparison holds everything fixed except the variable under test: the same base commit and specification per scenario, a fresh task state per run, the same providers, models and effort levels, and the same cache conditions. For the same cache conditions, start each run at least an hour after the previous one, or alternate the order of the versions. Record each run with `report ID --json` and compare the engine fields first.
 
 Start with a pilot: the Fast scenario once per version. That is 2 task runs and about 8 to 18 model calls. Cap it at 20 calls. The full plan has three scenarios, two versions and two repetitions. That is 12 task runs. At historical rates it is about 132 model calls and 3.9 hours of summed model time, and at least 72 calls when no stage has to run twice (4 per Fast run, 7 per standard run). M1B needs the owner's separate approval. Historical numbers alone do not show that a version is faster.
+
+## Which files are code, tests and documentation
+
+`[classification]` in [factory.toml](factory.toml) tells the factory which files of this project are production code, tests and documentation. The controller itself knows no language or folder layout.
+
+| Setting | Meaning |
+| --- | --- |
+| `source_extensions` | Extensions of code files. Refinement reads them as context, and only they can be written as code or tests |
+| `production_directories` | Folders with production code. A change there runs the consumer checks and adds `CHANGELOG.md` to the scope |
+| `test_directories` | Folders with tests. A test folder inside a production folder counts as tests |
+| `documentation_extensions` | Extensions of documentation files |
+| `documentation_files` | Documentation files the writers may change, from the repository root |
+| `documentation_directories` | Folders whose documentation files the writers may change |
+
+Folders are paths from the repository root and are compared name by name, so `src/main` never matches `src/mainly`. `*` stands for any one folder name, here each Maven module:
+
+```toml
+[classification]
+source_extensions = [".kt", ".java"]
+production_directories = ["*/src/main"]
+test_directories = ["*/src/test"]
+documentation_extensions = [".md"]
+documentation_files = ["README.md", "CHANGELOG.md", "AGENTS.md"]
+documentation_directories = ["docs"]
+```
+
+The same code classifies a small Python project from this:
+
+```toml
+[classification]
+source_extensions = [".py"]
+production_directories = ["src"]
+test_directories = ["tests"]
+documentation_extensions = [".md"]
+documentation_files = ["README.md", "CHANGELOG.md"]
+documentation_directories = ["docs"]
+```
+
+A category is not a permission. The report counts every file under `src/main` as production, a resource file included, but a writer may change only a source file in a production or test folder, a named documentation file or one in a documentation folder, and only inside `[workspace]`. A Markdown file anywhere else stays closed. The rules are shared: `factory.local.toml` cannot change them, a contradiction such as one folder named as both production and tests is refused with the setting to correct, and a change to them or to `classification.py` invalidates approvals like any other scope change.
+
+This is the first step towards other projects, not support for them. Tests, builds and verification still run through Maven, so a complete task still needs this project's Maven setup. Python, Gradle and Node projects cannot run a task yet.
 
 ## Where things are
 

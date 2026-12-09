@@ -189,7 +189,8 @@ class PolicyScopeTest(Fixture):
         return copy
 
     def test_only_modules_that_enforce_approvals_and_gates_are_guarded(self):
-        self.assertEqual(set(rules.GUARDED), {"core.py", "providers.py", "quality.py", "intake.py", "rules.py"})
+        self.assertEqual(set(rules.GUARDED), {"core.py", "providers.py", "quality.py", "intake.py", "rules.py",
+                                              "classification.py"})
         copy = self.controller_copy()
         before = rules.guarded_sources(copy)
         (copy / "workflow.py").write_text("# resequenced stages\n")

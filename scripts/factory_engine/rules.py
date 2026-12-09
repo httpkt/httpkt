@@ -50,7 +50,7 @@ OWNER = "terminal owner"  # the actor of an approval a person gave at the termin
 
 # Controller modules whose behavior an approval depends on: configuration and state rules, provider
 # sandboxing, the build gates, scope validation, and this file.
-GUARDED = ("core.py", "providers.py", "quality.py", "intake.py", "rules.py")
+GUARDED = ("core.py", "providers.py", "quality.py", "intake.py", "rules.py", "classification.py")
 CONTROLLER = Path(__file__).resolve().parent
 
 
@@ -77,6 +77,7 @@ class Rules:
             "budget": self.cfg["budget"],
             "quality": {k: v for k, v in self.cfg["quality"].items() if k != "jdk_homes"},
             "workspace": self.cfg["workspace"],
+            "classification": self.cfg["classification"],
             "factory": {k: self.cfg["factory"][k] for k in ("require_human_approval", "max_correction_iterations")},
             "pipeline": {k: pipeline.get(k) for k in ("workflow", "independence", "assign", "plan")},
             "task": self.task,
