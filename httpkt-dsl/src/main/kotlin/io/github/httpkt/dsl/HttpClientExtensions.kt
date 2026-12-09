@@ -13,7 +13,7 @@ import java.time.Duration
  * read it with [bodyAs], [bodyAsOrNull] or [header]. A client is safe to share between threads.
  *
  * ```
- * val api = HttpClientDsl("https://api.example.com/v1", authorization = Authorization.bearer(token))
+ * val api = HttpKt("https://api.example.com/v1", authorization = Authorization.bearer(token))
  * val order: Order = api.get("/orders/{id}", 42) { queryParam("expand", "lines") }.bodyAs()
  * ```
  *
