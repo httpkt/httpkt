@@ -146,7 +146,7 @@ Each screen says what you approve, why, what earlier approvals are kept, and wha
 
 | Approval | When | What it covers |
 | --- | --- | --- |
-| Scope | After refinement | The specification, the files that may change, risk, pipeline and review independence. For a change under `src/main` the factory adds `CHANGELOG.md` to those files, so the entry is written, reviewed and approved with the code |
+| Scope | After refinement | The specification, the files that may change, risk, pipeline and review independence. For a change under `src/main` the factory adds `CHANGELOG.md` to those files when the [classification](#which-files-are-code-tests-and-documentation) rules let a writer change it, so the entry is written, reviewed and approved with the code |
 | Plan | After independent plan review. Not in `fast`, which has no plan stage | The exact reviewed plan |
 | Final | After the build checks and final review | The exact verified candidate diff |
 | New baseline | When the source, the specification or the factory rules changed after an approval | The current working tree as the new starting point. Lists what changed, keeps the refined specification, resets earlier approvals of that task |
@@ -398,7 +398,7 @@ documentation_files = ["README.md", "CHANGELOG.md"]
 documentation_directories = ["docs"]
 ```
 
-A category is not a permission. The report counts every file under `src/main` as production, a resource file included, but a writer may change only a source file in a production or test folder, a named documentation file or one in a documentation folder, and only inside `[workspace]`. A Markdown file anywhere else stays closed. The rules are shared: `factory.local.toml` cannot change them, a contradiction such as one folder named as both production and tests is refused with the setting to correct, and a change to them or to `classification.py` invalidates approvals like any other scope change.
+A category is not a permission. The report counts every file under `src/main` as production, a resource file included, but a writer may change only a source file in a production or test folder, a named documentation file or one in a documentation folder, and only inside `[workspace]`. A Markdown file anywhere else stays closed, and `CHANGELOG.md` joins a change to production code only when these rules allow it. The rules are shared: `factory.local.toml` cannot change them, and a contradiction is refused with the setting to correct: one folder named as both production and tests, `.` or a blank folder name, or a source extension and a documentation extension where one is the ending of the other (`.ts` and `.test.ts`). A change to them or to `classification.py` invalidates approvals like any other scope change. `approve --baseline` then reuses the saved refinement only while every file in its scope is still allowed by the current rules and `[workspace]`; otherwise it says which file and why, approves nothing and the task needs `./factory refine ID` again.
 
 This is the first step towards other projects, not support for them. Tests, builds and verification still run through Maven, so a complete task still needs this project's Maven setup. Python, Gradle and Node projects cannot run a task yet.
 

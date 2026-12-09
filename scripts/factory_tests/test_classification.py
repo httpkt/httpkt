@@ -21,8 +21,9 @@ import test_factory as legacy
 import test_intake as intake_suite
 from factory_engine import metrics, rules
 from factory_engine.classification import FileRules, file_rules
-from factory_engine.core import Blocked, load_config
-from factory_engine.intake import HEADINGS, validate_refinement
+from factory_engine.core import Blocked, State, load_config
+from factory_engine.intake import HEADINGS, load_tasks, validate_refinement
+from factory_engine.workflow import Workflow
 
 
 TASK = {"id": "F001", "kind": "feature"}
@@ -222,6 +223,33 @@ class ConfigurationTest(unittest.TestCase):
         self.refused(r"may use \* only as a whole directory name", test_directories=["test*"])
         self.refused(r"must name one file", documentation_files=["docs/*.md"])
 
+    def test_a_path_must_name_real_folders(self):
+        # "." has no names at all, so it would match every file; the others are not folders a project has.
+        for field in ("production_directories", "test_directories", "documentation_directories"):
+            for value in (".", " ", "src/ /main", "src/\x00", "src/\tmain", "docs\n", "C:/project/src", "c:"):
+                with self.subTest(field=field, value=value):
+                    self.refused(rf"\[classification\]\.{field}: .* must be a relative path", **{field: [value]})
+        self.refused(r"documentation_files: .* must be a relative path", documentation_files=["C:/README.md"])
+        spaced = file_rules({**PYTHON, "production_directories": ["my app/src"], "documentation_directories": ["user docs"],
+                             "documentation_files": ["Read Me.md"]})
+        self.assertEqual(spaced.category("my app/src/main.py"), "production")
+        self.assertTrue(spaced.writable_documentation("user docs/guide.md"))
+        self.assertTrue(spaced.writable_documentation("Read Me.md"))
+
+    def test_extensions_that_end_alike_across_categories_are_ambiguous(self):
+        self.refused(r'Ambiguous classification: source extension "\.ts" overlaps documentation extension "\.test\.ts"',
+                     source_extensions=[".ts"], documentation_extensions=[".test.ts"], documentation_files=[])
+        self.refused(r'Ambiguous classification: source extension "\.test\.ts" overlaps documentation extension "\.ts"',
+                     source_extensions=[".test.ts"], documentation_extensions=[".ts"], documentation_files=[])
+        compound = file_rules({**PYTHON, "source_extensions": [".ts", ".test.ts", ".spec.js"]})
+        self.assertTrue(compound.is_source("src/Example.test.ts"))
+        self.assertEqual(file_rules({**PYTHON, "documentation_extensions": [".md", ".test.md"]}).documentation_extensions,
+                         (".md", ".test.md"))
+
+    def test_the_project_rules_stay_valid(self):
+        self.assertEqual(legacy.CFG["file_rules"].production_directories, (("*", "src", "main"),))
+        self.assertEqual(file_rules(PYTHON).test_directories, (("tests",),))
+
     def test_conflicting_rules(self):
         self.refused("both a production and a test directory", test_directories=["src"])
         self.refused("lies inside test directory tests and would never apply",
@@ -366,6 +394,60 @@ class HttpktScopeTest(unittest.TestCase):
             self.validate(scope(production=["httpkt-dsl/src/main/kotlin/Client.kt"]), {**TASK, "kind": "security"})
 
 
+class ChangelogScopeRulesTest(unittest.TestCase):
+    """CHANGELOG.md joins a change to production code only where a writer could have named it itself."""
+
+    CODE = ["httpkt-dsl/src/main/kotlin/Client.kt"]
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.cfg = copy.deepcopy(legacy.CFG)
+        (self.root / "CHANGELOG.md").write_text("# Changelog\n")
+
+    def classify(self, **changes):
+        """New rules the way load_config makes them: the section and the FileRules read from it."""
+        self.cfg["classification"] = {**self.cfg["classification"], **changes}
+        self.cfg["file_rules"] = file_rules(self.cfg["classification"])
+
+    def scope_of(self, production):
+        return validate_refinement(self.root, self.cfg, TASK, scope(production=production), SPEC)["implementation_files"]
+
+    def test_an_allowed_changelog_is_added_once(self):
+        self.assertEqual(self.scope_of(self.CODE), [*self.CODE, "CHANGELOG.md"])
+        self.assertEqual(self.scope_of([*self.CODE, "CHANGELOG.md"]), [*self.CODE, "CHANGELOG.md"])
+
+    def test_a_changelog_the_documentation_rules_do_not_name_is_left_out(self):
+        self.classify(documentation_files=["README.md", "AGENTS.md"])
+        self.assertEqual(self.scope_of(self.CODE), self.CODE)
+
+    def test_a_changelog_without_a_documentation_extension_is_left_out(self):
+        self.classify(documentation_extensions=[".rst"], documentation_files=["README.rst"])
+        self.assertEqual(self.scope_of(self.CODE), self.CODE)
+
+    def test_a_changelog_outside_the_workspace_is_left_out(self):
+        self.cfg["workspace"]["files"].remove("CHANGELOG.md")
+        self.assertEqual(self.scope_of(self.CODE), self.CODE)
+
+    def test_a_missing_changelog_is_neither_added_nor_created(self):
+        (self.root / "CHANGELOG.md").unlink()
+        self.assertEqual(self.scope_of(self.CODE), self.CODE)
+        self.assertFalse((self.root / "CHANGELOG.md").exists())
+
+    def test_documentation_work_gets_no_changelog(self):
+        self.assertEqual(self.scope_of(["README.md", "docs/usage.md"]), ["README.md", "docs/usage.md"])
+
+    def test_the_file_limit_is_kept(self):
+        full = [f"httpkt-dsl/src/main/kotlin/File{index}.kt" for index in range(16)]
+        self.assertEqual(self.scope_of(full), full)
+
+    def test_a_changelog_the_rules_forbid_is_refused_when_named(self):
+        self.classify(documentation_files=["README.md", "AGENTS.md"])
+        with self.assertRaisesRegex(Blocked, "CHANGELOG.md is neither"):
+            self.scope_of([*self.CODE, "CHANGELOG.md"])
+
+
 class RoutingTest(unittest.TestCase):
     """What a classified scope decides once approved: consumer checks and which writer implements it."""
 
@@ -415,6 +497,120 @@ class ReportTest(unittest.TestCase):
         found = metrics.files({"verified": False, "diff": diff}, changes, file_rules(PYTHON))
         self.assertEqual(found["paths"]["production"], ["src/app.py"])
         self.assertEqual(found["paths"]["test"], ["tests/test_app.py"])
+
+
+class SavedScopeTest(unittest.TestCase):
+    """A new baseline reuses the saved refinement only while its scope is still allowed by today's rules.
+
+    Each change is written to the fixture's factory.toml and read back by a new Workflow, as the next
+    ./factory command would: the rules the engine enforces, not a dictionary patched in memory.
+    """
+
+    def setUp(self):
+        self.suite = intake_suite.PhaseThreeTest()
+        self.suite.setUp()
+        self.addCleanup(self.suite.doCleanups)
+        self.root = self.suite.root
+        self.asked = []
+
+    def confirm(self, kind, binding):
+        self.asked.append(kind)
+        return True
+
+    def approved(self, **detail):
+        self.suite.providers.detail.update(detail)
+        with redirect_stdout(StringIO()):
+            flow = self.suite.approved_flow()
+        return flow.task["id"]
+
+    def change_config(self, old, new):
+        config = self.root / ".ai-factory/factory.toml"
+        text = config.read_text()
+        self.assertIn(old, text)
+        config.write_text(text.replace(old, new, 1))
+
+    def reopen(self, key):
+        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        load_tasks(self.root, cfg)
+        task = cfg["tasks"][key]
+        return Workflow(self.root, cfg, task, State(self.root / ".ai-factory/local" / key, task),
+                        self.suite.providers, self.suite.gates)
+
+    def new_baseline(self, key):
+        """prepare() as every command does, then approve --baseline. Returns the result and what was printed."""
+        flow = self.reopen(key)
+        with redirect_stdout(StringIO()) as out:
+            with self.assertRaisesRegex(Blocked, "drifted"):
+                flow.prepare()
+            done = flow.approve("baseline", self.confirm)
+        return flow, done, out.getvalue()
+
+    def assert_refused(self, key, path):
+        calls = len(self.suite.providers.calls)
+        flow, done, printed = self.new_baseline(key)
+        self.assertFalse(done)
+        self.assertEqual(self.asked, [], "the old scope is never offered for approval")
+        self.assertEqual((flow.data["stage"], flow.data["approvals"]), ("BACKLOG", {}))
+        self.assertNotIn("refinement", flow.data)
+        self.assertIn("no longer matches the project rules", printed)
+        self.assertIn(path, printed)
+        self.assertIn(f"./factory refine {key}", printed)
+        self.assertTrue(list((flow.state.directory / "history").glob("*.json")), "the old state is kept")
+        # The next command, in a new process, sees the same reset task and cannot approve it either.
+        again = self.reopen(key)
+        again.prepare()
+        self.assertEqual(again.data["stage"], "BACKLOG")
+        with self.assertRaisesRegex(Blocked, "ready specification"):
+            again.approve("baseline", self.confirm)
+        self.assertEqual(len(self.suite.providers.calls), calls, "no model is called by the baseline check")
+
+    def assert_reused(self, key):
+        calls = len(self.suite.providers.calls)
+        scope = self.reopen(key).data["refinement"]
+        flow, done, _ = self.new_baseline(key)
+        self.assertTrue(done)
+        self.assertEqual(self.asked, ["new source baseline"])
+        self.assertEqual(flow.data["refinement"], scope)
+        self.assertEqual(flow.data["stage"], "REFINED")
+        self.assertEqual(len(self.suite.providers.calls), calls)
+
+    def test_a_production_file_whose_extension_is_no_longer_source(self):
+        java = "httpkt-dsl/src/main/java/example/Client.java"
+        key = self.approved(implementation_files=[java])
+        self.change_config('source_extensions = [".kt", ".java"]', 'source_extensions = [".kt"]')
+        self.assert_refused(key, java)
+
+    def test_a_test_file_outside_the_new_test_directories(self):
+        key = self.approved()
+        self.change_config('test_directories = ["*/src/test"]', 'test_directories = ["*/src/it"]')
+        self.assert_refused(key, legacy.TEST_PATH)
+
+    def test_documentation_that_is_no_longer_writable(self):
+        key = self.approved(implementation_files=[legacy.PROD_PATH, "AGENTS.md"])
+        self.change_config('documentation_files = ["README.md", "CHANGELOG.md", "AGENTS.md"]',
+                           'documentation_files = ["README.md", "CHANGELOG.md"]')
+        self.assert_refused(key, "AGENTS.md")
+
+    def test_a_planned_new_file_outside_the_workspace(self):
+        # The file does not exist yet, so the source manifest cannot notice that the workspace lost it.
+        key = self.approved(implementation_files=[legacy.PROD_PATH, "docs/usage.md"])
+        self.change_config('prefixes = ["docs/", ', 'prefixes = [')
+        self.assert_refused(key, "docs/usage.md")
+
+    def test_more_source_extensions_keep_the_refinement(self):
+        key = self.approved()
+        self.change_config('source_extensions = [".kt", ".java"]', 'source_extensions = [".kt", ".java", ".kts"]')
+        self.assert_reused(key)
+
+    def test_an_unrelated_rule_change_keeps_the_refinement(self):
+        key = self.approved(implementation_files=[legacy.PROD_PATH, "docs/usage.md"])
+        self.change_config('documentation_directories = ["docs"]', 'documentation_directories = ["docs", "guides"]')
+        self.assert_reused(key)
+        self.asked.clear()
+        self.change_config('"docs", "guides"]', '"docs"]')
+        workflow = self.root / ".ai-factory/WORKFLOW.md"
+        workflow.write_text(workflow.read_text() + "\nA changed rule.\n")
+        self.assert_reused(key)
 
 
 class PolicyHashTest(unittest.TestCase):

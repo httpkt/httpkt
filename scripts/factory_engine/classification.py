@@ -16,6 +16,7 @@ FIELDS = ("source_extensions", "production_directories", "test_directories",
 # A project without source files, production code or tests has nothing for the test and code writers to do.
 NON_EMPTY = ("source_extensions", "production_directories", "test_directories")
 EXTENSION = re.compile(r"(\.[A-Za-z0-9]+)+")
+DRIVE = re.compile(r"[A-Za-z]:")  # C: would be a relative POSIX name, but it means another disk
 ANY = "*"  # stands for exactly one directory name, such as a module folder
 
 Directory = tuple[str, ...]
@@ -133,13 +134,20 @@ def document(value: str) -> str:
 
 
 def relative_parts(name: str, value: str) -> tuple[str, ...]:
-    """A plain path from the repository root: never absolute, never .., never a trailing /."""
+    """A plain path from the repository root that names at least one real folder or file.
+
+    "." has no names at all and would match every file, so it is refused like .., a trailing /, a blank name,
+    a control character or a drive letter.
+    """
     path = PurePosixPath(value)
-    if ("\\" in value or path.is_absolute() or str(path) != value
-            or any(part in {".", ".."} for part in path.parts)):
+    parts = path.parts
+    if ("\\" in value or path.is_absolute() or str(path) != value or not parts
+            or any(part in {".", ".."} or not part.strip() for part in parts)
+            or any(ord(character) < 32 or ord(character) == 127 for character in value)
+            or DRIVE.match(parts[0])):
         raise ValueError(f"[classification].{name}: {value!r} must be a relative path inside the repository, "
-                         "without .., ./ or a trailing /")
-    return path.parts
+                         "naming real folders: no ., .., blank names, control characters, drive letters or trailing /")
+    return parts
 
 
 def check_consistency(rules: FileRules) -> None:
@@ -147,6 +155,13 @@ def check_consistency(rules: FileRules) -> None:
     shared = set(rules.source_extensions) & set(rules.documentation_extensions)
     if shared:
         raise ValueError(f"[classification]: {sorted(shared)[0]} is both a source and a documentation extension")
+    for source in rules.source_extensions:
+        for documentation in rules.documentation_extensions:
+            # A name is matched by its ending, so Example.test.ts would be both .ts code and .test.ts documentation.
+            if source.endswith(documentation) or documentation.endswith(source):
+                raise ValueError(f'[classification] Ambiguous classification: source extension "{source}" overlaps '
+                                 f'documentation extension "{documentation}". Change source_extensions or '
+                                 "documentation_extensions so that no file name can end with both")
     for production in rules.production_directories:
         if production in rules.test_directories:
             raise ValueError(f"[classification]: {'/'.join(production)} is both a production and a test directory")
