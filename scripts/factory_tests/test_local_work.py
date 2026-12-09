@@ -15,11 +15,11 @@ from unittest.mock import patch
 import test_factory as legacy
 import test_presentation as presentation
 import factory
-from httpkt_factory import views
-from httpkt_factory.core import Blocked
-from httpkt_factory.providers import ProcessResult, Providers
-from httpkt_factory.quality import Quality
-from httpkt_factory.workflow import Workflow
+from factory_engine import views
+from factory_engine.core import Blocked
+from factory_engine.providers import ProcessResult, Providers
+from factory_engine.quality import Quality
+from factory_engine.workflow import Workflow
 
 PASSED = '<testsuite name="pkg.T" tests="2" failures="0" errors="0" skipped="0"/>'
 FAILED = ('<testsuite name="pkg.T" tests="2" failures="1" errors="0" skipped="0"><testcase name="kept"/>'
@@ -63,8 +63,8 @@ class Checks(unittest.TestCase):
             return ProcessResult(argv, 0, 0.0, "Apache Maven 3.9.11" if argv[0] == "mvn" else "", "")
 
         runtimes = {21: (Path("/fake/21"), "JDK 21"), 11: (Path("/fake/11"), "JDK 11")}
-        with patch("httpkt_factory.quality.run_process", side_effect=run), \
-                patch("httpkt_factory.quality.java_runtimes", return_value=runtimes), \
+        with patch("factory_engine.quality.run_process", side_effect=run), \
+                patch("factory_engine.quality.java_runtimes", return_value=runtimes), \
                 patch.object(Providers, "invoke", side_effect=AssertionError("a build check called a model")) as model, \
                 redirect_stdout(StringIO()):
             records = action(Quality(self.cfg, self.cache) if self.cache else Quality(self.cfg))

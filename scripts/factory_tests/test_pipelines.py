@@ -8,8 +8,8 @@ import unittest
 
 import test_fast_flow as fast
 import test_presentation as presentation
-from httpkt_factory import onboarding
-from httpkt_factory.core import Blocked
+from factory_engine import onboarding
+from factory_engine.core import Blocked
 
 
 class ShownApartTest(fast.FastFlow):

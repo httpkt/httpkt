@@ -15,8 +15,8 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-from httpkt_factory.core import Blocked, State, load_config
-from httpkt_factory.workflow import Workflow
+from factory_engine.core import Blocked, State, load_config
+from factory_engine.workflow import Workflow
 
 GOLDEN = Path(__file__).resolve().parent / "golden" / "prompts"
 ROLES = ("refiner", "planner", "orchestrator", "architect", "tester", "test_writer", "developer", "code_reviewer")

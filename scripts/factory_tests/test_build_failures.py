@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 import test_factory as legacy
 import test_fast_flow as fast
-from httpkt_factory.providers import ProcessResult
-from httpkt_factory.quality import Quality, expected_red, surefire
+from factory_engine.providers import ProcessResult
+from factory_engine.quality import Quality, expected_red, surefire
 
 CLASS_INIT_ERROR = """<?xml version="1.0" encoding="UTF-8"?>
 <testsuite name="io.github.httpkt.dsl.DslTest" tests="1" failures="0" errors="1" skipped="0">
@@ -71,7 +71,7 @@ class BaselineDecisionTest(unittest.TestCase):
         quality.baseline = lambda name, before, evidence, runtime: built.append(name) or {"passed": False}
         task = {"test_files": [legacy.TEST_PATH], "consumer_required": False}
         runtimes = {major: (Path("/jdk"), f"java {major}") for major in legacy.CFG["quality"]["java_versions"]}
-        with tempfile.TemporaryDirectory() as temporary, patch("httpkt_factory.quality.java_runtimes",
+        with tempfile.TemporaryDirectory() as temporary, patch("factory_engine.quality.java_runtimes",
                                                                return_value=runtimes):
             records = quality.green(task, Path(temporary), Path(temporary), Path(temporary) / "before", {})
         return records, built

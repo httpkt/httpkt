@@ -10,7 +10,7 @@ import unittest
 import test_factory as legacy
 import test_commit as committing
 import factory
-from httpkt_factory.core import Blocked
+from factory_engine.core import Blocked
 
 FAILED = [{"gate": "MAVEN-JAVA-21", "passed": False, "exit_code": 1, "tests": 2, "failures": 1, "errors": 0,
            "failure_details": [{"suite": "pkg.Other", "test": "redaction", "type": "org.opentest4j.AssertionFailedError",

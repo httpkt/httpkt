@@ -22,12 +22,12 @@ from unittest.mock import patch
 import test_factory as legacy
 import test_resilience as resilience
 import factory
-from httpkt_factory import metrics, onboarding, rules, views, worktree
-from httpkt_factory.core import Blocked, FactoryError, State, identity, load_config
-from httpkt_factory.intake import load_tasks
-from httpkt_factory.display import Display, find_tool, install_hint, project_commands, settings, viewer_commands
-from httpkt_factory.timing import TaskTimer, read_timing
-from httpkt_factory.workflow import Workflow
+from factory_engine import metrics, onboarding, rules, views, worktree
+from factory_engine.core import Blocked, FactoryError, State, identity, load_config
+from factory_engine.intake import load_tasks
+from factory_engine.display import Display, find_tool, install_hint, project_commands, settings, viewer_commands
+from factory_engine.timing import TaskTimer, read_timing
+from factory_engine.workflow import Workflow
 
 HASH = re.compile(r"\b[0-9a-f]{64}\b")
 MARKDOWN = "# Title\n\nSome text.\n"
@@ -1003,8 +1003,8 @@ class TimingTest(unittest.TestCase):
         self.task = {"id": "F001"}
         self.clock = 100.0
         self.wall = 1767225600.0  # 2026-01-01 00:00:00 UTC
-        self.enterContext(patch("httpkt_factory.timing.monotonic", side_effect=lambda: self.clock))
-        self.enterContext(patch("httpkt_factory.timing.wall_time", side_effect=lambda: self.wall))
+        self.enterContext(patch("factory_engine.timing.monotonic", side_effect=lambda: self.clock))
+        self.enterContext(patch("factory_engine.timing.wall_time", side_effect=lambda: self.wall))
 
     def state(self):
         return State(self.directory, self.task)
@@ -1057,7 +1057,7 @@ class TimingTest(unittest.TestCase):
         data = self.state().data
         data["timing"] = {"active_seconds": 12, "active": {"since": self.clock, "pid": 123}}
         self.clock += 600
-        with patch("httpkt_factory.timing.os.kill", side_effect=ProcessLookupError):
+        with patch("factory_engine.timing.os.kill", side_effect=ProcessLookupError):
             timing = read_timing(data, None)
         self.assertEqual((timing["activity"], timing["active_seconds"]), ("idle", 12))
 
@@ -1583,7 +1583,7 @@ class OnboardingTest(Presentation):
     def test_a_failed_write_leaves_the_old_file_as_it_was(self):
         local = self.root / onboarding.LOCAL_FILE
         local.write_text(self.PERSONAL)
-        with patch("httpkt_factory.core.os.replace", side_effect=OSError("disk full")):
+        with patch("factory_engine.core.os.replace", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 self.setup_with(machine(local=True), ["y", "y"])
         self.assertEqual(local.read_text(), self.PERSONAL)
@@ -1769,10 +1769,10 @@ class OnboardingTest(Presentation):
                 return legacy.ProcessResult(argv, 0, 0, " ".join(sum(onboarding.EXPECTED_FLAGS.values(), [])), "")
             return legacy.ProcessResult(argv, 0, 0, "Logged in using an API key - sk-" + "b2" * 12, "")
 
-        with patch("httpkt_factory.providers.shutil.which", side_effect=lambda name: f"/bin/{name}"), \
-                patch("httpkt_factory.onboarding.metadata", side_effect=cli), \
-                patch("httpkt_factory.providers.metadata", side_effect=cli), \
-                patch("httpkt_factory.providers.run_streaming", side_effect=AssertionError("a model was called")):
+        with patch("factory_engine.providers.shutil.which", side_effect=lambda name: f"/bin/{name}"), \
+                patch("factory_engine.onboarding.metadata", side_effect=cli), \
+                patch("factory_engine.providers.metadata", side_effect=cli), \
+                patch("factory_engine.providers.run_streaming", side_effect=AssertionError("a model was called")):
             plain = onboarding.survey(self.root, self.base.cfg)
             found = onboarding.survey(self.root, self.base.cfg, auth=True)
         self.assertNotIn("sign_in", plain["providers"]["codex"], "not checked, so not reported")
@@ -2026,8 +2026,8 @@ class DoctorAuthTest(Presentation):
                 self.assertEqual(document["providers"]["codex"]["sign_in"], {"state": "signed in", "detail": "fake"})
 
     def test_plain_doctor_asks_no_cli_about_sign_ins_and_claims_none(self):
-        with patch("httpkt_factory.onboarding.capabilities", side_effect=lambda root, cfg, name: (f"/bin/{name}", "9.9.9")), \
-                patch("httpkt_factory.onboarding.sign_in_status", side_effect=AssertionError("asked a CLI")):
+        with patch("factory_engine.onboarding.capabilities", side_effect=lambda root, cfg, name: (f"/bin/{name}", "9.9.9")), \
+                patch("factory_engine.onboarding.sign_in_status", side_effect=AssertionError("asked a CLI")):
             code, output = self.cli("doctor")
         self.assertNotIn("Status: READY", output)
         self.assertIn("sign-in not checked (./factory doctor --auth)", output)

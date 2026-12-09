@@ -17,8 +17,8 @@ from unittest.mock import patch
 import test_factory as legacy
 import test_fast_flow as fast
 import factory
-from httpkt_factory.core import Blocked, load_config
-from httpkt_factory.providers import SignInRequired
+from factory_engine.core import Blocked, load_config
+from factory_engine.providers import SignInRequired
 import test_resilience as resilience
 
 NEW = ("new", "bug", "Keep path encoding stable", "--auto")
@@ -438,7 +438,7 @@ class SignInDuringATaskTest(Consenting):
             self.assertFalse({"login", "auth"} & set(map(str, argv)), argv)
             return original(argv, *args, **kwargs)
 
-        with patch("httpkt_factory.onboarding.offer_sign_in", side_effect=AssertionError("sign-in offered")), \
+        with patch("factory_engine.onboarding.offer_sign_in", side_effect=AssertionError("sign-in offered")), \
                 patch("subprocess.run", side_effect=run):
             code, _ = self.auto(*NEW)
             self.assertEqual(code, factory.STOPPED)
@@ -458,7 +458,7 @@ class SignInDuringATaskTest(Consenting):
     def test_a_new_factory_process_uses_the_saved_consents(self):
         self.local(BOTH)
         probe = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import factory; "
-                 "from httpkt_factory.core import load_config; "
+                 "from factory_engine.core import load_config; "
                  "cfg = load_config(Path(sys.argv[2]) / '.ai-factory/factory.toml'); "
                  "print(factory.permissions(cfg, object()))")
         answer = subprocess.run([sys.executable, "-B", "-c", probe, str(legacy.SCRIPTS), str(self.root)],

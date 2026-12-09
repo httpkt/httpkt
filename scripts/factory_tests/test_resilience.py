@@ -16,11 +16,11 @@ from unittest.mock import patch
 import test_factory as legacy
 import test_intake as phase3
 import factory
-from httpkt_factory import rules, views
-from httpkt_factory.core import Blocked, State, load_config
-from httpkt_factory.intake import load_tasks
-from httpkt_factory.providers import ProcessFailure
-from httpkt_factory.workflow import Workflow
+from factory_engine import rules, views
+from factory_engine.core import Blocked, State, load_config
+from factory_engine.intake import load_tasks
+from factory_engine.providers import ProcessFailure
+from factory_engine.workflow import Workflow
 
 SESSION_MODE = "".join(f'[pipelines.{name}]\nindependence="session"\n' for name in legacy.CFG["pipelines"])
 RED_FAILURE = {"passed": False, "exit_code": 1, "tests": 3, "failures": 1, "errors": 0,
@@ -184,7 +184,7 @@ class PolicyScopeTest(Fixture):
     def controller_copy(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        copy = Path(folder.name) / "httpkt_factory"
+        copy = Path(folder.name) / "factory_engine"
         shutil.copytree(rules.CONTROLLER, copy, ignore=shutil.ignore_patterns("__pycache__"))
         return copy
 

@@ -13,9 +13,9 @@ from unittest.mock import patch
 import test_factory as legacy
 import test_presentation as presentation
 import factory
-from httpkt_factory import commit, rules, worktree
-from httpkt_factory.core import Blocked, FactoryError, State
-from httpkt_factory.intake import validate_refinement
+from factory_engine import commit, rules, worktree
+from factory_engine.core import Blocked, FactoryError, State
+from factory_engine.intake import validate_refinement
 
 BRANCH = "factory/F001"
 
@@ -304,7 +304,7 @@ class ApproveAndCommitTest(Committing):
     def test_a_commit_that_fails_never_takes_the_approval_back(self):
         self.awaiting_final_approval()
         self.answer = "commit"
-        with patch("httpkt_factory.commit.create", side_effect=FactoryError("no identity configured")):
+        with patch("factory_engine.commit.create", side_effect=FactoryError("no identity configured")):
             output = self.ok("approve", "F001")
         self.assertEqual(self.state()["stage"], "COMPLETED")
         self.assertIn("Approved: final candidate", output)
@@ -402,7 +402,7 @@ class WorktreeCleanupTest(Committing):
 
     def test_a_cleanup_that_fails_is_reported_and_never_undoes_the_commit(self):
         self.with_a_worktree()
-        with patch("httpkt_factory.worktree.remove", side_effect=OSError("disk says no")):
+        with patch("factory_engine.worktree.remove", side_effect=OSError("disk says no")):
             output = self.ok("commit", "F001")
         self.assertIn("IDE worktree · not removed: disk says no", output)
         self.assertIn(f"on {BRANCH}", output)
@@ -458,7 +458,7 @@ class ReviewFindingsTest(Committing):
         self.assertEqual([offer for offer in self.offers if offer[1]], [("final", BRANCH)], "offered once, at the end")
 
     def test_an_interrupt_after_the_approval_leaves_the_task_completed(self):
-        for target in ("httpkt_factory.commit.create", "httpkt_factory.worktree.remove"):
+        for target in ("factory_engine.commit.create", "factory_engine.worktree.remove"):
             with self.subTest(interrupted=target):
                 self.setUp()
                 self.refined()

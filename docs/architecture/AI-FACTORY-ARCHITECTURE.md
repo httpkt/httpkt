@@ -76,7 +76,7 @@ A candidate exists only in the task state, so an editor does not show it as a ch
 
 ## Local commit
 
-`scripts/httpkt_factory/commit.py` turns a completed task into one commit on the branch `factory/<ID>`. It reads the baseline commit and the candidate's files from the task state, builds the tree in a temporary index (`read-tree`, `hash-object`, `update-index --cacheinfo`, `write-tree`, `commit-tree`) and creates the branch with `update-ref`, which fails if the branch has appeared in the meantime. The working tree, the owner's index and the IDE worktree are neither read nor written.
+`scripts/factory_engine/commit.py` turns a completed task into one commit on the branch `factory/<ID>`. It reads the baseline commit and the candidate's files from the task state, builds the tree in a temporary index (`read-tree`, `hash-object`, `update-index --cacheinfo`, `write-tree`, `commit-tree`) and creates the branch with `update-ref`, which fails if the branch has appeared in the meantime. The working tree, the owner's index and the IDE worktree are neither read nor written.
 
 Before anything is written it checks that the task is completed, that the archived final approval names the stored candidate, its exported diff, the baseline commit and a fingerprint the stored manifest still produces, and that every file of that manifest is what the baseline commit holds. The last check is what makes the commit the verified candidate: the build checks ran on the owner's working tree, and only when that was the commit itself is the commit plus the candidate what they ran on. An existing `factory/<ID>` counts as that commit only when its tip has the baseline commit as its one parent and holds exactly the candidate's files; anything else is refused and left alone. A candidate committed elsewhere is found by its `Factory-Candidate` trailer. The message is generated from the task, never by a model. Nothing is merged or pushed, and afterwards the IDE worktree is retired through the same check as its manual removal.
 
@@ -84,7 +84,7 @@ The module is outside the policy hash. The owner authorizes the Git mutation by 
 
 ## IDE worktree
 
-The before and after folders hold only the changed files, which is enough to read a diff but gives an editor no project around them. With `worktree = "on"` in the personal `[display]` settings, `scripts/httpkt_factory/worktree.py` also writes the candidate into a Git worktree per task, in `../<repository>-factory/<ID>`, where an IDE shows it as ordinary local changes. The controller updates it between stages, after the source check, through one presentation hook in `workflow.py`.
+The before and after folders hold only the changed files, which is enough to read a diff but gives an editor no project around them. With `worktree = "on"` in the personal `[display]` settings, `scripts/factory_engine/worktree.py` also writes the candidate into a Git worktree per task, in `../<repository>-factory/<ID>`, where an IDE shows it as ordinary local changes. The controller updates it between stages, after the source check, through one presentation hook in `workflow.py`.
 
 The worktree is a projection of the candidate and never a source of it:
 

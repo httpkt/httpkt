@@ -9,10 +9,10 @@ from unittest.mock import patch
 
 import test_factory as legacy
 import factory
-from httpkt_factory.core import Blocked, State, load_config, profile, sha
-from httpkt_factory.intake import HEADINGS, apply_edit_contract, load_tasks, register, validate_refinement
-from httpkt_factory.providers import AgentResult, ProcessResult, run_streaming, tool_activity
-from httpkt_factory.workflow import Workflow
+from factory_engine.core import Blocked, State, load_config, profile, sha
+from factory_engine.intake import HEADINGS, apply_edit_contract, load_tasks, register, validate_refinement
+from factory_engine.providers import AgentResult, ProcessResult, run_streaming, tool_activity
+from factory_engine.workflow import Workflow
 import unittest
 
 

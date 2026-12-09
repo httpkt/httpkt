@@ -17,15 +17,15 @@ import subprocess
 import termios
 import tomllib
 
-from httpkt_factory import commit, views, worktree
-from httpkt_factory.core import (Blocked, FactoryError, INTERRUPTED, State, atomic_write, load_config, require,
+from factory_engine import commit, views, worktree
+from factory_engine.core import (Blocked, FactoryError, INTERRUPTED, State, atomic_write, load_config, require,
                                  safe_path)
-from httpkt_factory.display import Display, VIEWERS
-from httpkt_factory.intake import KINDS, PRIORITIES, load_tasks, register
-from httpkt_factory.onboarding import configure, doctor_text, ready, setup, show_models, survey
-from httpkt_factory.providers import ADAPTERS, NAMES, ProcessFailure, Providers, SignInRequired
-from httpkt_factory.quality import Quality
-from httpkt_factory.workflow import LimitReached, Unauthorized, Workflow
+from factory_engine.display import Display, VIEWERS
+from factory_engine.intake import KINDS, PRIORITIES, load_tasks, register
+from factory_engine.onboarding import configure, doctor_text, ready, setup, show_models, survey
+from factory_engine.providers import ADAPTERS, NAMES, ProcessFailure, Providers, SignInRequired
+from factory_engine.quality import Quality
+from factory_engine.workflow import LimitReached, Unauthorized, Workflow
 
 
 ROOT = Path(__file__).resolve().parents[1]

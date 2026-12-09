@@ -372,6 +372,6 @@ Start with a pilot: the Fast scenario once per version. That is 2 task runs and 
 | `.ai-factory/local/ID/` | State, agent reports, build evidence, `candidate.diff`, `REPORT.md` | no |
 | `.ai-factory/local/cache/consumers/` | Third-party dependencies of the consumer tests, kept between tasks. Safe to delete | no |
 | `../<repository>-factory/ID/` | The task's IDE worktree, when you turned it on. Outside the repository | no |
-| `scripts/factory.py`, `scripts/httpkt_factory/`, `scripts/factory_tests/` | The controller and its tests | yes |
+| `scripts/factory.py`, `scripts/factory_engine/`, `scripts/factory_tests/` | The controller and its tests | yes |
 
 See [architecture](../docs/architecture/AI-FACTORY-ARCHITECTURE.md) for state and security, and the [publication manifest](../docs/assessments/AI-FACTORY-PUBLICATION.md) for local and public files.

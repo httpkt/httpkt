@@ -15,15 +15,15 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-from httpkt_factory.core import Blocked, State, identity, load_config, profile, sha
-from httpkt_factory.intake import HEADINGS, load_tasks, register
-from httpkt_factory.providers import (CATALOG, INVALID_MODE, SIGN_IN_REQUIRED, SIGNED_IN, UNVERIFIED,
+from factory_engine.core import Blocked, State, identity, load_config, profile, sha
+from factory_engine.intake import HEADINGS, load_tasks, register
+from factory_engine.providers import (CATALOG, INVALID_MODE, SIGN_IN_REQUIRED, SIGNED_IN, UNVERIFIED,
                                      SignInRequired, sign_in_status,
                                      AgentResult, AntigravityProvider, ClaudeProvider, CodexProvider,
                                      ProcessFailure, ProcessResult, Providers, SCHEMA, environment,
                                      failure_kind, redact, run_process)
-from httpkt_factory.quality import Quality, expected_red, passed, surefire
-from httpkt_factory.workflow import Workflow, validate_result
+from factory_engine.quality import Quality, expected_red, passed, surefire
+from factory_engine.workflow import Workflow, validate_result
 
 
 CFG = load_config(ROOT / ".ai-factory/factory.toml", include_local=False)
@@ -130,7 +130,7 @@ class SignInTest(unittest.TestCase):
     """Each CLI's own status, read without inference: signed in, sign-in required, wrong mode, or not known."""
 
     def status(self, adapter, result):
-        with patch("httpkt_factory.providers.metadata", return_value=result) as metadata:
+        with patch("factory_engine.providers.metadata", return_value=result) as metadata:
             found = adapter.sign_in("cli", ROOT)
         return found, metadata.call_args.args[0]
 
@@ -142,7 +142,7 @@ class SignInTest(unittest.TestCase):
     def test_claude_without_a_sign_in_needs_one_and_says_so_before_any_call(self):
         result = answered(json.dumps({"loggedIn": False}), code=1)
         self.assertEqual(self.status(ClaudeProvider(), result)[0], (SIGN_IN_REQUIRED, "not signed in"))
-        with patch("httpkt_factory.providers.metadata", return_value=result):
+        with patch("factory_engine.providers.metadata", return_value=result):
             with self.assertRaises(SignInRequired) as raised:
                 ClaudeProvider().check("claude", ROOT, {"model": "claude-fable-5-2"})
         self.assertEqual(raised.exception.provider, "claude")
@@ -154,7 +154,7 @@ class SignInTest(unittest.TestCase):
             with self.subTest(change=change):
                 result = answered(json.dumps({**CLAUDE_STATUS, **change}))
                 self.assertEqual(self.status(ClaudeProvider(), result)[0][0], INVALID_MODE)
-                with patch("httpkt_factory.providers.metadata", return_value=result):
+                with patch("factory_engine.providers.metadata", return_value=result):
                     with self.assertRaisesRegex(Blocked, "first-party") as raised:
                         ClaudeProvider().check("claude", ROOT, {"model": "claude-fable-5-2"})
                 self.assertNotIsInstance(raised.exception, SignInRequired)
@@ -168,7 +168,7 @@ class SignInTest(unittest.TestCase):
             with self.subTest(name):
                 state, detail = self.status(ClaudeProvider(), result)[0]
                 self.assertEqual(state, UNVERIFIED)
-                with patch("httpkt_factory.providers.metadata", return_value=result):
+                with patch("factory_engine.providers.metadata", return_value=result):
                     with self.assertRaisesRegex(Blocked, "Could not verify the Claude sign-in") as raised:
                         ClaudeProvider().check("claude", ROOT, {"model": "claude-fable-5-2"})
                 self.assertNotIsInstance(raised.exception, SignInRequired)
@@ -203,20 +203,20 @@ class SignInTest(unittest.TestCase):
         self.assertEqual(self.status(AntigravityProvider(), signed_out)[0], (SIGN_IN_REQUIRED, "not signed in"))
         broken = answered("", "internal error", 1)
         self.assertEqual(self.status(AntigravityProvider(), broken)[0], (UNVERIFIED, "unexpected answer"))
-        with patch("httpkt_factory.providers.metadata", return_value=broken):
+        with patch("factory_engine.providers.metadata", return_value=broken):
             with self.assertRaisesRegex(Blocked, "Could not verify the Gemini sign-in"):
                 AntigravityProvider().check("agy", ROOT, {"model": "gemini-4-carbon-high"})
 
     def test_a_network_error_or_a_timeout_is_never_read_as_an_expired_sign_in(self):
         refused = answered("", "error sending request: connection refused", 1)
         self.assertEqual(self.status(CodexProvider(), refused)[0], (UNVERIFIED, "network error"))
-        with patch("httpkt_factory.providers.metadata", return_value=refused):
+        with patch("factory_engine.providers.metadata", return_value=refused):
             with self.assertRaisesRegex(Blocked, r"Could not verify the Codex sign-in \(network error\)") as raised:
                 CodexProvider().check("codex", ROOT, {"model": "gpt-6.2-sol"})
         self.assertNotIsInstance(raised.exception, SignInRequired)
-        with patch("httpkt_factory.providers.metadata", side_effect=ProcessFailure("timeout", "codex")):
+        with patch("factory_engine.providers.metadata", side_effect=ProcessFailure("timeout", "codex")):
             self.assertEqual(sign_in_status("codex", "codex", ROOT), (UNVERIFIED, "timed out"))
-        with patch("httpkt_factory.providers.metadata", side_effect=Blocked("could not start executable")):
+        with patch("factory_engine.providers.metadata", side_effect=Blocked("could not start executable")):
             self.assertEqual(sign_in_status("claude", "claude", ROOT), (UNVERIFIED, "could not start the CLI"))
 
     def test_a_missing_cli_or_model_and_an_exhausted_quota_stay_what_they_are(self):
@@ -224,7 +224,7 @@ class SignInTest(unittest.TestCase):
         missing["providers"]["codex"]["executable"] = "codex-not-installed-here"
         with self.assertRaisesRegex(Blocked, "Executable not found"):
             Providers(missing, subscription=True).ready({"provider": "codex", "model": "gpt-6.2-sol"}, ROOT)
-        with patch("httpkt_factory.providers.metadata", return_value=answered("Logged in using ChatGPT")), \
+        with patch("factory_engine.providers.metadata", return_value=answered("Logged in using ChatGPT")), \
                 patch.object(CodexProvider, "catalog", return_value={"gpt-6.2-sol": ["high"]}):
             with self.assertRaisesRegex(Blocked, "unavailable in catalog"):
                 CodexProvider().check("codex", ROOT, {"model": "gpt-retired"})
@@ -233,8 +233,8 @@ class SignInTest(unittest.TestCase):
     def test_a_passed_check_serves_parallel_calls_of_one_command_and_is_never_stored(self):
         providers = Providers(CFG, subscription=True, claude=True)
         model = {"provider": "claude", "model": "claude-fable-5-2", "effort": "high"}
-        with patch("httpkt_factory.providers.executable_for", return_value="claude"), \
-                patch("httpkt_factory.providers.metadata", return_value=answered(json.dumps(CLAUDE_STATUS))) as status:
+        with patch("factory_engine.providers.executable_for", return_value="claude"), \
+                patch("factory_engine.providers.metadata", return_value=answered(json.dumps(CLAUDE_STATUS))) as status:
             providers.ready(model, ROOT)
             providers.ready(model, ROOT)
             self.assertEqual(status.call_count, 1)
@@ -350,7 +350,7 @@ class ConfigAndAdaptersTest(unittest.TestCase):
 
     def test_unavailable_models_and_invalid_login_fail_closed(self):
         result = ProcessResult([], 0, 0.01, "Logged in using ChatGPT", "")
-        with patch("httpkt_factory.providers.metadata", return_value=result), \
+        with patch("factory_engine.providers.metadata", return_value=result), \
                 patch.object(CodexProvider, "catalog", return_value={}):
             with self.assertRaisesRegex(Blocked, "unavailable"):
                 CodexProvider().check("codex", ROOT, {"model": "missing"})
@@ -359,7 +359,7 @@ class ConfigAndAdaptersTest(unittest.TestCase):
             with self.assertRaisesRegex(Blocked, "unavailable"):
                 AntigravityProvider().check("agy", ROOT, {"model": "gemini-4-carbon-high"})
         result.stdout = '{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty","subscriptionType":"team"}'
-        with patch("httpkt_factory.providers.metadata", return_value=result):
+        with patch("factory_engine.providers.metadata", return_value=result):
             with self.assertRaisesRegex(Blocked, "first-party"):
                 ClaudeProvider().check("claude", ROOT, {"model": "claude-fable-5-2"})
 
@@ -443,7 +443,7 @@ class VerificationTest(unittest.TestCase):
             return ProcessResult(argv, 0, 0, message, ""), {"gate": name, "exit_code": 0}
 
         with tempfile.TemporaryDirectory() as folder, \
-                patch("httpkt_factory.quality.java_runtimes", return_value={21: (Path("/fake"), "JDK21")}), \
+                patch("factory_engine.quality.java_runtimes", return_value={21: (Path("/fake"), "JDK21")}), \
                 patch.object(quality, "process", side_effect=fake_process):
             path = Path(folder)
             findings = quality.green({"consumer_required": True}, path / "candidate", path / "evidence",
@@ -471,7 +471,7 @@ class VerificationTest(unittest.TestCase):
             return ProcessResult(argv, int(name == "MAVEN-JAVA-21"), 0, "", ""), {"gate": name, "exit_code": 0}
 
         with tempfile.TemporaryDirectory() as folder, \
-                patch("httpkt_factory.quality.java_runtimes", return_value={21: (Path("/fake"), "JDK21")}), \
+                patch("factory_engine.quality.java_runtimes", return_value={21: (Path("/fake"), "JDK21")}), \
                 patch.object(quality, "process", side_effect=fake_process):
             path = Path(folder)
             findings = quality.green({"consumer_required": False, "test_files": [TEST_PATH]}, path / "candidate",
