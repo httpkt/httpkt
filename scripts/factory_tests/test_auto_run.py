@@ -29,12 +29,13 @@ class AutoRun(fast.FastFlow):
 
 class FromOneSentenceTest(AutoRun):
     def test_a_sentence_becomes_a_local_commit_with_no_question_asked(self):
+        branch = self.git("rev-parse", "--abbrev-ref", "HEAD")  # main or master, as this Git names it
         code, output = self.auto(*NEW)
         self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
         self.assertEqual(self.stages(), ["refine", "tests", "implement", "final-review"])
         self.assertEqual((self.questions, self.model_questions, self.asked), ([], [], []), "nobody was asked")
         self.assertTrue(self.committed())
-        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD"), "master", "the owner's branch is not moved")
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD"), branch, "the owner's branch is not moved")
         self.assertIn("Automatic run finished: F001 is committed as ", output)
         self.assertIn("Nothing was merged or pushed", output)
 
