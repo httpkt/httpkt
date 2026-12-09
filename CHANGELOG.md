@@ -11,6 +11,10 @@ patch release (the last number) never changes a public signature.
   `http.options("/orders/{id}", 42)`. It returns the response for every status, so you can read
   headers such as `Allow` to see which methods a resource supports. Like GET, it rejects `body`,
   `json` and `form` with `IllegalStateException` before anything is sent.
+- **`headerValues(name)`** in `httpkt-dsl` returns every value of a response header as a
+  `List<String>`, in the order received: `response.headerValues("Link")`. The name is
+  case-insensitive, like `header(name)`, and the list is empty when the header is absent.
+  Values are returned as received, without splitting on commas.
 
 ## 1.2.0 (2026-12-08)
 

@@ -102,7 +102,8 @@ independent of each other.
   string, user info or response body. `HttpStatusException.bodyAs<T>()` and
   `HttpResponse.bodyAs<T>()` share `convertBody`.
 - `bodyAsOrNull<T>()` returns `null` for a `404` and otherwise behaves as `bodyAs<T?>()`.
-- `HttpResponse<*>.header(name)` returns the first value or `null`; `HttpResponse<String>.toStatusException()`
+- `HttpResponse<*>.header(name)` returns the first value or `null`, and `HttpResponse<*>.headerValues(name)` returns
+  all values in received order or an empty list (both case-insensitive); `HttpResponse<String>.toStatusException()`
   builds the exception `bodyAs` would throw (method, uri and the client's mapper included).
 - `get/head/options/post/put/patch/delete` return the `HttpResponse<String>` for every HTTP status without
   throwing. `bodyAs<T>()` throws `HttpStatusException` when the status is

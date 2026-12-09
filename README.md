@@ -487,6 +487,14 @@ response.statusCode()                                          // 204, or 405 wi
 response.header("Allow")                                       // "GET, HEAD, OPTIONS"
 ```
 
+`headerValues` reads every value of a repeated response header, such as `Link` or `Set-Cookie`:
+
+```kotlin
+val response = http.get("/orders")
+response.headerValues("link")                                  // ["<https://api.shop.example/orders?page=2>; rel=\"next\"", "<https://api.shop.example/orders?page=5>; rel=\"last\""]
+response.headerValues("X-None")                                // [] when the header is absent
+```
+
 Repeated conventions become your own DSL words, as plain extension functions:
 
 ```kotlin

@@ -11,6 +11,7 @@ import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import java.net.http.HttpClient
+import java.net.http.HttpResponse
 import java.net.http.HttpTimeoutException
 import java.time.Duration.ofMillis
 import java.time.Duration.ofSeconds
@@ -21,6 +22,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -539,6 +541,38 @@ class DslTest {
         assertEquals(location, response.header("Location"))
         wiremock.verify(1, getRequestedFor(urlEqualTo("/redirect-source")))
         wiremock.verify(0, anyRequestedFor(urlEqualTo(location)))
+    }
+
+    @Test
+    internal fun `headerValues returns all values of a repeated response header case-insensitively and emptyList when absent`() {
+        val nextLink = "<https://api.shop.example/orders?page=2>; rel=\"next\""
+        val lastLink = "<https://api.shop.example/orders?page=5>; rel=\"last\""
+        wiremock.stubFor(get(urlEqualTo("/orders"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Link", nextLink, lastLink)))
+
+        val http = HttpClientDsl("http://localhost:${wiremock.port()}")
+        val response = http.get("/orders")
+
+        assertEquals(200, response.statusCode())
+        assertEquals(listOf(nextLink, lastLink), response.headers().allValues("Link"))
+
+        val headerValuesMethod = Class.forName("io.github.httpkt.dsl.HttpClientExtensionsKt")
+            .methods
+            .firstOrNull {
+                it.name == "headerValues" &&
+                    it.parameterTypes.contentEquals(arrayOf(HttpResponse::class.java, String::class.java))
+            }
+        val method = assertNotNull(
+            headerValuesMethod,
+            "[F012 regression] HttpResponse<*>.headerValues(name) is not defined in io.github.httpkt.dsl",
+        )
+
+        assertEquals(listOf(nextLink, lastLink), method.invoke(null, response, "Link"))
+        assertEquals(listOf(nextLink, lastLink), method.invoke(null, response, "link"))
+        assertEquals(emptyList<String>(), method.invoke(null, response, "X-Missing"))
+        assertEquals(nextLink, response.header("Link"))
     }
 
     @Test

@@ -293,6 +293,9 @@ fun HttpResponse<String>.requireSuccess(): HttpResponse<String> {
 /** The first value of the response header [name] (case-insensitive), or `null` when it is absent. */
 fun HttpResponse<*>.header(name: String): String? = headers().firstValue(name).orElse(null)
 
+/** All values of the response header [name] (case-insensitive) in received order, or an empty list when it is absent. */
+fun HttpResponse<*>.headerValues(name: String): List<String> = headers().allValues(name)
+
 /**
  * The exception [bodyAs] would throw for this response, whatever its status. Use it when you
  * branch on the status yourself and want the same message, `method`, `uri` and error-body
