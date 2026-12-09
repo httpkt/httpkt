@@ -110,12 +110,11 @@ def recorded(root, candidate):
     return found, text(root, "branch", "--all", "--contains", found, "--format=%(refname:short)").split()
 
 
-def header(task, names, room=72):
+def header(kind, names, title, room=72):
     """type(scope): title, from the kind of task and the one top-level folder its files are in, if it is one."""
     areas = {name.split("/", 1)[0] for name in names if "/" in name}
-    start = TYPES.get(task.get("kind"), "chore") + (f"({areas.pop().removeprefix('httpkt-')})" if len(areas) == 1
-                                                    else "") + ": "
-    title = " ".join(task.get("title", task["id"]).split()).rstrip(".")
+    start = TYPES.get(kind, "chore") + (f"({areas.pop().removeprefix('httpkt-')})" if len(areas) == 1
+                                       else "") + ": "
     if len(start + title) > room:
         title = title[:room - len(start) - 1].rsplit(" ", 1)[0] + "…"
     return start + title
@@ -181,11 +180,15 @@ def plan(flow, first=None):
             and binding["source_fingerprint"] == base["fingerprint"] == fingerprint(base["manifest"]),
             "The stored candidate is not the one the final approval names")
     require(first is None or (first.strip() and "\n" not in first.strip()), "--message is the first line: one line")
+    title = data.get("refinement", {}).get("title")
+    require(title or first, "This task has no saved refinement title. Pass --message to set the commit subject")
     name, existing = branch(key), available(flow)
-    title = " ".join(flow.task.get("title", key).split())
+    summary = f"Factory task {key} ({flow.pipeline})"
+    if title:
+        summary += f": {title}"
     message = "\n".join([
-        first.strip() if first else header(flow.task, list(data["edits"])), "",
-        textwrap.fill(f"Factory task {key} ({flow.pipeline}): {title}", 72), "",
+        first.strip() if first else header(flow.task.get("kind"), data["edits"], title), "",
+        textwrap.fill(summary, 72), "",
         "The exact candidate that passed the build checks and the independent",
         f"final review. Final approval by the owner: {data['approvals']['final']['at']}.", "",
         f"Factory-Task: {key}", trailer(candidate), ""])

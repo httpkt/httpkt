@@ -37,6 +37,7 @@ FINDINGS = ["Path.kt:12 encodes spaces as +", "PathTest.kt:30 covers only ASCII"
 
 def refinement(**changes):
     detail = {"outcome": "ready", "risk": "normal", "pipeline": "standard", "verification": "red",
+              "title": "Fix path encoding",
               "paths": ["README.md", PROD_FILE], "test_files": [TEST_FILE], "implementation_files": [PROD_FILE],
               "findings": FINDINGS, "red_suite": "io.github.httpkt.dsl.PathTest"}
     return {**detail, **changes}

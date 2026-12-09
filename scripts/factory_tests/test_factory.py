@@ -68,6 +68,7 @@ class FakeProviders:
                 f"## {heading}\n\nRelevant evidence or explicit scope.\n" for heading in HEADINGS)
             extra["refinement"] = {
                 "outcome": "ready", "risk": "normal", "pipeline": "standard", "verification": "red",
+                "title": "Fix path encoding",
                 "paths": [PROD_PATH, TEST_PATH], "test_files": [TEST_PATH],
                 "implementation_files": [PROD_PATH], "findings": ["P.kt:1 existing behavior"],
                 "red_suite": "pkg.T",

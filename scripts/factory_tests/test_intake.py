@@ -28,6 +28,7 @@ class FakeStages:
         self.verdict_enums = {}
         self.detail = {
             "outcome": "ready", "risk": "normal", "pipeline": "standard", "verification": "red",
+            "title": "Fix path encoding",
             "paths": [legacy.PROD_PATH, legacy.TEST_PATH], "test_files": [legacy.TEST_PATH],
             "implementation_files": [legacy.PROD_PATH], "findings": ["P.kt:1 existing behavior"], "red_suite": "pkg.T",
         }
@@ -158,6 +159,37 @@ class PhaseThreeTest(unittest.TestCase):
         self.assertEqual(self.providers.verdict_enums["review"],
                          ["APPROVED", "BLOCKED", "CHANGES_REQUIRED", "UNVERIFIED"])
         self.assertEqual(self.providers.verdict_enums["plan"], ["DELIVERED"])
+
+    def test_refinement_rejects_a_missing_title(self):
+        flow = self.flow(self.register())
+        del self.providers.detail["title"]
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "Invalid refinement title"):
+            flow.refine()
+        self.assertNotIn("refinement", flow.data)
+
+    def test_refinement_title_accepts_sixty_characters_and_rejects_more(self):
+        flow = self.flow(self.register())
+        title = "Add a test for request timeouts in the synchronous HTTP flow"
+        self.assertEqual(len(title), 60)
+        self.providers.detail["title"] = title
+        with redirect_stdout(StringIO()):
+            flow.refine()
+        self.assertEqual(flow.data["refinement"]["title"], title)
+        with self.assertRaisesRegex(Blocked, "at most 60 characters"):
+            validate_refinement(self.root, self.cfg, flow.task, {**self.providers.detail, "title": title + "s"},
+                                flow.spec_path.read_text())
+
+    def test_refinement_rejects_a_title_with_a_final_period(self):
+        flow = self.flow(self.register())
+        self.providers.detail["title"] = "Fix path encoding."
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "without a final period"):
+            flow.refine()
+
+    def test_refinement_title_requires_an_english_command_on_one_line(self):
+        flow = self.flow(self.register())
+        for title in (None, "", "Legg til en test", "Added a test", "Fix path\nencoding", "Fix path\u2028encoding"):
+            with self.subTest(title=title), self.assertRaisesRegex(Blocked, "Invalid refinement title"):
+                validate_refinement(self.root, self.cfg, flow.task, {**self.providers.detail, "title": title}, "")
 
     def test_refinement_accepts_parenthetical_headings_and_names_missing_sections(self):
         flow = self.flow(self.register())

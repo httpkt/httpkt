@@ -74,11 +74,12 @@ class CommitTest(Committing):
         self.assertIn("Nothing was merged or pushed", output)
         self.assertIn(f"git merge --ff-only {BRANCH}", output)
 
-    def test_the_message_is_conventional_names_the_candidate_and_needs_no_model(self):
+    def test_the_message_uses_the_refinement_title_and_names_the_candidate(self):
         self.completed()
         self.ok("commit", "F001")
         message = self.git("log", "-1", "--format=%B", BRANCH)
-        self.assertEqual(message.splitlines()[0], "fix(dsl): Keep path encoding stable")
+        self.assertEqual(message.splitlines()[0], "fix(dsl): Fix path encoding")
+        self.assertIn("Factory task F001 (standard): Fix path encoding", message)
         self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Factory-Task,valueonly)", BRANCH), "F001")
         self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Factory-Candidate,valueonly)", BRANCH),
                          self.state()["approvals"]["final"]["binding"]["diff_hash"])
@@ -93,16 +94,29 @@ class CommitTest(Committing):
         self.git("branch", "-D", BRANCH)
         self.assertIn("one line", self.fail_to_commit("--message", "two\nlines"))
 
+    def test_a_legacy_task_without_a_refinement_title_requires_a_message(self):
+        self.completed()
+        flow = self.flow()
+        del flow.data["refinement"]["title"]
+        flow.state.save()
+        refs = self.branches()
+        error = self.fail_to_commit()
+        self.assertIn("no saved refinement title", error)
+        self.assertIn("Pass --message", error)
+        self.assertEqual(self.branches(), refs)
+        self.ok("commit", "F001", "--message", "fix(dsl): preserve path encoding")
+        self.assertEqual(self.git("log", "-1", "--format=%s", BRANCH), "fix(dsl): preserve path encoding")
+
     def test_the_first_line_follows_the_kind_of_task_and_the_one_module_it_changes(self):
-        cases = [({"kind": "bug", "title": "Keep it."}, ["httpkt-dsl/src/main/A.kt", "CHANGELOG.md"], "fix(dsl): Keep it"),
-                 ({"kind": "feature", "title": "Add  HEAD\nsupport"}, ["httpkt-functions/src/main/A.kt"],
+        cases = [("bug", "Keep it", ["httpkt-dsl/src/main/A.kt", "CHANGELOG.md"], "fix(dsl): Keep it"),
+                 ("feature", "Add HEAD support", ["httpkt-functions/src/main/A.kt"],
                   "feat(functions): Add HEAD support"),
-                 ({"kind": "security", "title": "Redact"}, ["httpkt-dsl/a", "httpkt-functions/b"], "fix: Redact"),
-                 ({"kind": "docs", "title": "Explain"}, ["README.md"], "docs: Explain"),
-                 ({"id": "R10"}, ["docs/a.md"], "chore(docs): R10")]
-        for task, names, expected in cases:
-            self.assertEqual(commit.header({"id": "F9", **task}, names), expected)
-        long = commit.header({"id": "F9", "kind": "feature", "title": "word " * 40}, ["httpkt-dsl/a"])
+                 ("security", "Redact headers", ["httpkt-dsl/a", "httpkt-functions/b"], "fix: Redact headers"),
+                 ("docs", "Document HEAD", ["README.md"], "docs: Document HEAD"),
+                 (None, "Update guide", ["docs/a.md"], "chore(docs): Update guide")]
+        for kind, title, names, expected in cases:
+            self.assertEqual(commit.header(kind, names, title), expected)
+        long = commit.header("feature", ["httpkt-functions/a"], "Add " + "word " * 10 + "words")
         self.assertLessEqual(len(long), 72)
         self.assertTrue(long.endswith("word…"), long)
 
