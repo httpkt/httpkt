@@ -127,6 +127,11 @@ def required(check, task):
     return "when" not in check or bool(task.get("consumer_required"))
 
 
+def build_output(name, folders):
+    """Whether a path is inside one of the folders the project lets its checks write in."""
+    return bool(set(Path(name).parts) & set(folders))
+
+
 def files(directory):
     return {path.relative_to(directory).as_posix() for path in directory.rglob("*")
             if path.is_symlink() or path.is_file()}
@@ -241,7 +246,8 @@ class Quality:
         """
         with tempfile.TemporaryDirectory(prefix="baseline-", dir=before.parent) as temporary:
             copy = Path(temporary) / "source"
-            shutil.copytree(before, copy, symlinks=True, ignore=shutil.ignore_patterns("target"))
+            shutil.copytree(before, copy, symlinks=True,
+                            ignore=shutil.ignore_patterns(*self.cfg["quality"]["build_directories"]))
             record = self.check(check, copy, evidence, runtime, f"{check['name']}-BASELINE")
         return {key: record.get(key) for key in ("gate", "passed", "exit_code", "tests", "failures", "errors",
                                                   "failure_details", "hint")}
@@ -270,10 +276,11 @@ class Quality:
                 ThreadPoolExecutor(max_workers=1) as pool:
             # A check that needs what another has built runs in that one's folder, and the next check may clean
             # the output away. So the checks after it run in a copy of the candidate meanwhile. No source
-            # path has a part named target, so leaving those out leaves out build output only.
+            # path is inside a build folder, so leaving those out leaves out build output only.
             copy, names = Path(temporary) / "candidate", None
             if any(users[check["name"]] and any(available[index + 1:]) for index, check in enumerate(first)):
-                shutil.copytree(workspace, copy, symlinks=True, ignore=shutil.ignore_patterns("target"))
+                shutil.copytree(workspace, copy, symlinks=True,
+                                ignore=shutil.ignore_patterns(*options["build_directories"]))
                 names = files(copy)
                 unbuilt = read_manifest(copy, names)[0]
             directory, failed, waiting, busy = workspace, None, [], {}
@@ -307,7 +314,7 @@ class Quality:
             if names is not None:
                 # The copy is held to what the controller requires of the candidate's own workspace.
                 require(read_manifest(copy, names)[0] == unbuilt, "Quality command changed candidate files")
-                require(all(name in names or "target" in Path(name).parts for name in files(copy)),
+                require(all(name in names or build_output(name, options["build_directories"]) for name in files(copy)),
                         "Quality command wrote files outside build outputs")
         ran = {record["gate"] for record in records}
         # Not run, which is not the same as unavailable: "missing" is for a Java runtime that is not installed.

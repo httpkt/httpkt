@@ -295,6 +295,7 @@ reports = { httpkt-dsl = "httpkt-dsl/target/surefire-reports/TEST-*.xml" }
 | `output` | Texts the command must print. Its exit code alone is then not enough. |
 | `needs` | An earlier check whose build output this one uses. It starts when that check passed, and the checks after it build a copy of the candidate meanwhile. One level only. |
 | `when = "production"` | Only for a task that changes production code. |
+| `build_directories` | In `[quality]`: the folder names a check may write in, at any depth, such as `target` for Maven or `build` and `__pycache__` for Python. A file a check leaves anywhere else stops the task, and a copy made for a check leaves these folders out. A project that lists none lets its checks write nowhere. |
 | `{module}`, `{suite}`, `{class}`, `{test_file}` | In `[quality.red]` only: the top folder of the task's test file, the test suite as the report names it, the last part of that name, and the test file. |
 
 RED passes only when the command ends with exit code 1 (`exit_code` changes that), at least one test passed, every failure is an assertion failure in the task's suite that carries the task's marker, and nothing is in error or skipped. `failure_types` narrows which failure types count and `output` adds texts the build tool must print; httpkt uses both.

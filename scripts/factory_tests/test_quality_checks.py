@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import test_factory as legacy
+import test_fast_flow as fast
 from factory_engine import onboarding
 from factory_engine.core import Blocked, FactoryError, check_programs, quality_checks
 from factory_engine.providers import ProcessResult
@@ -105,6 +106,15 @@ class ContractTest(unittest.TestCase):
         self.refused(r"\[quality.red\] has argv and reports", lambda q: q.pop("red"))
         self.refused("exit_code is the code", lambda q: q["red"].update(exit_code=0))
 
+    def test_build_folders_are_plain_folder_names(self):
+        quality = python_project()
+        quality_checks(quality)
+        self.assertEqual(quality["build_directories"], [], "a project that names none lets its checks write nowhere")
+        for folders in ("build", ["build/classes"], ["*"], [".."], [".git"], ["build", "build"], [""]):
+            with self.subTest(folders):
+                self.refused("build_directories lists folder names",
+                             lambda q: q.update(build_directories=folders), python_project())
+
     def test_doctor_looks_for_the_programs_the_checks_start_by_name(self):
         self.assertEqual(check_programs(httpkt()), ["mvn"], "the consumer script is a file of the repository")
         self.assertEqual(check_programs(python_project()), ["python3"])
@@ -159,7 +169,8 @@ class Runs(unittest.TestCase):
         self.started, self.environments = [], []
 
     def quality(self, settings, writes, code=0, output=""):
-        cfg = {"quality": {**settings, "java_versions": [c["java"] for c in settings["checks"] if "java" in c]},
+        cfg = {"quality": {"build_directories": [], **settings,
+                           "java_versions": [c["java"] for c in settings["checks"] if "java" in c]},
                "factory": {"timeout_seconds": 60, "heartbeat_seconds": 15}}
 
         def run(argv, cwd, **options):
@@ -252,6 +263,58 @@ class OtherProjectTest(Runs):
                           "httpkt-dsl/target/surefire-reports/TEST-*.xml"))
 
 
+class BuildFolderTest(Runs):
+    """The folders a check may write in are the project's choice, not the name Maven happens to use."""
+
+    def project(self, *folders):
+        """A packaging check, then tests that use the package while the lint after them runs in a copy."""
+        settings = python_project()
+        settings["build_directories"] = list(folders)
+        settings["checks"] = [
+            {"name": "PACKAGE", "argv": ["python3", "-m", "build"], "reports": {"package": "build/package.xml"}},
+            {"name": "INSTALLED", "argv": ["python3", "-m", "pytest"], "needs": "PACKAGE",
+             "reports": {"tests": "build/tests.xml"}},
+            {"name": "LINT", "argv": ["ruff", "check"], "reports": {"lint": "build/lint.xml"}}]
+        return settings
+
+    def writes(self, argv):
+        if argv[0] == "ruff":
+            return {"build/lint.xml": PASSED, "src/__pycache__/a.pyc": "compiled"}
+        return {"build/package.xml": PASSED, "build/tests.xml": PASSED} if argv[0] == "python3" else None
+
+    def test_a_check_may_write_in_the_folders_the_project_lists(self):
+        (self.work / "candidate/src").mkdir()
+        (self.work / "candidate/src/a.py").write_text("x = 1\n")
+        records = self.green(self.project("build", "__pycache__"), self.writes)
+        self.assertEqual([(r["gate"], r["passed"]) for r in records[1:]],
+                         [("PACKAGE", True), ("INSTALLED", True), ("LINT", True)])
+
+    def test_a_file_left_in_any_other_folder_stops_the_task(self):
+        (self.work / "candidate/src").mkdir()
+        (self.work / "candidate/src/a.py").write_text("x = 1\n")
+        with self.assertRaisesRegex(Blocked, "Quality command wrote files outside build outputs"):
+            self.green(self.project("build"), self.writes)  # __pycache__ is not listed
+
+    def test_the_copy_the_later_checks_run_in_starts_without_build_output(self):
+        (self.work / "candidate/build").mkdir()
+        (self.work / "candidate/build/stale.xml").write_text("old")
+        seen = []
+
+        def writes(argv):
+            return self.writes(argv)
+        cfg, run = self.quality(self.project("build", "__pycache__"), writes)
+
+        def watched(argv, cwd, **options):
+            if argv[0] == "ruff":
+                seen.append((Path(cwd).parent.name.startswith("other-checks-"), (Path(cwd) / "build/stale.xml").exists()))
+            return run(argv, cwd, **options)
+        with patch("factory_engine.quality.run_process", side_effect=watched), \
+                patch("factory_engine.quality.java_runtimes", return_value={}), redirect_stdout(StringIO()):
+            Quality(cfg).green({"consumer_required": True, "test_files": []}, self.work / "candidate",
+                               self.work / "evidence", self.work / "before", {})
+        self.assertEqual(seen, [(True, False)], "the lint ran in a copy that held no earlier build output")
+
+
 class HttpktProfileTest(Runs):
     """What httpkt required before the checks were configuration, it still requires."""
 
@@ -281,6 +344,7 @@ class HttpktProfileTest(Runs):
         self.assertEqual(sorted(records["CONSUMERS"]["reports"]), ["kotlin19", "kotlin21", "legacy-abi"])
         self.assertIs(records["CONSUMERS"]["expected_output"], True)
         self.assertEqual(records["CONSUMERS"]["maven_settings"], "empty user settings")
+        self.assertEqual(legacy.CFG["quality"]["build_directories"], ["target"])
 
     def test_a_module_or_a_consumer_without_a_run_test_fails_its_check(self):
         for missing, gate in (("httpkt-functions", "MAVEN-JAVA-21"), ("legacy-abi", "CONSUMERS")):
@@ -332,10 +396,25 @@ class EvidenceTest(unittest.TestCase):
                 self.line(record)
 
 
+class SourceInBuildFolderTest(fast.FastFlow):
+    def test_a_task_whose_files_are_inside_a_build_folder_stops_before_a_check_runs(self):
+        # A check may write in a build folder and a copy leaves it out: nothing the task covers can live there.
+        settings = self.root / ".ai-factory/factory.toml"
+        settings.write_text(settings.read_text().replace('build_directories = ["target"]',
+                                                         'build_directories = ["target", "kotlin"]'))
+        self.registered()
+        passing, runs = self.gates.green, []
+        self.gates.green = lambda *arguments: runs.append(1) or passing(*arguments)
+        code, output = self.cli("run", "F001")
+        self.assertEqual((code, runs), (1, []))
+        self.assertIn("A source file is inside a folder listed in build_directories", output)
+
+
 class DoctorTest(unittest.TestCase):
     def test_doctor_asks_for_the_programs_and_jdks_the_checks_name(self):
         cfg = copy.deepcopy(legacy.CFG)
-        cfg["quality"] = {**python_project(), "java_versions": [], "require_all_java_versions": True}
+        cfg["quality"] = {**python_project(), "java_versions": [], "require_all_java_versions": True,
+                          "build_directories": []}
         cfg["quality"]["checks"].append({"name": "LINT", "argv": ["ruff", "check"], "reports": {"lint": "lint.xml"}})
         with tempfile.TemporaryDirectory() as folder, patch("factory_engine.onboarding.capabilities",
                                                             return_value={"ok": False, "detail": "not installed"}):
