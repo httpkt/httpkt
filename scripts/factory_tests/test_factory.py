@@ -267,7 +267,7 @@ class ConfigAndAdaptersTest(unittest.TestCase):
             (original, '[pipelines.standard.overrides.developer]\nmodel = "gpt-6.2-sol"\n',
              "Invalid local pipeline override"),
             (original, '[pipelines.medium]\nindependence = "session"\n',
-             r"Remove \[pipelines\.medium\] from factory\.local\.toml: that pipeline no longer exists\."),
+             r"\[pipelines\.medium\] in factory\.local\.toml is not one of this project's pipelines: fast, standard\."),
             (original.replace('default_pipeline = "standard"', 'default_pipeline = "security"'), "",
              "Unknown default pipeline"),
             (original + "\n[tasks]\n", "", r"Remove \[tasks\] from factory\.toml"),
@@ -285,25 +285,29 @@ class ConfigAndAdaptersTest(unittest.TestCase):
             cfg = load_config(Path(folder) / "factory.toml")
             self.assertEqual(profile(cfg, "developer")["effort"], "high")
 
-    def test_removed_local_pipeline_or_role_names_the_section_to_delete(self):
+    def test_an_unknown_local_pipeline_or_role_is_named_with_the_ones_that_exist(self):
+        # Regression: a typing error such as [roles.final_reviewer] was answered with "that role no longer
+        # exists", as if the name had once been a role. A retired name and a mistyped one get the same help.
         original = (ROOT / ".ai-factory/factory.toml").read_text()
-        stale_sections = [
-            ('[pipelines.security]\nindependence = "session"\n',
-             "Remove [pipelines.security] from factory.local.toml: that pipeline no longer exists."),
-            ('[pipelines.deep]\nindependence = "session"\n',
-             "Remove [pipelines.deep] from factory.local.toml: that pipeline no longer exists."),
-            ('[pipelines.medium-implementation]\nindependence = "session"\n',
-             "Remove [pipelines.medium-implementation] from factory.local.toml: that pipeline no longer exists."),
-            ('[roles.release_manager]\nprovider = "claude"\nmodel = "claude-opus-5-5"\n',
-             "Remove [roles.release_manager] from factory.local.toml: that role no longer exists."),
+        roles = ", ".join(sorted(CFG["roles"]))
+        unknown = [
+            ('[pipelines.security]\nindependence = "session"\n', "pipelines", "security", "fast, standard"),
+            ('[pipelines.medium-implementation]\nindependence = "session"\n', "pipelines", "medium-implementation",
+             "fast, standard"),
+            ('[roles.release_manager]\nprovider = "claude"\nmodel = "claude-opus-5-5"\n', "roles", "release_manager",
+             roles),
+            ('[roles.final_reviewer]\nmodel = "claude-opus-5-5"\n', "roles", "final_reviewer", roles),
         ]
-        for personal, expected in stale_sections:
-            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as folder:
+        self.assertIn("code_reviewer", roles)
+        for personal, kind, name, known in unknown:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
                 (Path(folder) / "factory.toml").write_text(original)
                 (Path(folder) / "factory.local.toml").write_text(personal)
                 with self.assertRaises(Blocked) as caught:
                     load_config(Path(folder) / "factory.toml")
-                self.assertEqual(str(caught.exception), expected)
+                self.assertEqual(str(caught.exception), f"[{kind}.{name}] in factory.local.toml is not one of this "
+                                 f"project's {kind}: {known}. Rename it or remove it.")
+                self.assertNotIn("no longer exists", str(caught.exception))
 
     def test_invalid_configuration(self):
         original = (ROOT / ".ai-factory/factory.toml").read_text()

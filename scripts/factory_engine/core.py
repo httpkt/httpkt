@@ -250,12 +250,12 @@ def local_overrides(cfg, root):
         cfg["providers"][name].update(changes)
     role_keys = {"provider", "model", "effort", "instructions"}
     for name, changes in overrides.get("roles", {}).items():
-        require(name in cfg["roles"], f"Remove [roles.{name}] from {local.name}: that role no longer exists.")
+        require(name in cfg["roles"], unknown_section(local, "roles", name, cfg["roles"]))
         require(set(changes) <= role_keys, "Invalid local role override")
         cfg["roles"][name].update(changes)
     for name, changes in overrides.get("pipelines", {}).items():
         # The shared configuration says which pipelines there are. Personal settings adjust one, never add one.
-        require(name in cfg["pipelines"], f"Remove [pipelines.{name}] from {local.name}: that pipeline no longer exists.")
+        require(name in cfg["pipelines"], unknown_section(local, "pipelines", name, cfg["pipelines"]))
         require(set(changes) <= {"workflow", "independence", "assign"},
                 "Invalid local pipeline override")
         pipeline = cfg["pipelines"][name]
@@ -274,6 +274,13 @@ def init_choice(cfg, choice):
             and (("provider" in choice) == ("model" in choice)), "Invalid [init] in factory.local.toml: "
             "provider must be one of the configured providers and model a model ID, both or neither")
     return dict(choice)
+
+
+def unknown_section(local, kind, name, known):
+    """A [roles.NAME] or [pipelines.NAME] in the personal settings that the project does not have: a typing
+    error or a name from an older version. The names that exist are listed, since either way one is meant."""
+    return (f"[{kind}.{name}] in {local.name} is not one of this project's {kind}: {', '.join(sorted(known))}. "
+            "Rename it or remove it.")
 
 
 def load_config(path, *, include_local=True):
