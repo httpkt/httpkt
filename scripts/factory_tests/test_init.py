@@ -7,6 +7,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -114,8 +115,51 @@ class TargetRepositoryTest(Repositories):
         repo = python_repository(self.folder / "calc")
         (repo / "src").mkdir(exist_ok=True)
         self.assertEqual(initialize.target_root(repo / "src"), repo)
-        self.assertEqual(initialize.command(ROOT), "./factory")
-        self.assertEqual(initialize.command(repo), str(FACTORY))
+        self.assertEqual(initialize.command(ROOT, cwd=ROOT), "./factory")
+        self.assertEqual(initialize.command(ROOT, cwd=ROOT / "scripts"), str(FACTORY), "./factory is not there")
+        self.assertEqual(initialize.command(repo, cwd=repo), str(FACTORY))
+
+    def test_init_and_setup_in_a_linked_worktree_prepare_that_worktree(self):
+        # Regression: init and setup run by full path from a linked worktree of Factory's own repository
+        # prepared the checkout Factory was started from instead of the one the owner stood in.
+        engine = self.folder / "engine"
+        names = subprocess.run(["git", "ls-files", "factory", "scripts", ".ai-factory", "README.md", "AGENTS.md",
+                                "pom.xml", ".gitignore"], cwd=ROOT, capture_output=True, text=True,
+                               check=True).stdout.split()
+        for name in names:
+            if name.startswith("scripts/factory_tests/"):
+                continue
+            (engine / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, engine / name)
+        git = lambda *args, cwd=engine: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                                        *args], cwd=cwd, env=self.env, check=True,
+                                                       capture_output=True, text=True).stdout
+        git("init", "-q")
+        git("add", "-A")
+        git("commit", "-q", "-m", "engine")
+        linked = self.folder / "linked"
+        git("worktree", "add", "-q", "-b", "trial", str(linked))
+        engine_before = git("status", "--porcelain", "--untracked-files=all", "--ignored")
+        program = engine / "factory"
+        self.assertEqual(initialize.target_root(linked, engine), engine, "task commands keep Factory's checkout")
+
+        for where in (linked, linked / "scripts"):
+            done = subprocess.run([str(program), "init"], cwd=where, env=self.env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn(f"Factory init · {linked}", done.stdout)
+            self.assertIn(f"  {program} setup", done.stdout, "Next runs from where the owner stands")
+        self.assertTrue((linked / ".ai-factory/factory.local.toml").is_file(), "the worktree got the settings")
+        self.assertTrue(self.ignored(linked, ".ai-factory/factory.local.toml"))
+        self.assertFalse((engine / ".ai-factory/factory.local.toml").exists(), "Factory's checkout got none")
+
+        next_line = [line.strip() for line in done.stdout.splitlines() if line.strip().endswith(" setup")][-1]
+        done = subprocess.run(shlex.split(next_line), cwd=linked / "scripts", env=self.env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=120)
+        self.assertIn(f"Factory check · {linked}", done.stdout, done.stdout + done.stderr)
+        self.assertEqual(git("status", "--porcelain", "--untracked-files=all", "--ignored"), engine_before,
+                         "Factory's own checkout is untouched")
+        self.assertEqual(calls(self.bin, "model") + calls(self.bin, "login"), [])
 
 
 class HttpktTest(Repositories):
@@ -256,6 +300,104 @@ class EvidenceLimitTest(Repositories):
         sent = sum(len(text.encode()) for text in found["texts"].values())
         self.assertLessEqual(sent, initialize.LIMITS["total"] + 1024)
         self.assertTrue(found["skipped"], "what did not fit is left out, not read")
+
+
+class LargeDocumentTest(Repositories):
+    def test_a_document_larger_than_the_limit_counts_as_present_and_is_read_only_up_to_it(self):
+        limit = initialize.LIMITS["document"]
+        repo = python_repository(self.folder / "calc", agents="# Agents\n")
+        readme = repo / "README.md"
+        readme.write_bytes(b" \n" * limit + b"# The text starts after the limit\n")  # first part only blanks
+        before = readme.read_bytes()
+        opened = []
+        real_open = Path.open
+        def tracking_open(path, mode="r", *args, **kwargs):
+            handle = real_open(path, mode, *args, **kwargs)
+            if path.name == "README.md":
+                real_read = handle.read
+                handle.read = lambda size=-1: opened.append(size) or real_read(size)
+            return handle
+        with patch.object(Path, "open", tracking_open), \
+                patch.object(Path, "read_bytes", side_effect=AssertionError("a whole document was read")), \
+                patch.object(Path, "read_text", side_effect=AssertionError("a whole document was read")):
+            found = initialize.discover(repo)
+        self.assertEqual(found["documents"]["README.md"], "present", "what lies past the limit is unknown")
+        self.assertTrue(opened and all(0 <= size <= limit + 1 for size in opened), opened)
+        self.assertLessEqual(len(found["texts"].get("README.md", "").encode()), limit + 64)
+        self.assertEqual(initialize.wanted_documents(found), [], "never offered for replacement")
+
+        code, out, err = self.factory(repo, "init")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(readme.read_bytes(), before)
+        self.assertEqual(calls(self.bin), [])
+
+    def test_a_document_of_blanks_within_the_limit_is_empty(self):
+        repo = python_repository(self.folder / "calc", readme=" \n\t\n" * 100, agents="# Agents\n")
+        self.assertEqual(initialize.discover(repo)["documents"]["README.md"], "empty")
+        exactly = repo / "README.md"
+        exactly.write_bytes(b" " * initialize.LIMITS["document"])
+        self.assertEqual(initialize.discover(repo)["documents"]["README.md"], "empty", "all of it was read")
+        exactly.write_bytes(b" " * (initialize.LIMITS["document"] + 1))
+        self.assertEqual(initialize.discover(repo)["documents"]["README.md"], "present")
+
+    def test_a_folder_where_a_document_belongs_is_named_and_left_alone(self):
+        repo = python_repository(self.folder / "calc", readme="# calc\n")
+        (repo / "AGENTS.md").mkdir()
+        (repo / "AGENTS.md/notes.txt").write_text("kept\n")
+        code, out, err = self.factory(repo, "init")
+        self.assertEqual(code, 1)
+        self.assertIn(f"{repo / 'AGENTS.md'} is a folder, not a file", err)
+        self.assertEqual(len(err.strip().splitlines()), 1, "a short message, no traceback")
+        self.assertEqual((repo / "AGENTS.md/notes.txt").read_text(), "kept\n")
+        self.assertEqual(calls(self.bin), [])
+
+
+    def test_a_folder_put_where_an_empty_document_was_while_drafting_is_kept(self):
+        repo = python_repository(self.folder / "calc", readme="", agents="# Agents\n")
+        found = initialize.discover(repo)
+        (repo / "README.md").unlink()
+        (repo / "README.md").mkdir()
+        written, kept = initialize.write_documents(repo, {"README.md": "# Draft\n"}, found, lambda *_: None)
+        self.assertEqual((written, kept), ([], ["README.md"]))
+        self.assertTrue((repo / "README.md").is_dir())
+
+
+class InterruptTest(Repositories):
+    def test_ctrl_c_during_the_model_call_stops_the_provider_and_keeps_everything(self):
+        repo = python_repository(self.folder / "calc", readme="# calc\n\nAdds numbers.\n")
+        readme = (repo / "README.md").read_bytes()
+        (self.bin / "codex.hang").write_text("yes")
+        running = self.bin / "codex.running"
+        started = __import__("time").monotonic()
+        code, text = converse([str(FACTORY), "init"], repo, self.env,
+                              [("Draft now or write yourself?", "d"), ("Which provider", ""), ("Model: ", "1"),
+                               ("Remember", "y"), ("Run this model call?", "y")],
+                              timeout=30, interrupt_when=running)
+        self.assertEqual(code, 130, text)
+        self.assertLess(__import__("time").monotonic() - started, 30)
+        pid = int(running.read_text())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            __import__("time").sleep(0.1)
+        else:
+            self.fail("the provider process still runs after Ctrl-C")
+        self.assertIn("Interrupted. Nothing was written to your documents.", text)
+        self.assertNotIn("Traceback", text)
+        self.assertEqual((repo / "README.md").read_bytes(), readme)
+        self.assertFalse((repo / "AGENTS.md").exists())
+        self.assertFalse((repo / initialize.DRAFT).exists(), "no half draft to reuse")
+        self.assertEqual(len(calls(self.bin, "model")), 1)
+
+        (self.bin / "codex.hang").unlink()
+        code, text = converse([str(FACTORY), "init"], repo, self.env,
+                              [("Draft now or write yourself?", "d"), ("Run this model call?", "n")], timeout=30)
+        self.assertIn("No model was called. Nothing was written.", text)
+        self.assertNotIn("matches the repository as it is now", text)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(calls(self.bin, "model")), 1, "the next call waits for a new yes")
 
 
 class DocumentsTest(Repositories):

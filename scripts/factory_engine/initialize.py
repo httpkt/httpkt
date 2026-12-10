@@ -85,17 +85,20 @@ def same_repository(one, other):
 
 
 def target_root(cwd, engine=ENGINE):
-    """The repository a command works on: the one the owner stands in. Factory's own checkout for its own
-    repository and its worktrees, as before, and None outside any Git repository."""
+    """The repository a task command works on: the one the owner stands in, but Factory's own checkout for its
+    own repository and its worktrees, as before, and None outside any Git repository. init and setup use
+    git_root instead: they prepare the checkout the owner stands in, a linked worktree included."""
     found = git_root(cwd)
     if found is None:
         return None
     return engine if found == engine or same_repository(found, engine) else found
 
 
-def command(root, engine=ENGINE):
-    """How the owner starts Factory for this repository: ./factory in Factory's own, its full path elsewhere."""
-    return "./factory" if root == engine else shlex.quote(str(engine / "factory"))
+def command(root, engine=ENGINE, cwd=None):
+    """How the owner starts Factory from where they stand: ./factory at the top of Factory's own checkout,
+    its full path anywhere else, a subfolder or another worktree included, so a Next line runs as shown."""
+    here = Path.cwd() if cwd is None else Path(cwd)
+    return "./factory" if here.resolve() == engine.resolve() else shlex.quote(str(engine / "factory"))
 
 
 # ---------------------------------------------------------------- configuration
@@ -362,15 +365,32 @@ def suggestions(names, texts):
     return found
 
 
+def document_state(root, name):
+    """missing, empty or present, from at most the first LIMITS["document"] bytes.
+
+    A document larger than that counts as present whatever its first part holds: what lies beyond the limit is
+    unknown, so it is never called empty and never offered for replacement.
+    """
+    path = safe_path(root, name)
+    if path.is_symlink():
+        raise Blocked(f"{name} is a symlink. init reads and writes only regular files.")
+    if not path.exists():
+        return "missing"
+    if not path.is_file():
+        raise Blocked(f"{path} is a folder, not a file. init leaves it alone; move it or replace it with a file, "
+                      "then run init again.")
+    limit = LIMITS["document"]
+    if path.stat().st_size > limit:
+        return "present"
+    with path.open("rb") as source:
+        data = source.read(limit + 1)
+    return "present" if len(data) > limit or data.strip() else "empty"
+
+
 def discover(root):
     """What the repository holds, read without running anything, and the evidence for it."""
     names = candidates(root)
-    documents = {}
-    for name in DOCUMENTS:
-        path = safe_path(root, name)
-        if path.is_symlink():
-            raise Blocked(f"{name} is a symlink. init reads and writes only regular files.")
-        documents[name] = "missing" if not path.exists() else ("empty" if not path.read_bytes().strip() else "present")
+    documents = {name: document_state(root, name) for name in DOCUMENTS}
     groups = {key: [name for name in names if kind(name) == key] for key in ("build", "ci", "tests", "sources")}
     depth = lambda name: (name.count("/"), name)
     chosen = (sorted(groups["build"], key=depth)[:LIMITS["build"]] + sorted(groups["ci"])[:LIMITS["ci"]]
@@ -582,7 +602,10 @@ def write_documents(root, drafts, found, out):
         if found["documents"][name] == "missing":
             done = create_only(path, text.encode())
         else:
-            done = path.is_file() and not path.is_symlink() and not path.read_bytes().strip()
+            try:  # still empty, read no further than the limit; anything else put there meanwhile is kept
+                done = document_state(root, name) == "empty"
+            except Blocked:
+                done = False
             if done:
                 atomic_write(path, text.encode(), 0o644)
         (written if done else kept).append(name)

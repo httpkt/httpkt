@@ -885,7 +885,10 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
     require(limit is None or (wants_auto and limit > 0), "--max-calls N goes with --auto, and N is at least 1")
     auto = Auto(typed, limit) if wants_auto else carried
     session = [] if session is None else session
-    standing = initialize.target_root(Path.cwd(), ROOT) if root is None else root
+    # init and setup prepare the checkout the owner stands in, a linked worktree included. Task commands keep
+    # working on Factory's own checkout for its own repository and its worktrees, as before.
+    standing = (initialize.git_root(Path.cwd()) if args.command in {"init", "setup"}
+                else initialize.target_root(Path.cwd(), ROOT)) if root is None else root
     root = standing or ROOT
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     if args.command == "init":

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import signal
 import subprocess
 import sys
 import time
@@ -48,6 +49,10 @@ if args[:3] == ["debug", "models", "--bundled"]:
 if args and args[0] == "exec":
     prompt = sys.stdin.read()
     record("model", prompt=prompt, model=args[args.index("--model") + 1])
+    if (here / "codex.hang").exists():  # a call that runs until someone stops it
+        import os, time
+        (here / "codex.running").write_text(str(os.getpid()))
+        time.sleep(120)
     race = here / "codex.race"
     if race.exists():  # someone writes the document while the model works
         target = pathlib.Path(race.read_text().strip())
@@ -102,11 +107,13 @@ def python_repository(path, *, readme=None, agents=None):
     return path
 
 
-def converse(argv, cwd, environment, answers, timeout=60):
+def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None):
     """Run a command on a terminal of its own and answer its questions in order.
 
     answers: (text the question contains, answer) pairs. Returns the exit code and everything printed.
     A question that is not asked in time fails with the output so far.
+    interrupt_when: a file; once it exists the command gets SIGINT, as Ctrl-C gives it. Provider CLIs run in a
+    session of their own, so the terminal's Ctrl-C reaches only Factory, which must stop them itself.
     """
     leader, follower = pty.openpty()
     process = subprocess.Popen(argv, cwd=cwd, env=environment, stdin=follower, stdout=follower, stderr=follower,
@@ -115,6 +122,9 @@ def converse(argv, cwd, environment, answers, timeout=60):
     output, pending, deadline = b"", list(answers), time.monotonic() + timeout
     try:
         while True:
+            if interrupt_when is not None and interrupt_when.exists():
+                process.send_signal(signal.SIGINT)
+                interrupt_when = None
             if pending and pending[0][0].encode() in output.split(b"\x00")[-1]:
                 question, answer = pending.pop(0)
                 output += b"\x00"  # each question is answered once, even when the next one repeats its words
