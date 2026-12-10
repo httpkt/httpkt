@@ -233,7 +233,7 @@ def validate_scope(root, cfg, detail):
         require(selected(cfg, path) and safe_path(root, path).is_file(), f"Invalid context input: {path}")
     tests = detail["test_files"]
     prod = detail["implementation_files"]
-    modules = set(cfg["quality"]["modules"])
+    modules = set(cfg["quality"].get("modules", []))  # the top folders tests may be in, if the project lists any
     for path in tests + prod:
         relative_path(path)
         require(selected(cfg, path), f"Writer path is outside allowed project inputs: {path}")
@@ -247,12 +247,13 @@ def validate_scope(root, cfg, detail):
                 f"Test and production scope must be separate: {path} is neither a source file in a production "
                 "directory nor writable documentation")
     require(not (set(tests) & set(prod)), "Test and production scope must be separate")
-    require(all(p.split("/", 1)[0] in modules for p in tests), "Test files must belong to a configured Maven module")
+    require(not modules or all(p.split("/", 1)[0] in modules for p in tests),
+            "Test files must belong to a configured Maven module")
     if detail["verification"] == "red":
         suite = detail.get("red_suite")
         require(isinstance(suite, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]+", suite) and tests
                 and len({path.split("/")[0] for path in tests}) == 1
-                and tests[0].split("/")[0] in modules
+                and (not modules or tests[0].split("/")[0] in modules)
                 and any(path.rsplit("/", 1)[-1].rsplit(".", 1)[0] == suite.rsplit(".", 1)[-1] for path in tests),
                 "RED requires a named test suite in one configured Maven module")
         # Surefire reports package.ClassName; a bare class name would only fail later, at the RED gate.

@@ -104,7 +104,7 @@ This is what the `Next` lines take you through:
 
 ### Model calls need your yes
 
-Lines that start with `[MODEL]` are model calls on your subscriptions. Lines that start with `[MAVEN]` or `[FACTORY]` are local work: Maven, Git, reports and cleanup never call a model. Before a model runs you see which one, in which role and for what. After it you see the result, the time it took and the path of its Markdown report from the repository root. `--verbose` adds prompt sizes and token counts.
+Lines that start with `[MODEL]` are model calls on your subscriptions. Lines that start with `[CHECK]` or `[FACTORY]` are local work: the configured build checks, Git, reports and cleanup never call a model. Before a model runs you see which one, in which role and for what. After it you see the result, the time it took and the path of its Markdown report from the repository root. `--verbose` adds prompt sizes and token counts.
 
 A model call that was not in the group you approved asks first, with the reason: a correction after a failed build, a proposal the controller refused, a review that wants changes. A correction and the new final review it leads to are one question. If you say no, or there is no terminal to ask at, the task pauses and `./factory resume ID` asks again. `max_correction_iterations` still limits how many corrections there can be.
 
@@ -269,6 +269,38 @@ In a repository without Factory settings, init also writes a minimal shared `.ai
 
 ## Personal settings
 
+### The build checks are configuration
+
+RED and GREEN run what `[quality]` in `factory.toml` says, and nothing else. The controller has no build tool built in.
+
+```toml
+[quality.red]                       # the tests alone, before the fix
+argv = ["mvn", "-B", "-ntp", "-pl", "{module}", "clean", "test", "-Dtest={class}"]
+reports = "{module}/target/surefire-reports/TEST-*.xml"
+java = 21
+
+[[quality.checks]]                  # GREEN runs these in order and stops at the first that fails
+name = "MAVEN-JAVA-21"
+argv = ["mvn", "-B", "-ntp", "clean", "verify"]
+java = 21
+reports = { httpkt-dsl = "httpkt-dsl/target/surefire-reports/TEST-*.xml" }
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `argv` | A program and its arguments as a list. Never a shell line. A program with a `/` is a script of the repository. |
+| `reports` | Where the command leaves JUnit XML, one entry per group. Every group must have run at least one test, with none failed, in error or skipped. A `testsuite` root and a `testsuites` root are both read. |
+| `java` | The JDK the command runs on. Doctor looks for every JDK a check names; `[quality.jdk_homes]` in `factory.local.toml` says where one is when it is not found. |
+| `uses = ["maven"]` | The command runs Maven: its version is recorded and it gets empty user settings, so local repository credentials are not read. |
+| `output` | Texts the command must print. Its exit code alone is then not enough. |
+| `needs` | An earlier check whose build output this one uses. It starts when that check passed, and the checks after it build a copy of the candidate meanwhile. One level only. |
+| `when = "production"` | Only for a task that changes production code. |
+| `{module}`, `{suite}`, `{class}`, `{test_file}` | In `[quality.red]` only: the top folder of the task's test file, the test suite as the report names it, the last part of that name, and the test file. |
+
+RED passes only when the command ends with exit code 1 (`exit_code` changes that), at least one test passed, every failure is an assertion failure in the task's suite that carries the task's marker, and nothing is in error or skipped. `failure_types` narrows which failure types count and `output` adds texts the build tool must print; httpkt uses both.
+
+A task cannot add, change or skip a check. `[quality]` is part of the policy hash, so a changed check asks every open task for a new baseline. The checks run the project's own code on your machine, without a sandbox, as before.
+
 `./factory setup` asks which signed-in providers you use and writes `factory.local.toml` (gitignored) after showing it to you. A file init created and you have not changed counts as not set up yet: setup asks as the first time and keeps its lines. With fewer than three providers it moves the other roles to one you have and switches the affected pipelines to separate review sessions, which it says plainly and every scope approval repeats. It never regenerates an existing file: a consent, or a diff viewer chosen there or with `./factory config`, sets that one line and keeps every other line and comment. The new file is checked before it replaces the old one in a single step, with its permissions kept, and a file that changed meanwhile or is a symlink is left alone. [factory.local.example.toml](factory.local.example.toml) shows the same settings for editing by hand: executable paths, models per role, JDK homes.
 
 ### Consents
@@ -293,7 +325,7 @@ A sign-in and a consent are different things. The sign-in is the provider's: the
 
 `./factory setup` asks each CLI that one of your roles uses for its sign-in status, with the CLI's own status or catalog command and no model call. For one that is not signed in, or is signed in a mode the factory refuses (an API key, a gateway, an unknown plan), it asks `Sign in to Codex using your browser? [y/N]` and on `y` starts the official sign-in, `codex login` or `claude auth login --claudeai`, then asks the CLI again. `agy` has no sign-in command: setup tells you to run `agy` and sign in with Google OAuth. Declining leaves that provider signed out, and Ctrl-C ends setup with nothing saved. No other command starts a sign-in, `--auto` included. API keys and alternative endpoints in your shell stay out of a sign-in: the sign-in command gets the same short list of variables a model call gets (home, path, locale, terminal), plus the desktop session a browser needs on Linux (`DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `BROWSER`, `COLORTERM`). Setup reports a sign-in that failed or could not start, and calls one successful only when the CLI's status says so afterwards. It ends with one `Next`, from what it actually saved: `./factory setup` while a consent or sign-in is missing, `./factory doctor --auth` when a status was unclear, `agy` and then `./factory setup` when Gemini is signed out, and the Quick Start command when everything is in place.
 
-Plain `./factory doctor` is quick: it checks tools and configuration, asks no CLI about sign-ins and says so, and exits `1` only when Git, Maven or every provider CLI is missing. `./factory doctor --auth` also asks each CLI that a role uses, with no model call, and exits `0` only when that is enough to run a task: required tools and both JDKs present, each used provider signed in (for Gemini, a catalog that lists models), subscription use confirmed and, when Claude runs a role, Claude authorized. Anything else is `Status: SETUP REQUIRED` with the reasons and exit `1`. A provider no role uses does not count. `--json` gives the same verdict as `ready` and `problems`. `status`, `list`, `show` and `diff` ask no CLI about sign-ins.
+Plain `./factory doctor` is quick: it checks tools and configuration, asks no CLI about sign-ins and says so, and exits `1` only when Git, a program a build check starts (Maven here) or every provider CLI is missing. `./factory doctor --auth` also asks each CLI that a role uses, with no model call, and exits `0` only when that is enough to run a task: required tools and both JDKs present, each used provider signed in (for Gemini, a catalog that lists models), subscription use confirmed and, when Claude runs a role, Claude authorized. Anything else is `Status: SETUP REQUIRED` with the reasons and exit `1`. A provider no role uses does not count. `--json` gives the same verdict as `ready` and `problems`. `status`, `list`, `show` and `diff` ask no CLI about sign-ins.
 
 The status is checked again before each model call, without counting that call: a refused check uses none of the approved calls and records no run. A passed check is reused for a minute within one command, for reviews running in parallel, and never stored. When a sign-in has ended, the task stops where it is with its approvals, candidate and build results, and says so:
 

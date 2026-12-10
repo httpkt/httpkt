@@ -141,15 +141,52 @@ diff_viewer = "terminal"
 # local changes while the factory works. A personal choice: ./factory config worktree on|off.
 worktree = "off"
 
+# The local checks. RED runs [quality.red] on the tests alone; GREEN runs every [[quality.checks]] entry in
+# this order and stops at the first that fails. Each is a program with its arguments, never a shell line, and
+# must leave JUnit XML: a group of reports without one run test never passes. A task cannot change them.
 [quality]
-reactor = ["mvn", "-B", "-ntp", "clean", "verify"]
 diff = ["git", "diff", "--check"]
-consumer = ["scripts/test-consumers.sh"]
+# The top folders a test file may be in. {module} in the RED command is the one the task's test is in.
 modules = ["httpkt-dsl", "httpkt-functions"]
-java_versions = [21, 11]
-consumer_java = 21
 # Discover installed Java runtimes automatically. Missing required runtimes block completion.
 require_all_java_versions = true
+# The consumer script keeps released third-party dependencies in the folder this variable names.
+cache_env = "HTTPKT_CONSUMER_CACHE"
+
+[quality.red]
+argv = ["mvn", "-B", "-ntp", "-pl", "{module}", "clean", "test", "-Dtest={class}"]
+reports = "{module}/target/surefire-reports/TEST-*.xml"
+java = 21
+uses = ["maven"]
+# Only a failed assertion is a RED, and only when Maven itself says the tests failed.
+failure_types = ["org.opentest4j.AssertionFailedError"]
+output = ["BUILD FAILURE", "There are test failures"]
+
+[[quality.checks]]
+name = "MAVEN-JAVA-21"
+argv = ["mvn", "-B", "-ntp", "clean", "verify"]
+java = 21
+uses = ["maven"]
+reports = { httpkt-dsl = "httpkt-dsl/target/surefire-reports/TEST-*.xml", httpkt-functions = "httpkt-functions/target/surefire-reports/TEST-*.xml" }
+
+# The packaged jars as a consumer gets them. needs: it uses the jars MAVEN-JAVA-21 has just built, so it starts
+# when that build passed, and the checks after it build a copy of the candidate meanwhile.
+[[quality.checks]]
+name = "CONSUMERS"
+argv = ["scripts/test-consumers.sh"]
+java = 21
+uses = ["maven"]
+needs = "MAVEN-JAVA-21"
+when = "production"
+output = ["Kotlin 1.9.25 rejected the published 1.1.0 Kotlin metadata as expected."]
+reports = { kotlin19 = "target/consumer-tests/kotlin19/surefire-reports/TEST-*.xml", kotlin21 = "target/consumer-tests/kotlin21/surefire-reports/TEST-*.xml", legacy-abi = "target/consumer-tests/legacy-abi/surefire-reports/TEST-*.xml" }
+
+[[quality.checks]]
+name = "MAVEN-JAVA-11"
+argv = ["mvn", "-B", "-ntp", "clean", "verify"]
+java = 11
+uses = ["maven"]
+reports = { httpkt-dsl = "httpkt-dsl/target/surefire-reports/TEST-*.xml", httpkt-functions = "httpkt-functions/target/surefire-reports/TEST-*.xml" }
 
 # The workspace allowlist defines the source files covered by the task baseline.
 [workspace]

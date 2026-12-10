@@ -867,9 +867,9 @@ class GreenFailureRouteTest(Fixture):
 
 MAVEN_21 = {"gate": "MAVEN-JAVA-21", "passed": True, "exit_code": 0, "tests": 412, "failures": 0, "errors": 0,
             "skipped": 0, "jdk": "21.0.5", "maven": "Apache Maven 3.9.9 (8e8579a9e76f7d015ee5ec7bfcdc97d260186937)",
-            "modules": {"httpkt-core": {"tests": 400}, "httpkt-dsl": {"tests": 12}}}
-CONSUMER_RUN = {"gate": "CONSUMERS", "passed": True, "exit_code": 0, "expected_legacy_rejection": True,
-                "modes": {"kotlin19": {"tests": 9}, "kotlin21": {"tests": 11}, "legacy-abi": {"tests": 2}}}
+            "reports": {"httpkt-core": {"tests": 400}, "httpkt-dsl": {"tests": 12}}}
+CONSUMER_RUN = {"gate": "CONSUMERS", "passed": True, "exit_code": 0, "expected_output": True, "tests": 22,
+                "reports": {"kotlin19": {"tests": 9}, "kotlin21": {"tests": 11}, "legacy-abi": {"tests": 2}}}
 JAVA_11 = {"gate": "MAVEN-JAVA-11", "passed": True, "reason": "Java 11 unavailable", "missing": True}
 
 
@@ -911,7 +911,7 @@ class FinalReviewEvidenceTest(Fixture):
         self.assertIn("Diff checks (git diff --check per changed file): 1 passed", summary)
         self.assertIn("MAVEN-JAVA-21 · passed · JDK 21.0.5 · Apache Maven 3.9.9 · 412 tests, 0 failed · "
                       "httpkt-core 400 tests · httpkt-dsl 12 tests", summary)
-        self.assertIn("CONSUMERS · passed · kotlin19 9 tests · kotlin21 11 tests · legacy-abi 2 tests", summary)
+        self.assertIn("CONSUMERS · passed · 22 tests, 0 failed · kotlin19 9 tests · kotlin21 11 tests · legacy-abi 2 tests", summary)
         self.assertIn("MAVEN-JAVA-11 · not run: Java 11 unavailable · allowed by policy", summary)
         self.assertIn("MAVEN-RED · expected failure verified · 14 tests · 2 failures · 0 errors · "
                       "failures carry [F001 regression] in pkg.T · failing: keeps a, keeps b", summary)
@@ -926,7 +926,7 @@ class FinalReviewEvidenceTest(Fixture):
         folder = next(gate["evidence"] for gate in gates if gate["gate"] == "CONSUMERS")
         maven = next(gate for gate in gates if gate["gate"] == "MAVEN-JAVA-21")
         maven["failures"] = 1
-        with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "MAVEN-JAVA-21 passed with contradicting"):
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "MAVEN-JAVA-21 passed with missing or contradicting"):
             flow.advance()
         maven["failures"] = 0
         shutil.rmtree(flow.state.directory / folder)

@@ -12,7 +12,7 @@ from unittest.mock import patch
 import test_factory as legacy
 import test_fast_flow as fast
 from factory_engine.providers import ProcessResult
-from factory_engine.quality import Quality, expected_red, surefire
+from factory_engine.quality import Quality, expected_red, junit
 
 CLASS_INIT_ERROR = """<?xml version="1.0" encoding="UTF-8"?>
 <testsuite name="io.github.httpkt.dsl.DslTest" tests="1" failures="0" errors="1" skipped="0">
@@ -43,7 +43,7 @@ class SurefireTest(unittest.TestCase):
         folder = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(folder))
         (folder / "TEST-x.xml").write_text(text)
-        return surefire([folder / "TEST-x.xml"])
+        return junit([folder / "TEST-x.xml"])
 
     def test_an_error_while_a_test_class_loads_is_collected_with_its_class_and_message(self):
         counts, failed = self.report(CLASS_INIT_ERROR)
@@ -56,9 +56,9 @@ class SurefireTest(unittest.TestCase):
         task = {"red_suite": "io.github.httpkt.dsl.DslTest", "red_marker": "[F001 regression]"}
         run = ProcessResult(["mvn"], 1, 1.0, "BUILD FAILURE\nThere are test failures", "")
         counts, failed = self.report(CLASS_INIT_ERROR)
-        self.assertFalse(expected_red(run, counts, failed, task))
+        self.assertFalse(expected_red(run, counts, failed, task, legacy.RED))
         failed[0]["message"] += " [F001 regression]"  # not even with the marker in the message
-        self.assertFalse(expected_red(run, {**counts, "errors": 0, "failures": 1}, failed, task))
+        self.assertFalse(expected_red(run, {**counts, "errors": 0, "failures": 1}, failed, task, legacy.RED))
 
 
 class BaselineDecisionTest(unittest.TestCase):
@@ -66,9 +66,9 @@ class BaselineDecisionTest(unittest.TestCase):
 
     def green(self, failure):
         quality, built = Quality(legacy.CFG), []
-        quality.build = lambda name, directory, evidence, runtime: {
-            "gate": name, "passed": False, "tests": 3, "failures": 1, "errors": 0, "failure_details": [failure]}
-        quality.baseline = lambda name, before, evidence, runtime: built.append(name) or {"passed": False}
+        quality.check = lambda check, directory, evidence, runtime: {
+            "gate": check["name"], "passed": False, "tests": 3, "failures": 1, "errors": 0, "failure_details": [failure]}
+        quality.baseline = lambda check, before, evidence, runtime: built.append(check["name"]) or {"passed": False}
         task = {"test_files": [legacy.TEST_PATH], "consumer_required": False}
         runtimes = {major: (Path("/jdk"), f"java {major}") for major in legacy.CFG["quality"]["java_versions"]}
         with tempfile.TemporaryDirectory() as temporary, patch("factory_engine.quality.java_runtimes",
@@ -108,7 +108,7 @@ class SourceFailsTest(fast.FastFlow):
         self.assertEqual(self.stages(), ["tests", "implement"], "no correction was asked for or made")
         self.assertEqual((self.model_questions, state["corrections"]), ([], 0), "and the budget is untouched")
         self.assertNotIn("green_correction", state)
-        self.assertIn("[MAVEN] MAVEN-JAVA-21 · failed · 5 tests, 0 failures, 4 errors", output)
+        self.assertIn("[CHECK] MAVEN-JAVA-21 · failed · 5 tests, 0 failures, 4 errors", output)
         self.assertIn("first failure: pkg.Other (error java.lang.NoClassDefFoundError): "
                       "org/eclipse/jetty/util/thread/ThreadPool", output)
         self.assertIn("MAVEN-JAVA-21 also fails without this task's changes", output)

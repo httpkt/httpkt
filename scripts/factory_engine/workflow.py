@@ -17,7 +17,7 @@ from .metrics import engine_identity
 from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
                      planned_instead, risk_source, validate_edit_changes, validate_refinement)
 from .providers import ProcessFailure, SCHEMA, failure_kind, redact
-from .quality import Quality
+from .quality import Quality, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .timing import TaskTimer
 
@@ -171,8 +171,7 @@ class Workflow(Rules):
                          red_marker=f"[{self.task['id']} regression]")
         if detail["verification"] == "red":
             suite = detail["red_suite"]
-            self.task.update(red_suite=suite, red=["mvn", "-B", "-ntp", "-pl", tests[0].split("/")[0],
-                                                   "clean", "test", "-Dtest=" + suite.rsplit(".", 1)[-1]])
+            self.task.update(red_suite=suite)  # the command itself is [quality.red], filled in when it runs
 
     def shown(self, path):
         """A file of this task as the owner can open it: from the repository root."""
@@ -712,7 +711,7 @@ class Workflow(Rules):
         for item in records:
             item.update(candidate=self.candidate_hash(), evidence=evidence.name, at=now())
             self.data["gates"].append(item)
-            local = "MAVEN" if item["gate"].startswith("MAVEN") or item["gate"] == "CONSUMERS" else "FACTORY"
+            local = "FACTORY" if item["gate"].startswith("DIFF-") else "CHECK"
             print(f"[{local}] {gate_line(item)} · {self.shown(evidence.name)}", flush=True)
             if not item["passed"] and (first := first_failure(item)):
                 print(f"  first failure: {first}", flush=True)
@@ -840,8 +839,7 @@ class Workflow(Rules):
         directory = safe_path(self.state.directory, folder)
         complete = len(names) == len(set(names)) and directory.is_dir()
         if real:
-            expected = {f"MAVEN-JAVA-{major}" for major in self.cfg["quality"]["java_versions"]}
-            expected |= {"CONSUMERS"} if self.task.get("consumer_required") else set()
+            expected = {check["name"] for check in self.cfg["quality"]["checks"] if required(check, self.task)}
             complete = complete and expected <= set(names) and diffs == len(self.data["edits"]) and all(
                 (directory / f"{record['gate']}.stdout.log").is_file() for record in records if record.get("command"))
         require(complete, f"GREEN evidence {folder} is missing or inconsistent with the verified candidate; "
@@ -867,8 +865,7 @@ class Workflow(Rules):
             lines.append("RED: not on this route; GREEN alone verifies the tests.")
         return "\n".join(lines)
 
-    @staticmethod
-    def gate_line(record, real):
+    def gate_line(self, record, real):
         """One check of a passed GREEN: version labels and counts, held to the result they explain."""
         gate = record["gate"]
         if record.get("reason"):
@@ -876,21 +873,22 @@ class Workflow(Rules):
         facts = [f"JDK {record['jdk']}"] if record.get("jdk") else []
         if record.get("maven"):
             facts.append(record["maven"].split(" (")[0])
-        if gate == "CONSUMERS" and (real or "modes" in record):
-            modes = record.get("modes") or {}
-            require(modes and all(type(counts.get("tests")) is int and counts["tests"] > 0
-                                  and not any(counts.get(key, 0) for key in ("failures", "errors", "skipped"))
-                                  for counts in modes.values())
-                    and (not real or record.get("expected_legacy_rejection") is True),
-                    "CONSUMERS passed with missing or contradicting evidence; inspect the local evidence")
-            facts += [f"{mode} {counts['tests']} tests" for mode, counts in modes.items()]
-        elif type(record.get("tests")) is int or (real and gate.startswith("MAVEN-")):
+        check = next((check for check in self.cfg["quality"]["checks"] if check["name"] == gate), None) if real else None
+        groups = record.get("reports")
+        if check or groups is not None or type(record.get("tests")) is int:
             counts = {key: record.get(key, 0) for key in ("tests", "failures", "errors", "skipped")}
+            # A passed check ran tests in every group of reports the project asked for, and printed what it had to.
             require(type(counts["tests"]) is int and counts["tests"] > 0
-                    and not any(counts[key] for key in ("failures", "errors", "skipped")),
-                    f"{gate} passed with contradicting test counts; inspect the local evidence")
+                    and not any(counts[key] for key in ("failures", "errors", "skipped"))
+                    and all(type(group.get("tests")) is int and group["tests"] > 0
+                            and not any(group.get(key, 0) for key in ("failures", "errors", "skipped"))
+                            for group in (groups or {}).values())
+                    and (not check or (set(groups or {}) == set(check["reports"])
+                                       and (not check.get("output") or record.get("expected_output") is True))),
+                    f"{gate} passed with missing or contradicting evidence; inspect the local evidence")
             facts.append(f"{counts['tests']} tests, 0 failed")
-            facts += [f"{module} {suite.get('tests')} tests" for module, suite in (record.get("modules") or {}).items()]
+            if len(groups or {}) > 1:
+                facts += [f"{label} {group['tests']} tests" for label, group in groups.items()]
         if record.get("missing"):
             facts.append("runtime marked unavailable")
         return " · ".join([gate, "passed", *facts])
@@ -1145,7 +1143,7 @@ class Workflow(Rules):
             self.state.move("GREEN_VERIFICATION", "Candidate prepared; regression tests are fixed in place")
         elif stage == "GREEN_VERIFICATION":
             records = self.quality_run("green")
-            require(not any(r.get("missing") and r["gate"].startswith("MAVEN-") and not r["passed"] for r in records),
+            require(not any(r.get("missing") and not r["passed"] for r in records),
                     "A required Java runtime is unavailable")
             require(not any(r.get("environment_failure") for r in records),
                     "Build environment or dependency resolution is blocked; inspect local evidence")

@@ -48,6 +48,113 @@ def relative_path(value):
     return path
 
 
+QUALITY_KEYS = {"diff", "modules", "checks", "red", "cache_env", "require_all_java_versions", "jdk_homes"}
+CHECK_KEYS = {"name", "argv", "reports", "java", "uses", "output", "needs", "when"}
+RED_KEYS = {"argv", "reports", "java", "uses", "output", "failure_types", "exit_code"}
+REPLACED = {"reactor", "consumer", "java_versions", "consumer_java"}
+# What a RED command may be given from the task: the top folder of its test file, the test suite as the
+# report names it, the last part of that name, and the test file itself. All four are validated paths or names.
+PLACEHOLDERS = ("{module}", "{suite}", "{class}", "{test_file}")
+# A build tool a check can say it uses. The controller then looks for the program, records its version
+# and keeps the owner's personal settings for it out of the run.
+BUILD_TOOLS = {"maven": "mvn"}
+
+
+def strings(value):
+    return isinstance(value, list) and all(isinstance(item, str) and item for item in value)
+
+
+def plain(text):
+    """The text without the placeholders a RED command may use."""
+    for placeholder in PLACEHOLDERS:
+        text = text.replace(placeholder, "")
+    return text
+
+
+def check_command(name, item, placeholders=False):
+    """A program and its arguments as a list, never a shell line, with the options every command may have."""
+    argv = item.get("argv")
+    require(strings(argv) and argv and not argv[0].startswith("-"),
+            f"{name}: argv is a program and its arguments, as a list of strings")
+    require(not placeholders or not any(brace in plain(part) for part in argv for brace in "{}"),
+            f"{name}: argv may only use " + ", ".join(PLACEHOLDERS))
+    if "/" in argv[0]:
+        relative_path(argv[0])  # a script of the repository, never a path outside it
+    require("java" not in item or (type(item["java"]) is int and item["java"] >= 11), f"{name}: invalid java")
+    require(strings(item.get("uses", [])) and set(item.get("uses", [])) <= set(BUILD_TOOLS),
+            f"{name}: uses can name " + ", ".join(sorted(BUILD_TOOLS)))
+    require(strings(item.get("output", [])), f"{name}: output lists the texts the command must print")
+
+
+def report_files(name, value, placeholders=False):
+    """Where a command leaves its JUnit XML: files inside the repository, the last part may hold a *."""
+    require(isinstance(value, str) and value and "\\" not in value, f"{name}: invalid report path")
+    path = PurePosixPath(plain(value) if placeholders else value)
+    checked = PurePosixPath(value)
+    require(not checked.is_absolute() and str(checked) == value and not any(brace in str(path) for brace in "{}")
+            and all(part not in {".", "..", ".git"} and not set(part) & set("?[]") for part in checked.parts)
+            and not any("*" in part for part in checked.parts[:-1]), f"{name}: invalid report path {value!r}")
+
+
+def quality_checks(quality):
+    """The commands RED and GREEN run, as the project wrote them in [quality], held to a form the controller runs.
+
+    A check is a program with its arguments and the JUnit XML it must leave. What the program is, is the
+    project's decision, made in a file the policy hash covers; a task cannot add, change or skip a check.
+    java: the JDK the command runs on. needs: an earlier check whose build output this one uses; it starts when
+    that one passed, in the same folder. when = "production": only for a task that changes production code.
+    """
+    old = sorted(REPLACED & set(quality))
+    require(not old, f"Remove {', '.join(old)} from [quality]: the checks GREEN runs are listed in "
+                     "[[quality.checks]] and the RED command in [quality.red], each with its command, its JDK "
+                     "and its test reports.")
+    require(set(quality) <= QUALITY_KEYS, "Unsupported [quality] options: " + ", ".join(sorted(set(quality) - QUALITY_KEYS)))
+    checks, red = quality.get("checks"), quality.get("red")
+    require(isinstance(checks, list) and checks, "Configure at least one check in [[quality.checks]]")
+    seen = {}
+    for check in checks:
+        require(isinstance(check, dict) and {"name", "argv", "reports"} <= set(check) <= CHECK_KEYS,
+                "A check has name, argv and reports, and may have " + ", ".join(sorted(CHECK_KEYS - {"name", "argv", "reports"})))
+        name, reports = check["name"], check["reports"]
+        require(isinstance(name, str) and re.fullmatch(r"[A-Z][A-Z0-9]*(-[A-Z0-9]+)*", name) and name not in seen
+                and not name.startswith("DIFF") and not name.endswith(("-RED", "-BASELINE")),
+                f"Invalid or repeated check name: {name!r}")
+        check_command(name, check)
+        require(isinstance(reports, dict) and reports
+                and all(isinstance(label, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", label)
+                        for label in reports), f"{name}: reports names each group of test reports and where it is written")
+        for path in reports.values():
+            report_files(name, path)
+        require(check.get("when", "production") == "production", f'{name}: when can only be "production"')
+        if "needs" in check:
+            needed = seen.get(check["needs"])
+            require(needed is not None and "needs" not in needed and needed.get("java") == check.get("java"),
+                    f"{name}: needs names an earlier check that runs on the same JDK and needs no other check")
+        seen[name] = check
+    require(isinstance(red, dict) and {"argv", "reports"} <= set(red) <= RED_KEYS,
+            "[quality.red] has argv and reports, and may have " + ", ".join(sorted(RED_KEYS - {"argv", "reports"})))
+    check_command("red", red, placeholders=True)
+    report_files("red", red["reports"], placeholders=True)
+    require(strings(red.get("failure_types", [])) and type(red.get("exit_code", 1)) is int and red.get("exit_code", 1) > 0,
+            "red: failure_types lists the failure types that count, exit_code is the code a failed test run ends with")
+    modules = quality.get("modules", [])
+    require(strings(modules) and len(set(modules)) == len(modules)
+            and all(str(relative_path(module)) == module and "/" not in module for module in modules),
+            "Invalid module folders")
+    require(modules or not any("{module}" in part for part in [*red["argv"], red["reports"]]),
+            "red: {module} needs the module folders listed in modules")
+    require(re.fullmatch(r"[A-Z][A-Z0-9_]*", quality.get("cache_env", "X"))
+            and quality.get("cache_env") not in {"PATH", "HOME", "JAVA_HOME"}, "Invalid cache_env")
+    return checks
+
+
+def check_programs(quality):
+    """The programs the configured commands start by name: what doctor looks for on this machine."""
+    commands = [*quality["checks"], quality["red"]]
+    named = [item["argv"][0] for item in commands if "/" not in item["argv"][0]]
+    return list(dict.fromkeys(named + [BUILD_TOOLS[tool] for item in commands for tool in item.get("uses", [])]))
+
+
 def safe_path(root, name):
     current = root
     for part in relative_path(name).parts:
@@ -196,19 +303,14 @@ def load_config(path, *, include_local=True):
                     f"{name} must preserve cross-provider review independence")
     require(cfg["default_pipeline"] in cfg["pipelines"], "Unknown default pipeline")
     quality = cfg["quality"]
-    require(quality["reactor"] == ["mvn", "-B", "-ntp", "clean", "verify"]
-            and quality["diff"] == ["git", "diff", "--check"]
-            and quality["consumer"] == ["scripts/test-consumers.sh"],
-            "Quality commands must match the supported Maven and Git checks")
-    require(quality["modules"] and len(set(quality["modules"])) == len(quality["modules"])
-            and all(module == "." or str(relative_path(module)) == module for module in quality["modules"]),
-            "Invalid Maven module paths")
-    require(quality["java_versions"] and len(set(quality["java_versions"])) == len(quality["java_versions"])
-            and all(type(v) is int and v >= 11 for v in quality["java_versions"])
-            and quality["consumer_java"] in quality["java_versions"]
-            and type(quality["require_all_java_versions"]) is bool, "Invalid Java matrix")
-    require(all(str(v) in {"11", "21"} and isinstance(path, str) and Path(path).expanduser().is_absolute()
-                for v, path in quality.get("jdk_homes", {}).items()), "Local JDK homes must be absolute paths")
+    checks = quality_checks(quality)
+    require(quality.get("diff") == ["git", "diff", "--check"], "The whitespace check is git diff --check")
+    # The JDKs the commands name, in the order they first appear: what doctor looks for and GREEN runs on.
+    quality["java_versions"] = list(dict.fromkeys(item["java"] for item in [*checks, quality["red"]] if "java" in item))
+    require(type(quality.setdefault("require_all_java_versions", True)) is bool, "Invalid require_all_java_versions")
+    require(all(v in {str(major) for major in quality["java_versions"]} and isinstance(path, str)
+                and Path(path).expanduser().is_absolute() for v, path in quality.get("jdk_homes", {}).items()),
+            "Local JDK homes must be absolute paths, for the Java versions the checks name")
     workspace = cfg["workspace"]
     for path in workspace["files"] + [p.rstrip("/") for p in workspace["prefixes"]]:
         relative_path(path)
