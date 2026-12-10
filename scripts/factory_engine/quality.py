@@ -125,21 +125,26 @@ def red_command(task, rule):
 
 
 def required(check, task):
-    return "when" not in check or bool(task.get("consumer_required"))
+    # consumer_required is what the fact was called before the checks became configuration.
+    return "when" not in check or bool(task.get("production_changed", task.get("consumer_required")))
 
 
 def report_paths(directory, pattern):
-    """The files a report pattern names in the folder a command ran in, each held to that folder.
+    """The files a report pattern names in the folder a command ran in: (name from that folder, resolved path).
 
-    A link, or a folder on the way that leads out of the workspace, is refused: what is read as evidence and
-    what is removed before a run is then always a file the command itself could write."""
+    No part of the way from the folder to the file may be a link, wherever the link leads: a link inside the
+    workspace can name a source file or another check's report as easily as one that leads out of it. What
+    is read as evidence and what is removed before a run is then always a file the command itself wrote."""
     home = directory.resolve()
     found = []
     for path in sorted(directory.glob(pattern)):
-        require(not path.is_symlink() and path.resolve().is_relative_to(home),
-                f"Report {path.relative_to(directory).as_posix()} is a link or leads outside the workspace")
+        name, current = path.relative_to(directory), directory
+        for part in name.parts:
+            current = current / part
+            require(not current.is_symlink(), f"Report {name.as_posix()} is a link or is reached through one")
+        require(path.resolve().is_relative_to(home), f"Report {name.as_posix()} leads outside the workspace")
         if path.is_file():
-            found.append(path)
+            found.append((name.as_posix(), path.resolve()))
     return found
 
 
@@ -206,18 +211,17 @@ class Quality:
         Only files inside the workspace and inside a build folder are removed."""
         folders = self.cfg["quality"]["build_directories"]
         for pattern in patterns:
-            for path in report_paths(directory, pattern):
-                name = path.relative_to(directory).as_posix()
+            for name, path in report_paths(directory, pattern):
                 require(build_output(name, folders), f"Report {name} exists before its check ran, outside a build folder")
                 path.unlink()
 
     def collect(self, directory, pattern, evidence, name, seen=None):
         """The JUnit XML a command left where the project said it would, copied to the evidence and read."""
-        paths = report_paths(directory, pattern)
-        for source in paths:
-            # Two groups that name the same file would count its tests twice.
-            require(seen is None or source not in seen,
-                    f"{name}: {source.relative_to(directory).as_posix()} is counted by two groups of reports")
+        found = report_paths(directory, pattern)
+        paths = [path for _, path in found]
+        for shown, source in found:
+            # Two groups that name the same file would count its tests twice. Compared as resolved paths.
+            require(seen is None or source not in seen, f"{name}: {shown} is counted by two groups of reports")
             if seen is not None:
                 seen.add(source)
             atomic_write(evidence / name / source.name, redact(source.read_text()).encode())

@@ -194,7 +194,7 @@ class Runs(unittest.TestCase):
         cfg, run = self.quality(settings, writes, code, output)
         with patch("factory_engine.quality.run_process", side_effect=run), \
                 patch("factory_engine.quality.java_runtimes", return_value=runtimes or {}), redirect_stdout(StringIO()):
-            return Quality(cfg).green(task or {"consumer_required": True, "test_files": ["tests/test_a.py"]},
+            return Quality(cfg).green(task or {"production_changed": True, "test_files": ["tests/test_a.py"]},
                                       self.work / "candidate", self.work / "evidence", self.work / "before",
                                       {"src/a.py": "edited"})
 
@@ -319,11 +319,26 @@ class ReportIntegrityTest(Runs):
         def link_to_folder(argv):
             if argv[0] == "python3":
                 (self.work / "candidate/build").symlink_to(outside, target_is_directory=True)
-        for name, writes in (("the report is a link", link_to_file), ("its folder is a link", link_to_folder)):
+        inside = self.work / "candidate/src"
+        inside.mkdir()
+        (inside / "tests.xml").write_text(PASSED)  # a file of the task that happens to look like a report
+
+        def link_inside_to_file(argv):
+            if argv[0] == "python3":
+                (self.work / "candidate/build").mkdir(exist_ok=True)
+                (self.work / "candidate/build/tests.xml").symlink_to(inside / "tests.xml")
+
+        def link_inside_to_folder(argv):
+            if argv[0] == "python3":
+                (self.work / "candidate/build").symlink_to(inside, target_is_directory=True)
+        for name, writes in (("the report is a link out", link_to_file), ("its folder is a link out", link_to_folder),
+                             ("the report is a link to a source file", link_inside_to_file),
+                             ("its folder is a link to a source folder", link_inside_to_folder)):
             with self.subTest(name):
-                with self.assertRaisesRegex(Blocked, "is a link or leads outside the workspace"):
-                    self.green(python_project(), writes)
+                with self.assertRaisesRegex(Blocked, "is a link or is reached through one"):
+                    self.green({**python_project(), "build_directories": ["build", "src"]}, writes)
                 self.assertEqual((outside / "tests.xml").read_text(), PASSED, "the file outside is still there")
+                self.assertEqual((inside / "tests.xml").read_text(), PASSED, "and so is the file of the task")
                 for left in (self.work / "candidate/build/tests.xml", self.work / "candidate/build"):
                     if left.is_symlink():
                         left.unlink()
@@ -335,9 +350,20 @@ class ReportIntegrityTest(Runs):
         outside.write_text(PASSED)
         (self.work / "candidate/build").mkdir()
         (self.work / "candidate/build/tests.xml").symlink_to(outside)
-        with self.assertRaisesRegex(Blocked, "is a link or leads outside the workspace"):
+        with self.assertRaisesRegex(Blocked, "is a link or is reached through one"):
             self.green(python_project(), lambda argv: None)
         self.assertEqual((outside.read_text(), self.started[-1][0]), (PASSED, "git"), "no check started")
+
+    def test_a_task_recorded_before_the_rename_still_gets_its_production_checks(self):
+        settings = python_project()
+        settings["checks"].append({"name": "PACKAGED", "argv": ["python3", "-m", "build"], "when": "production",
+                                   "reports": {"package": "build/package.xml"}})
+        writes = lambda argv: {"build/tests.xml": PASSED, "build/package.xml": PASSED} if argv[0] == "python3" else None
+        for task, expected in (({"consumer_required": True}, ["TESTS", "PACKAGED"]), ({"consumer_required": False}, ["TESTS"]),
+                               ({"production_changed": True}, ["TESTS", "PACKAGED"]), ({}, ["TESTS"])):
+            with self.subTest(task):
+                records = self.green(settings, writes, task={**task, "test_files": []})
+                self.assertEqual([r["gate"] for r in records[1:]], expected)
 
     def test_a_file_two_groups_match_is_not_counted_twice(self):
         settings = python_project()
@@ -393,7 +419,7 @@ class BuildFolderTest(Runs):
             return run(argv, cwd, **options)
         with patch("factory_engine.quality.run_process", side_effect=watched), \
                 patch("factory_engine.quality.java_runtimes", return_value={}), redirect_stdout(StringIO()):
-            Quality(cfg).green({"consumer_required": True, "test_files": []}, self.work / "candidate",
+            Quality(cfg).green({"production_changed": True, "test_files": []}, self.work / "candidate",
                                self.work / "evidence", self.work / "before", {})
         self.assertEqual(seen, [(True, False)], "the lint ran in a copy that held no earlier build output")
 
@@ -442,7 +468,7 @@ class HttpktProfileTest(Runs):
         self.assertEqual(records["CONSUMERS"]["exit_code"], 0, "its exit code alone is not the evidence")
 
     def test_consumers_are_not_asked_for_when_no_production_code_changes(self):
-        records = self.run_green(task={"consumer_required": False, "test_files": [legacy.TEST_PATH]})
+        records = self.run_green(task={"production_changed": False, "test_files": [legacy.TEST_PATH]})
         self.assertEqual([r["gate"] for r in records], ["DIFF-1", "MAVEN-JAVA-21", "MAVEN-JAVA-11"])
 
     def test_a_missing_jdk_is_reported_as_missing_and_fails_green(self):
@@ -480,11 +506,29 @@ class EvidenceTest(unittest.TestCase):
 
 
 class SourceInBuildFolderTest(fast.FastFlow):
-    def test_a_task_whose_files_are_inside_a_build_folder_stops_before_a_check_runs(self):
-        # A check may write in a build folder and a copy leaves it out: nothing the task covers can live there.
-        settings = self.root / ".ai-factory/factory.toml"
-        settings.write_text(settings.read_text().replace('build_directories = ["target"]',
-                                                         'build_directories = ["target", "kotlin"]'))
+    """A check may write in a build folder, a copy leaves it out and its reports are removed there before a
+    run. So nothing a task reads or changes can live in one: that is refused before the scope is approved,
+    and again before a check runs for a scope that was approved under other settings."""
+
+    def settings(self, folders):
+        path = self.root / ".ai-factory/factory.toml"
+        path.write_text(path.read_text().replace('build_directories = ["target"]', f"build_directories = {folders}"))
+
+    def test_a_refinement_whose_files_are_inside_a_build_folder_is_refused(self):
+        self.settings('["target", "kotlin"]')
+        self.ok("new", "bug", "Keep path encoding stable")
+        passing, runs = self.gates.green, []
+        self.gates.green = lambda *arguments: runs.append(1) or passing(*arguments)
+        code, output = self.cli("refine", "F001")
+        self.assertEqual((code, runs), (1, []))
+        self.assertIn("is inside a folder listed in build_directories", output)
+
+    def test_a_source_file_outside_the_scope_but_inside_a_build_folder_stops_before_a_check_runs(self):
+        # Not a file of the task, so the refinement has nothing to refuse: the workspace itself holds it.
+        self.settings('["target", "generated"]')
+        extra = self.root / "httpkt-dsl/src/main/kotlin/generated/G.kt"
+        extra.parent.mkdir(parents=True)
+        extra.write_text("generated\n")
         self.registered()
         passing, runs = self.gates.green, []
         self.gates.green = lambda *arguments: runs.append(1) or passing(*arguments)

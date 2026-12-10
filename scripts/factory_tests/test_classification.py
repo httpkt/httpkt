@@ -356,7 +356,7 @@ class HttpktScopeTest(unittest.TestCase):
     def test_consumer_tests_hold_production_code_but_no_module_tests(self):
         production = ["consumer-tests/src/main/kotlin/Consumer.kt"]
         self.assertEqual(self.validate(scope(production=production))["implementation_files"], production)
-        self.refused("configured Maven module", tests=["consumer-tests/src/test/kotlin/ConsumerTest.kt"],
+        self.refused("configured module", tests=["consumer-tests/src/test/kotlin/ConsumerTest.kt"],
                      production=production)
 
     def test_unsafe_paths_are_refused_before_any_classification(self):
@@ -461,7 +461,7 @@ class RoutingTest(unittest.TestCase):
 
     def test_a_change_to_production_code_runs_the_consumer_checks_and_the_developer(self):
         flow = self.suite.approved_flow()
-        self.assertTrue(flow.task["consumer_required"])
+        self.assertTrue(flow.task["production_changed"])
         self.assertIn(("implement", "developer"), self.roles(flow))
         self.assertEqual(flow.pipeline, "standard")
 
@@ -470,7 +470,7 @@ class RoutingTest(unittest.TestCase):
                                            implementation_files=["README.md", "docs/usage.md"])
         (self.suite.root / "README.md").write_text("Old description\n")
         flow = self.suite.approved_flow()
-        self.assertFalse(flow.task["consumer_required"])
+        self.assertFalse(flow.task["production_changed"])
         self.assertIn(("implement", "documentation"), self.roles(flow))
         with redirect_stdout(StringIO()):
             flow.advance()

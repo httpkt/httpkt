@@ -24,7 +24,7 @@ def stage_verdicts(stage):
 
 
 def marker_in_message(line, marker):
-    """True when the marker sits inside a string literal, where an assertion message can carry it to Surefire."""
+    """True when the marker sits inside a string literal, where an assertion message can carry it to the test report."""
     return re.search(r'"[^"\n]*' + re.escape(marker) + r'[^"\n]*"', line) is not None
 
 
@@ -270,7 +270,7 @@ class Rules:
     def require_refinement(self, reason=None):
         # Changed requirements, evidence or rules: the old scope and risk must not be approved again.
         self.artifact(f"history/{json_sha(self.data)}.json", json.dumps(self.data, indent=2))
-        for key in ("test_files", "implementation_files", "verification", "consumer_required",
+        for key in ("test_files", "implementation_files", "verification", "production_changed", "consumer_required",
                     "red_marker", "red_suite", "red"):
             self.task.pop(key, None)
         for key in ("baseline", "task_hash", "policy_hash", "refinement", "plan", "final_review",
@@ -303,7 +303,7 @@ class Rules:
                     require(marker in contents, "Missing expected RED assertion marker")
                     require(all(marker_in_message(line, marker) for line in contents.splitlines() if marker in line),
                             f"Put {marker} in the assertion's failure message, not in a comment: "
-                            "the RED gate reads it from the Surefire failure message")
+                            "the RED check reads it from the failure message in the test report")
                 anchor = self.task.get("test_anchor")
                 if anchor and before:
                     line = anchor + "\n"

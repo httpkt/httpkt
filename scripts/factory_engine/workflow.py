@@ -167,7 +167,7 @@ class Workflow(Rules):
         tests = detail["test_files"]
         self.task.update(test_files=tests, implementation_files=detail["implementation_files"],
                          verification=detail["verification"],
-                         consumer_required=any(self.cfg["file_rules"].category(p) == "production"
+                         production_changed=any(self.cfg["file_rules"].category(p) == "production"
                                                for p in detail["implementation_files"]),
                          red_marker=f"[{self.task['id']} regression]")
         if detail["verification"] == "red":
@@ -591,7 +591,7 @@ class Workflow(Rules):
             if unchanged:
                 print(f"[FACTORY] {stage} · dropped {unchanged} edit hunk{'s' * (unchanged > 1)} that "
                       f"change{'s' * (unchanged == 1)} nothing", flush=True)
-            # An implementation writer may answer a Maven failure in the task's own tests without a change.
+            # An implementation writer may answer a failed check in the task's own tests without a change.
             hand_over = stage == "correct" and self.data.get("test_failures") and not payload["changes"]
             require(payload["changes"] or hand_over,
                     f"The writer proposed no file changes; its reasons are in {artifact['path']}. "
@@ -763,7 +763,7 @@ class Workflow(Rules):
 
     @staticmethod
     def failed_tests(records):
-        """The tests Maven saw fail, once each however many Java versions ran them."""
+        """The tests the checks saw fail, once each however many checks ran them."""
         tests = {}
         for record in records:
             for item in record.get("failure_details", []):
@@ -801,7 +801,7 @@ class Workflow(Rules):
                 f"{record['gate']} also fails without this task's changes: the approved source does not build "
                 "here, so no model was asked to correct the candidate.",
                 f"  First failure: {first}" if first else None,
-                f"  Maven said: {source.get('hint') or record.get('hint')}" if source.get("hint") or record.get("hint")
+                f"  The build said: {source.get('hint') or record.get('hint')}" if source.get("hint") or record.get("hint")
                 else None,
                 f"  Evidence: {self.shown(record['evidence'])}",
                 "  Fix the build environment, then resume the task as shown under Next: the build checks run "
@@ -1054,12 +1054,12 @@ class Workflow(Rules):
                 result = self.invoke("tests", "test_writer",
                                      self.task["test_files"], context, edited=bool(correcting))
             except Rejected as error:
-                self.retry_tests(f"The controller rejected the proposal before Maven ran: {error}")
+                self.retry_tests(f"The controller rejected the proposal before the tests ran: {error}")
                 return
             try:
                 self.apply(result, tests=True)
             except Blocked as error:
-                self.retry_tests(f"The controller rejected the proposal before Maven ran: {error}")
+                self.retry_tests(f"The controller rejected the proposal before the tests ran: {error}")
                 return
             if correcting and self.red_route():
                 self.state.move("RED_VERIFICATION", "Tests corrected by the test writer; they must fail again "
@@ -1083,7 +1083,7 @@ class Workflow(Rules):
                           and record["failures"] == record["errors"] == 0)
                 reason = ("Every test passed before the fix, so the new tests did not reproduce the behavior gap."
                           if no_gap else
-                          f"The Maven RED gate did not see the expected failure: {json.dumps({k: record.get(k) for k in ('exit_code', 'tests', 'failures', 'errors', 'failure_details')})}. "
+                          f"The RED check did not see the expected failure: {json.dumps({k: record.get(k) for k in ('exit_code', 'tests', 'failures', 'errors', 'failure_details')})}. "
                           f"Every new test must fail on an assertion in {self.task.get('red_suite')} whose failure "
                           f"message contains {self.task.get('red_marker')}; every existing test must pass.")
                 # A test that passes may mean there is no gap to fix: one more attempt, then the owner decides.
@@ -1108,8 +1108,8 @@ class Workflow(Rules):
                 context["A failing test may itself be wrong"] = (
                     "Never change production to satisfy an incorrect test: behavior the specification does not "
                     "change stays as it is. If a failure above is a defect in the test, return no changes and "
-                    "name that test and its Maven message in the report. The test then returns to the test "
-                    "writer, your production changes are kept, and Maven and the final review run again.")
+                    "name that test and its failure message in the report. The test then returns to the test "
+                    "writer, your production changes are kept, and the checks and the final review run again.")
             # A refused proposal was never applied, so it goes back with the reason instead of blocking the task.
             # The attempts are not stored: a resume replays the saved proposals and buys no new ones.
             attempts = 1 + self.cfg["factory"]["max_correction_iterations"]
@@ -1137,7 +1137,7 @@ class Workflow(Rules):
                         f"The implementation writer changed nothing and its report names none of the failing tests "
                         f"({names}). Read {result['artifact']['path']}. A resume replays this saved answer: "
                         "add --retry-agent to ask again.")
-                self.tests_back("Maven failed on these tests, and the implementation writer attributes the failure "
+                self.tests_back("The checks failed on these tests, and the implementation writer attributes the failure "
                                 f"to the tests.\n\n{correcting}\n\nThe implementation writer's finding:\n{report}",
                                 f"Correction {self.data['corrections']}/{self.cfg['factory']['max_correction_iterations']}: "
                                 f"the implementation writer points at a test defect ({names}); "
@@ -1156,7 +1156,7 @@ class Workflow(Rules):
             if records and all(r["passed"] for r in records):
                 self.data["verified_candidate"] = self.candidate_hash()
                 self.data["exported_diff"] = self.artifact("candidate.diff", self.diff_text())
-                self.state.move("FINAL_REVIEW", "Reactor, whitespace and required consumers passed")
+                self.state.move("FINAL_REVIEW", "Whitespace and every required check passed")
             else:
                 self.stop_when_the_source_fails(records)
                 self.correction(self.green_evidence(records), failing=self.failed_tests(records))

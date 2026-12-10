@@ -65,7 +65,7 @@ More:
   run-all               run the open tasks in order
   pause ID   cancel ID
 
-Every command takes --help. Model calls need your yes; Maven, Git and reports never call a model.
+Every command takes --help. Model calls need your yes; the build checks, Git and reports never call a model.
 """
 
 
@@ -333,7 +333,7 @@ def mirror(flow, screen, *, offer=False, always=False, announce=True):
 
     try:
         shown = worktree.sync(flow.root, flow.state.directory, flow.task["id"], flow.data["baseline"],
-                              flow.data["edits"])
+                              flow.data["edits"], flow.cfg["quality"]["build_directories"])
     except Exception as error:  # whatever it is, the view is not worth a stopped run
         detail = getattr(error, "stderr", None)
         known = isinstance(error, (FactoryError, OSError, subprocess.SubprocessError))
@@ -473,7 +473,7 @@ def retire_worktree(flow):
     if not place.exists():
         return
     try:
-        kept = worktree.remove(flow.root, flow.state.directory, key)
+        kept = worktree.remove(flow.root, flow.state.directory, key, flow.cfg["quality"]["build_directories"])
     except (FactoryError, OSError, subprocess.SubprocessError) as error:
         print(f"[FACTORY] IDE worktree · not removed: {error}", flush=True)
         return
@@ -679,7 +679,7 @@ def flow_for(root, cfg, task, state, args):
     subscription, claude = permissions(cfg, args)
     providers = Providers(cfg, subscription=subscription, claude=claude)
     providers.retry_agent = getattr(args, "retry_agent", False)
-    # Dependencies the consumer tests get from others stay here between tasks, in the ignored local area.
+    # Dependencies a check downloads stay here between tasks, in the ignored local area (cache_env).
     kept = root / cfg["factory"]["local_directory"] / "cache/consumers"
     return Workflow(root, cfg, task, state, providers, Quality(cfg, kept))
 
@@ -761,7 +761,7 @@ def worktree_command(flow, screen, args):
     key = flow.task["id"]
     try:
         if args.remove:
-            kept = worktree.remove(flow.root, flow.state.directory, key)
+            kept = worktree.remove(flow.root, flow.state.directory, key, flow.cfg["quality"]["build_directories"])
             if kept:
                 print("\n".join([f"Kept {worktree.location(flow.root, key)}.",
                                  "The factory did not write these, so it does not delete them:",

@@ -43,7 +43,7 @@ def relative_path(value):
     require(isinstance(value, str) and value and "\\" not in value, "Invalid repository path")
     path = PurePosixPath(value)
     require(not path.is_absolute() and str(path) == value
-            and all(part not in {".", "..", ".git", "target"} and not part.startswith(".env")
+            and all(part not in {".", "..", ".git"} and not part.startswith(".env")
                     for part in path.parts), f"Invalid repository path: {value!r}")
     return path
 
@@ -331,6 +331,9 @@ def load_config(path, *, include_local=True):
     workspace = cfg["workspace"]
     for path in workspace["files"] + [p.rstrip("/") for p in workspace["prefixes"]]:
         relative_path(path)
+        # A check may write in a build folder and a copy leaves it out: no source of a task can be there.
+        require(not build_output(path, quality["build_directories"]),
+                f"Workspace path is inside a folder listed in build_directories: {path}")
     require(all(p.endswith("/") for p in workspace["prefixes"]), "Workspace prefixes must end with /")
     # Read once here; factory.local.toml has no [classification], so personal settings never change scope.
     try:
@@ -455,7 +458,7 @@ TRANSITIONS = {
     "TEST_IMPLEMENTATION": {"RED_VERIFICATION", "IMPLEMENTATION", "GREEN_VERIFICATION"},
     # GREEN_VERIFICATION: tests corrected after a final review failed again; the implementation is kept.
     "RED_VERIFICATION": {"IMPLEMENTATION", "TEST_IMPLEMENTATION", "GREEN_VERIFICATION"},
-    # TEST_IMPLEMENTATION: on the GREEN-only route the implementation writer attributes a Maven failure to a test.
+    # TEST_IMPLEMENTATION: on the GREEN-only route the implementation writer attributes a failed check to a test.
     "IMPLEMENTATION": {"GREEN_VERIFICATION", "TEST_IMPLEMENTATION"},
     "GREEN_VERIFICATION": {"FINAL_REVIEW", "IMPLEMENTATION"},
     "FINAL_REVIEW": {"FINAL_APPROVAL_REQUIRED", "IMPLEMENTATION", "TEST_IMPLEMENTATION"},
