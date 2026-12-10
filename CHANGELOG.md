@@ -15,6 +15,14 @@ patch release (the last number) never changes a public signature.
   `List<String>`, in the order received: `response.headerValues("Link")`. The name is
   case-insensitive, like `header(name)`, and the list is empty when the header is absent.
   Values are returned as received, without splitting on commas.
+- **Response headers on `HttpStatusException`** in `httpkt-dsl`. Use `e.header("Retry-After")`
+  for the first value, `e.headerValues("Link")` for all values in the order received, or
+  `e.headers` for the full `HttpHeaders`. Names are case-insensitive. Exceptions from `bodyAs`,
+  `bodyAsOrNull`, `requireSuccess` and `toStatusException` carry the response headers.
+  Header values stay out of exception messages, `toString()` and Java serialization.
+  Exceptions created directly with a constructor have empty headers. Recompile callers built
+  against 1.2.0 or earlier to get headers from the inline `bodyAs` and `bodyAsOrNull`; until
+  then their exceptions have empty headers.
 
 ## 1.2.0 (2026-12-08)
 

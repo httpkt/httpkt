@@ -522,8 +522,14 @@ try {
 } catch (e: HttpStatusException) {
     // e.message: "HTTP status 422 for POST https://api.shop.example/orders"
     val error = e.bodyAs<ShopError>()
+    val retryAfter = e.header("Retry-After") // first value, case-insensitive, or null
+    val links = e.headerValues("Link")       // all values in received order
 }
 ```
+
+`e.headers`, `e.header(name)` and `e.headerValues(name)` give the headers of the response that
+caused the exception. They are empty for an exception you construct yourself, and header values
+never appear in `e.message` or `e.toString()`.
 
 String interpolation and `toString()` show the HTTP status together with the request's method,
 scheme, host, explicit port and raw path. After a followed redirect, they describe the final

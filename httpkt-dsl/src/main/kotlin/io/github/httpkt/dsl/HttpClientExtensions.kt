@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.jacksonTypeRef
 import java.net.URI
 import java.net.http.HttpClient
+import java.net.http.HttpHeaders
 import java.net.http.HttpResponse
 import java.time.Duration
 
@@ -189,6 +190,8 @@ private fun joinUrl(base: URI, path: URI): URI {
  * A response with a status outside `200..299`. [method] and [uri] name the request when the
  * exception comes from [bodyAs]. The message names the method, host and path, but never the
  * query string, the user info or the response [body], so it is safe to log; [uri] has the rest.
+ * [headers], [header] and [headerValues] give the response headers; their values never appear
+ * in the message or `toString()`.
  */
 class HttpStatusException @PublishedApi internal constructor(
     val status: Int,
@@ -198,9 +201,58 @@ class HttpStatusException @PublishedApi internal constructor(
     @PublishedApi internal val objectMapper: ObjectMapper,
 ) : RuntimeException(statusMessage(status, method, uri)) {
 
-    /** For your own code and tests. [bodyAs] then deserializes with the library's default mapper. */
+    /**
+     * For your own code and tests. [bodyAs] then deserializes with the library's default mapper,
+     * and [headers] is empty.
+     */
     constructor(status: Int, body: String, method: String? = null, uri: URI? = null) :
         this(status, body, method, uri, dslObjectMapper)
+
+    /**
+     * Used by the inline [HttpResponse.bodyAs] and by [toStatusException] to keep the response
+     * headers; not a supported entry point for Java callers. A `null` [responseHeaders] reads as
+     * empty headers.
+     */
+    @PublishedApi
+    internal constructor(
+        status: Int,
+        body: String,
+        method: String?,
+        uri: URI?,
+        objectMapper: ObjectMapper,
+        responseHeaders: HttpHeaders?,
+    ) : this(status, body, method, uri, objectMapper) {
+        storedHeaders = responseHeaders
+    }
+
+    // Kept out of Java serialization: HttpHeaders is not Serializable and its values may be
+    // sensitive. After deserialization it is null, which [headers] reads as empty.
+    @Transient
+    private var storedHeaders: HttpHeaders? = null
+
+    /**
+     * The headers of the response that caused this exception, for example `Retry-After`,
+     * `WWW-Authenticate` or `Link`. This is the response's own immutable `HttpHeaders`, not a
+     * copy; after a followed redirect it holds the final response's headers. Never `null`; empty
+     * for an exception built with a constructor or restored by Java deserialization, and for one
+     * thrown by an inline [HttpResponse.bodyAs] compiled against an earlier version until that
+     * caller is recompiled.
+     *
+     * Header values may be sensitive (`Set-Cookie`, tokens in custom headers). They are never part
+     * of the exception's message or `toString()` and are left out of Java serialization; do not
+     * log them wholesale either.
+     */
+    val headers: HttpHeaders
+        get() = storedHeaders ?: noHeaders
+
+    /** The first value of the response header [name] (case-insensitive), or `null` when it is absent. */
+    fun header(name: String): String? = headers.firstValue(name).orElse(null)
+
+    /**
+     * All values of the response header [name] (case-insensitive) in received order, or an empty
+     * list when it is absent. Values are returned as received, without splitting on commas.
+     */
+    fun headerValues(name: String): List<String> = headers.allValues(name)
 
     /**
      * The error [body] as [T], with the same rules as [HttpResponse.bodyAs]: `String` is the raw
@@ -210,6 +262,9 @@ class HttpStatusException @PublishedApi internal constructor(
      */
     inline fun <reified T> bodyAs(): T = convertBody(body, status, objectMapper)
 }
+
+/** The headers of an exception that was not built from a response. */
+private val noHeaders: HttpHeaders = HttpHeaders.of(emptyMap()) { _, _ -> true }
 
 private fun statusMessage(status: Int, method: String?, uri: URI?): String =
     if (method == null || uri == null) "HTTP status $status" else "HTTP status $status for $method ${uri.withoutSecrets()}"
@@ -253,7 +308,7 @@ inline fun <reified T> HttpResponse<String>.bodyAs(): T {
     val content = body().orEmpty()
     val objectMapper = objectMapper()
     if (status !in 200..299) {
-        throw HttpStatusException(status, content, request().method(), request().uri(), objectMapper)
+        throw HttpStatusException(status, content, request().method(), request().uri(), objectMapper, headers())
     }
     return convertBody(content, status, objectMapper)
 }
@@ -298,11 +353,11 @@ fun HttpResponse<*>.headerValues(name: String): List<String> = headers().allValu
 
 /**
  * The exception [bodyAs] would throw for this response, whatever its status. Use it when you
- * branch on the status yourself and want the same message, `method`, `uri` and error-body
- * handling as the library gives.
+ * branch on the status yourself and want the same message, `method`, `uri`, response headers and
+ * error-body handling as the library gives.
  */
 fun HttpResponse<String>.toStatusException(): HttpStatusException =
-    HttpStatusException(statusCode(), body().orEmpty(), request().method(), request().uri(), objectMapper())
+    HttpStatusException(statusCode(), body().orEmpty(), request().method(), request().uri(), objectMapper(), headers())
 
 /**
  * Like [bodyAs], but a `404` gives `null` instead of an [HttpStatusException], as does an empty

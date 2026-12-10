@@ -101,6 +101,13 @@ independent of each other.
   `HTTP status <n>` when constructed with only status and body; it never contains the query
   string, user info or response body. `HttpStatusException.bodyAs<T>()` and
   `HttpResponse.bodyAs<T>()` share `convertBody`.
+- `HttpStatusException.headers` (never `null`), `header(name)` and `headerValues(name)` expose the
+  response headers with the same semantics as the `HttpResponse<*>` helpers. They are stored in a
+  transient field and read as empty for exceptions built with a constructor or restored by Java
+  deserialization. Header values never appear in the message or `toString()`. Inline `bodyAs` and
+  `toStatusException` use the `@PublishedApi internal` 6-argument constructor (nullable headers);
+  the public 4-argument constructor and the `@PublishedApi internal` 5-argument constructor keep
+  their JVM signatures, and no public constructor takes headers.
 - `bodyAsOrNull<T>()` returns `null` for a `404` and otherwise behaves as `bodyAs<T?>()`.
 - `HttpResponse<*>.header(name)` returns the first value or `null`, and `HttpResponse<*>.headerValues(name)` returns
   all values in received order or an empty list (both case-insensitive); `HttpResponse<String>.toStatusException()`
