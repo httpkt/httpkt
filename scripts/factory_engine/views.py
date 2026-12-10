@@ -12,6 +12,7 @@ import subprocess
 from . import commit
 from .core import Blocked, FactoryError, INTERRUPTED, State, identity
 from .display import effort_text
+from .providers import effort_of
 from .metrics import benchmark, benchmark_lines
 from .timing import read_timing
 
@@ -157,7 +158,7 @@ def models(flow, roles):
         except (Blocked, KeyError):
             continue
         found.append({"role": role, "provider": model["provider"], "model": model["model"],
-                      "effort": model.get("effort")})
+                      "effort": effort_of(model)})
     return found
 
 

@@ -4,12 +4,16 @@ The real CLI runs here with fake agents and fake build checks. What is proved: w
 about pipelines, models and effort, and that security work in standard shows and runs its independent
 security reviews.
 """
+import re
+import tempfile
 import unittest
+from pathlib import Path
 
 import test_fast_flow as fast
 import test_presentation as presentation
-from factory_engine import onboarding
-from factory_engine.core import Blocked
+from factory_engine import onboarding, views
+from factory_engine.core import Blocked, load_config
+from factory_engine.providers import ADAPTERS, effort_of
 
 
 class ShownApartTest(fast.FastFlow):
@@ -33,6 +37,39 @@ class ShownApartTest(fast.FastFlow):
             self.assertNotIn(removed, pipelines)
         with self.assertRaisesRegex(Blocked, "Unknown pipeline: medium. There are: fast, standard"):
             self.cli("models", "--pipeline", "medium")
+
+    def test_a_role_that_names_no_effort_is_shown_with_what_its_provider_is_sent(self):
+        # Regression: a role moved to Claude without an effort was shown as "model preset" and run at high.
+        self.ok("new", "bug", "Keep path encoding stable")
+        cfg, flow = load_config(self.root / ".ai-factory/factory.toml"), self.flow()
+        with tempfile.TemporaryDirectory() as folder:
+            schema = Path(folder) / "schema.json"
+            schema.write_text("{}")
+            for provider, model, sent in (("claude", "claude-sonnet-5-5", "high"), ("codex", "gpt-6.2-sol", "high"),
+                                          ("gemini", "gemini-4-carbon-medium", None)):
+                with self.subTest(provider=provider):
+                    role = {"provider": provider, "model": model, "instructions": "agents/tester.md"}
+                    cfg["roles"]["test_writer"] = role
+                    shown = sent or "model preset"
+                    self.assertEqual(effort_of(role), sent)
+                    self.assertRegex("\n".join(onboarding.models_text(cfg, ["fast", "standard"])),
+                                     rf"test_writer\s+{provider}\s+{re.escape(model)}\s+{shown}\s+fast, standard\n")
+                    call = flow.call("tests", "test_writer", role)
+                    self.assertEqual(call["effort"], sent, "what the owner approves and what is recorded")
+                    self.assertIn(f"{provider}/{model} · " + (f"effort {sent}" if sent else "model preset"),
+                                  views.calls_text([call])[0])
+                    argv = ADAPTERS[provider].command("tool", [], role, schema)
+                    line = " ".join(argv)
+                    if provider == "codex":
+                        self.assertIn('model_reasoning_effort="high"', line)
+                    elif provider == "claude":
+                        self.assertEqual(argv[argv.index("--effort") + 1], "high")
+                    else:
+                        self.assertNotIn("--effort", argv, "nothing is sent, so nothing is claimed")
+                    # An effort the role names is shown and sent as it is, on every provider.
+                    named = {**role, "effort": "low"}
+                    self.assertEqual((effort_of(named), flow.call("tests", "test_writer", named)["effort"]), ("low", "low"))
+                    self.assertIn("low", " ".join(ADAPTERS[provider].command("tool", [], named, schema)))
 
     def test_status_config_and_doctor_name_effort_and_keep_it_apart_from_the_pipeline(self):
         self.ok("new", "bug", "Keep path encoding stable")

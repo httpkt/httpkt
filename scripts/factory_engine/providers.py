@@ -287,13 +287,15 @@ SCHEMA["required"] = list(SCHEMA["properties"])
 
 
 class CodexProvider:
+    default_effort = "high"  # what a role that names no effort is run at
+
     def command(self, executable, arguments, profile, schema):
         return [executable, *arguments, "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
                 "--sandbox", "read-only", "--model", profile["model"], "-c", 'forced_login_method="chatgpt"',
                 "-c", 'cli_auth_credentials_store="auto"', "-c", 'approval_policy="never"',
                 "-c", 'model_provider="openai"', "-c", 'web_search="disabled"',
                 "--disable", "fast_mode", "--disable", "ultrafast_mode",
-                "-c", f'model_reasoning_effort="{profile.get("effort", "high")}"',
+                "-c", f'model_reasoning_effort="{effort_of(profile, self)}"',
                 "--json", "--output-schema", str(schema), "-"]
 
     def prompt(self, text):
@@ -329,7 +331,7 @@ class CodexProvider:
         require_signed_in("codex", *self.sign_in(executable, cwd), "Codex requires the ChatGPT login mode")
         catalog = self.catalog(executable, cwd)
         require(model["model"] in catalog, f"Codex model unavailable in catalog: {model['model']}")
-        require(model.get("effort", "high") in catalog[model["model"]], "Codex reasoning effort is unsupported")
+        require(effort_of(model, self) in catalog[model["model"]], "Codex reasoning effort is unsupported")
         return "ChatGPT mode; model and effort in bundled catalog"
 
     def catalog(self, executable, cwd):
@@ -340,6 +342,8 @@ class CodexProvider:
 
 
 class ClaudeProvider:
+    default_effort = "high"  # what a role that names no effort is run at
+
     settings = {
         "forceLoginMethod": "claudeai", "fastMode": False, "alwaysThinkingEnabled": True,
         "disableAllHooks": True, "disableClaudeAiConnectors": True, "autoMemoryEnabled": False,
@@ -350,7 +354,7 @@ class ClaudeProvider:
                 "--disable-slash-commands", "--no-chrome", "--permission-mode", "plan",
                 "--permission-prompts", "none", "--tools", "Read,Grep,Glob",
                 "--settings", json.dumps(self.settings), "--model", profile["model"], "--effort",
-                profile.get("effort", "high"), "--output-format", "stream-json", "--verbose", "--json-schema", schema.read_text()]
+                effort_of(profile, self), "--output-format", "stream-json", "--verbose", "--json-schema", schema.read_text()]
 
     def prompt(self, text):
         return text
@@ -387,6 +391,8 @@ class ClaudeProvider:
 
 
 class AntigravityProvider:
+    default_effort = None  # agy is sent an effort only when the role names one: the model name carries the level
+
     settings = {
         "modelProvider": "", "gcp": {}, "useG1Credits": False, "allowNonWorkspaceAccess": False,
         "agentMode": "plan", "toolPermission": "request-review", "enableTerminalSandbox": True,
@@ -454,6 +460,14 @@ class AntigravityProvider:
 ADAPTERS = {"codex": CodexProvider(), "claude": ClaudeProvider(), "gemini": AntigravityProvider()}
 
 
+def effort_of(profile, adapter=None):
+    """The effort a call with this role profile is sent with: the role's own, else the one its provider's
+    adapter falls back to. None where the provider is sent none and the model name carries the level.
+    Everything that shows an effort to the owner asks here, so the screen says what the command line sends."""
+    adapter = adapter or ADAPTERS.get(profile.get("provider"))
+    return profile.get("effort") or getattr(adapter, "default_effort", None)
+
+
 def executable_for(provider):
     executable = shutil.which(provider["executable"])
     require(executable is not None, f"Executable not found: {provider['executable']}")
@@ -507,7 +521,8 @@ class Providers:
         executable = executable_for(spec)
         adapter = ADAPTERS[provider]
         label = f"{provider.upper()}/{role}"
-        print(f"[{label}] {model['model']} · effort {model.get('effort', 'model preset')} · starting", flush=True)
+        effort = effort_of(model, adapter)
+        print(f"[{label}] {model['model']} · {'effort ' + effort if effort else 'model preset'} · starting", flush=True)
         print(f"[{label}] {detail}", flush=True)
         argv = adapter.command(executable, spec["arguments"], model, schema)
         settings = self.cfg["factory"]

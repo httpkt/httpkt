@@ -17,7 +17,7 @@ from .core import (STAGE_ROLES, Blocked, FactoryError, assigned_role, atomic_wri
                    independent_reviewers, load_config, profile, require, safe_path)
 from .display import PURPOSE, TOOLS, VIEWERS, find_tool, install_hint, settings
 from .providers import (ADAPTERS, CATALOG, INVALID_MODE, NAMES, SIGN_IN_REQUIRED, SIGNED_IN, UNVERIFIED,
-                        credential_names, executable_for, metadata, sign_in_environment, sign_in_status)
+                        credential_names, executable_for, metadata, sign_in_environment, sign_in_status, effort_of)
 from .core import check_programs
 from .quality import java_runtimes
 
@@ -316,7 +316,7 @@ def models_text(cfg, names):
             when = pipeline_roles(cfg["pipelines"][name])
             if role in when:
                 item = profile(cfg, assigned_role(cfg, name, role))
-                used.setdefault((role, item["provider"], item["model"], item.get("effort") or "model preset"),
+                used.setdefault((role, item["provider"], item["model"], effort_of(item) or "model preset"),
                                 []).append((name, when[role]))
     table = [("role", "provider", "model", "effort", "used in")]
     for row, where in used.items():
@@ -370,11 +370,6 @@ def local_configuration(cfg, usable):
     return "\n".join([*LOCAL_HEADER, *lines]) + "\n", reduced
 
 
-# These providers run a role that names no effort at high. A role that setup moves to one of them
-# therefore says its effort in the file: its own, or medium when its old provider had none to name.
-EFFORT_PROVIDERS = ("codex", "claude")
-
-
 def local_sections(cfg, usable):
     """The lines local_configuration adds below its header, and the pipelines with reduced independence."""
     target = usable[0]
@@ -385,7 +380,9 @@ def local_sections(cfg, usable):
     moved = [role for role, item in cfg["roles"].items() if item["provider"] not in usable]
     for role in moved:
         lines += ["", f"[roles.{role}]", f'provider = "{target}"', f'model = "{model}"']
-        if target in EFFORT_PROVIDERS:
+        if ADAPTERS[target].default_effort:
+            # This provider runs a role that names no effort at its own default, which is high. A moved role
+            # therefore says its effort in the file: its own, or medium when its old provider had none to name.
             lines.append(f'effort = "{cfg["roles"][role].get("effort", "medium")}"')
     reduced = []
     for name, pipeline in cfg["pipelines"].items():

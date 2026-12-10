@@ -16,7 +16,7 @@ from .display import effort_text
 from .metrics import engine_identity
 from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
                      planned_instead, risk_source, validate_edit_changes, validate_refinement)
-from .providers import ProcessFailure, SCHEMA, failure_kind, redact
+from .providers import ProcessFailure, SCHEMA, effort_of, failure_kind, redact
 from .core import build_output
 from .quality import Quality, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
@@ -182,7 +182,7 @@ class Workflow(Rules):
         """One model call as the owner is shown it before it runs."""
         model = model or self.model_for(role)
         return {"stage": stage, "role": assigned_role(self.cfg, self.pipeline, role), "provider": model["provider"],
-                "model": model["model"], "effort": model.get("effort"), "purpose": PURPOSE.get(stage, stage)}
+                "model": model["model"], "effort": effort_of(model), "purpose": PURPOSE.get(stage, stage)}
 
     def implementation_role(self):
         """The documentation writer when the approved scope is documentation only, else the developer."""
@@ -500,10 +500,10 @@ class Workflow(Rules):
         signature = tree_signature(work)
         start, timer = now(), time.monotonic()
         print(f"[MODEL] {self.task['id']} · {stage} · {assigned} · {model['provider']}/{model['model']} "
-              f"· {effort_text(model.get('effort'))} · {PURPOSE.get(stage, stage)}"
+              f"· {effort_text(effort_of(model))} · {PURPOSE.get(stage, stage)}"
               + (f" · {len(prompt.encode())} B" if self.verbose else ""), flush=True)
         record = {"stage": stage, "role": assigned, "slot": role, "provider": model["provider"], "requested_model": model["model"],
-                  "effort": model.get("effort"), "started_at": start, "artifact_directory": label,
+                  "effort": effort_of(model), "started_at": start, "artifact_directory": label,
                   "binding": binding, "prompt_bytes": len(prompt.encode()), "engine": engine_identity()}
         # Recorded before the call starts and replaced when it returns. A process killed while the model works
         # has still used the call: this record is what then counts it against --max-calls and shows it.
