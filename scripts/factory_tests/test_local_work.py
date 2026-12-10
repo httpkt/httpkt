@@ -25,6 +25,7 @@ PASSED = '<testsuite name="pkg.T" tests="2" failures="0" errors="0" skipped="0"/
 FAILED = ('<testsuite name="pkg.T" tests="2" failures="1" errors="0" skipped="0"><testcase name="kept"/>'
           '<testcase name="redaction"><failure type="org.opentest4j.AssertionFailedError" '
           'message="[F001 regression] expected: &lt;a&gt; but was: &lt;b&gt;">trace</failure></testcase></testsuite>')
+REACTOR = legacy.CFG["quality"]["checks"][0]["argv"]  # the build every Java version runs
 REJECTION = "Kotlin 1.9.25 rejected the published 1.1.0 Kotlin metadata as expected."
 
 
@@ -48,7 +49,7 @@ class Checks(unittest.TestCase):
             if "-version" not in argv:
                 self.during(argv, Path(cwd), options)
             if argv[0] == "mvn" and "-version" not in argv:
-                for module in self.cfg["quality"]["modules"]:
+                for module in self.cfg["quality"].get("modules", []):
                     reports = Path(cwd) / module / "target/surefire-reports"
                     reports.mkdir(parents=True, exist_ok=True)
                     (reports / "TEST-suite.xml").write_text(xml)
@@ -85,8 +86,8 @@ class Checks(unittest.TestCase):
                              self.work / "before", {legacy.PROD_PATH: "edited"})
 
     def red(self, quality):
-        task = {"red": ["mvn", "-B", "-ntp", "-pl", "httpkt-dsl", "clean", "test", "-Dtest=T"],
-                "red_suite": "pkg.T", "red_marker": "[F001 regression]"}
+        task = {"test_files": ["httpkt-dsl/src/test/kotlin/pkg/T.kt"], "red_suite": "pkg.T",
+                "red_marker": "[F001 regression]"}
         return quality.red(task, self.work / "candidate", self.work / "evidence")
 
 
@@ -111,7 +112,7 @@ class BuildChecksTest(Checks):
     def test_a_failed_build_is_not_repeated_on_the_next_java_version(self):
         # The candidate goes back as it is, so the second build could only cost time.
         records = self.checks(self.green, FAILED, 1)
-        builds = [argv for argv in self.started if argv == self.cfg["quality"]["reactor"]]
+        builds = [argv for argv in self.started if argv == REACTOR]
         self.assertEqual(len(builds), 1, "Java 11 did not build after Java 21 failed")
         later = next(r for r in records if r["gate"] == "MAVEN-JAVA-11")
         self.assertEqual((later["passed"], later["reason"]), (False, "MAVEN-JAVA-21 failed first"))
@@ -154,7 +155,7 @@ class BaselineTest(Checks):
         seen = []
         self.during = lambda argv, cwd, options: seen.append(
             (cwd, (cwd / "pom.xml").read_text(), (cwd / "httpkt-dsl/target/stale.txt").exists(),
-             options["env"]["JAVA_HOME"])) if argv == self.cfg["quality"]["reactor"] else None
+             options["env"]["JAVA_HOME"])) if argv == REACTOR else None
         task = {"consumer_required": True, "test_files": [legacy.TEST_PATH]}
         records = self.checks(lambda quality: quality.green(task, self.work / "candidate", self.work / "evidence",
                                                             before, {legacy.PROD_PATH: "edited"}), self.ERROR, 1)
@@ -182,7 +183,7 @@ class SideBySideTest(Checks):
     def kind(self, argv, options):
         if argv[0].endswith("test-consumers.sh"):
             return "consumers"
-        return "java-" + Path(options["env"]["JAVA_HOME"]).name if argv == self.cfg["quality"]["reactor"] else None
+        return "java-" + Path(options["env"]["JAVA_HOME"]).name if argv == REACTOR else None
 
     def test_the_consumer_tests_and_java_11_run_at_the_same_time_in_separate_directories(self):
         together = threading.Barrier(2, timeout=5)  # broken unless both are running at once
@@ -294,9 +295,9 @@ class FailedBuildTest(presentation.Presentation):
         self.assertIn("pkg.T", attempts[0], "the correction gets the failing test from the parsed report, not from a model")
         self.assertNotIn("A required Java runtime is unavailable", output, "a check that was not run is not a missing tool")
         for gate, reason in (("MAVEN-JAVA-11", "MAVEN-JAVA-21 failed first"), ("CONSUMERS", "MAVEN-JAVA-21 did not pass")):
-            self.assertIn(f"[MAVEN] {gate} · not run · {reason}", output)
+            self.assertIn(f"[CHECK] {gate} · not run · {reason}", output)
             self.assertNotIn(f"{gate} · failed", output)
-        self.assertIn("[MAVEN] MAVEN-JAVA-21 · failed · 2 tests", output)
+        self.assertIn("[CHECK] MAVEN-JAVA-21 · failed · 2 tests", output)
         self.assertIn("Quality checks failed: MAVEN-JAVA-21. Not run: MAVEN-JAVA-11 (MAVEN-JAVA-21 failed first), "
                       "CONSUMERS (MAVEN-JAVA-21 did not pass).", attempts[0], "and the writer is told the same")
         report = self.cli("report", "F001")[1]

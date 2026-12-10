@@ -25,11 +25,12 @@ from factory_engine.providers import (CATALOG, INVALID_MODE, SIGN_IN_REQUIRED, S
                                      AgentResult, AntigravityProvider, ClaudeProvider, CodexProvider,
                                      ProcessFailure, ProcessResult, Providers, SCHEMA, environment,
                                      failure_kind, redact, run_process)
-from factory_engine.quality import Quality, expected_red, passed, surefire
+from factory_engine.quality import Quality, expected_red, junit, passed
 from factory_engine.workflow import LimitReached, Workflow, validate_result
 
 
 CFG = load_config(ROOT / ".ai-factory/factory.toml", include_local=False)
+RED = CFG["quality"]["red"]  # what counts as an expected failure in this project
 TEST_PATH = "httpkt-dsl/src/test/kotlin/T.kt"
 PROD_PATH = "httpkt-dsl/src/main/kotlin/P.kt"
 OLD_TEST = "class T {\n    companion object {\n    }\n}\n"
@@ -414,13 +415,13 @@ class VerificationTest(unittest.TestCase):
             path.write_text('<testsuite name="pkg.T" tests="2" failures="1" errors="0" skipped="0">'
                             '<testcase name="existing"/><testcase name="new"><failure '
                             'type="org.opentest4j.AssertionFailedError" message="[F001 regression] expected"/></testcase></testsuite>')
-            counts, failures = surefire([path])
+            counts, failures = junit([path])
         process = ProcessResult([], 1, 0, "There are test failures\nBUILD FAILURE", "")
-        self.assertTrue(expected_red(process, counts, failures, task))
-        self.assertFalse(expected_red(ProcessResult([], 1, 0, "Compilation failure", ""), counts, failures, task))
-        self.assertFalse(expected_red(process, {**counts, "errors": 1}, failures, task))
-        self.assertFalse(expected_red(process, counts, [{**failures[0], "message": "unrelated"}], task))
-        self.assertFalse(expected_red(ProcessResult([], 0, 0, process.stdout, ""), counts, failures, task))
+        self.assertTrue(expected_red(process, counts, failures, task, RED))
+        self.assertFalse(expected_red(ProcessResult([], 1, 0, "Compilation failure", ""), counts, failures, task, RED))
+        self.assertFalse(expected_red(process, {**counts, "errors": 1}, failures, task, RED))
+        self.assertFalse(expected_red(process, counts, [{**failures[0], "message": "unrelated"}], task, RED))
+        self.assertFalse(expected_red(ProcessResult([], 0, 0, process.stdout, ""), counts, failures, task, RED))
         self.assertFalse(passed(ProcessResult([], 0, 0, "", ""), dict(tests=0, failures=0, errors=0, skipped=0)))
 
     def test_green_gate_packs_before_consumers_and_reports_missing_java(self):
@@ -433,7 +434,7 @@ class VerificationTest(unittest.TestCase):
             path.mkdir(parents=True, exist_ok=True)
             (path / "TEST-T.xml").write_text(xml)
 
-        def fake_process(argv, cwd, evidence, name, runtime=None):
+        def fake_process(argv, cwd, evidence, name, runtime=None, uses=()):
             calls.append(name)
             message = ""
             if name == "MAVEN-JAVA-21":
@@ -454,7 +455,7 @@ class VerificationTest(unittest.TestCase):
         self.assertEqual(calls, ["DIFF-1", "MAVEN-JAVA-21", "CONSUMERS"])
         self.assertEqual([(gate["gate"], gate["passed"]) for gate in findings],
                          [("DIFF-1", True), ("MAVEN-JAVA-21", True), ("CONSUMERS", True), ("MAVEN-JAVA-11", False)])
-        self.assertEqual(findings[2]["modes"]["legacy-abi"]["tests"], 3)
+        self.assertEqual(findings[2]["reports"]["legacy-abi"]["tests"], 3)
 
     def test_green_gate_records_which_tests_failed(self):
         # Live regression: F002's developer was told "148 tests, 1 failure" and had to find the test by reading.
@@ -465,7 +466,7 @@ class VerificationTest(unittest.TestCase):
                   'message="expected: &lt;a&gt; but was: &lt;b&gt;">trace</failure></testcase></testsuite>')
         passed = '<testsuite name="pkg.U" tests="1" failures="0" errors="0" skipped="0"/>'
 
-        def fake_process(argv, cwd, evidence, name, runtime=None):
+        def fake_process(argv, cwd, evidence, name, runtime=None, uses=()):
             if name == "MAVEN-JAVA-21":
                 for module, xml in zip(config["quality"]["modules"], (failed, passed)):
                     path = cwd / module / "target/surefire-reports"

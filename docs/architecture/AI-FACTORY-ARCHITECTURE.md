@@ -24,7 +24,7 @@ There are two pipelines, `fast` and `standard`. A pipeline is only the steps a t
 | `rules.py` | Policy hash, drift detection, approval bindings, validation of agent results | yes |
 | `intake.py` | Task registration, the canonical specification, validation of refinements and scoped edits | yes |
 | `providers.py` | Command construction for the official CLIs, environment filtering, redaction, subscription checks | yes |
-| `quality.py` | RED and GREEN checks through Maven and Surefire, the packaged consumer tests | yes |
+| `quality.py` | Runs the RED command and the GREEN checks the project configured in `[quality]`, and reads their JUnit XML | yes |
 | `classification.py` | Which files are production code, tests and documentation, from `[classification]` in `factory.toml` | yes |
 | `workflow.py` | Stage sequencing, prompts, model selection, reuse of saved results, bounded RED correction | no |
 | `views.py` | Status, the next command, approval summaries and the report, built from saved state | no |
@@ -50,7 +50,7 @@ The approval text is built from the binding that is stored. If the source no lon
 
 Agents read a snapshot that omits Git metadata and ignored private state. A context manifest records relevant paths and fingerprints once, and agents must justify further targeted reads. Writer results contain exact anchors and short replacements. The controller rejects ambiguous hunks and edits outside the approved scope.
 
-RED requires an actual marked Surefire assertion failure in the new tests. If the tests fail for another reason, the test writer gets a bounded number of corrections. GREEN runs the reactor on Java 21 and Java 11, the packaged Kotlin consumers, and a whitespace check on every changed file. All of it is local work: Maven, Git and one shell script, and no model call.
+RED requires an actual marked assertion failure in the new tests, read from JUnit XML. If the tests fail for another reason, the test writer gets a bounded number of corrections. GREEN runs the checks listed in `[[quality.checks]]` and a whitespace check on every changed file. The controller has no build tool built in: each check is a program with its arguments, the reports it must leave and, where it needs one, its JDK. For httpkt that is the reactor on Java 21 and Java 11 and the packaged Kotlin consumers, which need the jars the Java 21 build made and run while Java 11 builds a copy. A group of reports without one run test never passes. All of it is local work and no model call.
 
 The consumer tests need the jars their own JDK has just built, and the next build would clean those away. So Java 11 builds a copy of the candidate while the consumer tests run, and that copy is held to the same two rules as the candidate's workspace: no source file changed, nothing written outside build output. A build that fails is not repeated on the next Java version. That version is recorded as not run with the reason, and the candidate goes back for correction on the evidence of the build that failed. Every check runs again on the corrected candidate.
 
@@ -66,7 +66,7 @@ No model call starts without an answer from the owner that named it. `new` at a 
 
 A call is recorded in its `result.json` before it starts, marked unfinished, and the record is replaced when the call returns. `--max-calls` counts these records. A process killed while a model works therefore leaves a call that still counts and that the report shows as interrupted; the next `run` or `resume` says so, because the controller cannot tell whether the provider finished it.
 
-Progress lines say what kind of work they report: `[MODEL]` for a model call, with role, provider, model and purpose before it and verdict, seconds, changed files and the report path after it; `[MAVEN]` for Maven and the consumer script; `[FACTORY]` for everything else the controller does. The result line is built from the saved answer. Building, testing, parsing reports, Git, status, reports and cleanup call no model, and `test_local_work.py` holds them to that.
+Progress lines say what kind of work they report: `[MODEL]` for a model call, with role, provider, model and purpose before it and verdict, seconds, changed files and the report path after it; `[CHECK]` for a configured build check; `[FACTORY]` for everything else the controller does. The result line is built from the saved answer. Building, testing, parsing reports, Git, status, reports and cleanup call no model, and `test_local_work.py` holds them to that.
 
 ## Providers
 

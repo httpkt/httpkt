@@ -18,6 +18,7 @@ from .core import (STAGE_ROLES, Blocked, FactoryError, assigned_role, atomic_wri
 from .display import PURPOSE, TOOLS, VIEWERS, find_tool, install_hint, settings
 from .providers import (ADAPTERS, CATALOG, INVALID_MODE, NAMES, SIGN_IN_REQUIRED, SIGNED_IN, UNVERIFIED,
                         credential_names, executable_for, metadata, sign_in_environment, sign_in_status)
+from .core import check_programs
 from .quality import java_runtimes
 
 
@@ -26,6 +27,7 @@ EXPECTED_FLAGS = {
     "claude": ["--restricted", "--tools", "--strict-mcp-config", "--json-schema", "--effort", "--permission-prompts"],
     "gemini": ["--sandbox", "--input-format", "--output-format", "--settings", "--json-schema", "--model"],
 }
+INSTALL = {"mvn": "install Maven"}  # what to do about a missing program a check starts
 MINIMUM = {"codex": (0, 173, 0), "claude": (2, 1, 321), "gemini": (1, 5, 23)}
 LOCAL_FILE = ".ai-factory/factory.local.toml"
 EXAMPLE_FILE = ".ai-factory/factory.local.example.toml"
@@ -148,7 +150,8 @@ def survey(root, cfg, which=shutil.which, *, auth=False):
         "python": sys.version.split()[0],
         "required": {name: which(name) for name in ("git",)},
         "providers": providers,
-        "build": {"mvn": which("mvn"),
+        # The programs the configured checks start by name, and the JDKs they name.
+        "build": {**{name: which(name) for name in check_programs(cfg["quality"])},
                   "java": {str(v): (runtimes[v][1] if v in runtimes else None) for v in required}},
         "recommended": {**{name: find_tool(name, which) for name in TOOLS}, "rg": which("rg")},
         "install_hint": install_hint([name for name in TOOLS if not find_tool(name, which)], which),
@@ -175,7 +178,7 @@ def check_sign_in(root, name, item):
 
 
 def healthy(found):
-    return bool(found["required"]["git"] and found["build"]["mvn"]
+    return bool(found["required"]["git"] and all(path for name, path in found["build"].items() if name != "java")
                 and any(item["ok"] for item in found["providers"].values()))
 
 
@@ -238,8 +241,9 @@ def doctor_text(root, found, next_step=True):
     working = [name for name, item in found["providers"].items() if item["ok"]]
     if working and len(working) < len(found["providers"]):
         lines.append("  Not every provider is installed. `./factory setup` moves their roles to one you have.")
-    lines += ["", "Build checks (needed for RED and GREEN)",
-              line("mvn", found["build"]["mvn"], "install Maven")]
+    lines += ["", "Build checks (needed for RED and GREEN)"]
+    lines += [line(name, path, INSTALL.get(name, f"install {name}; a configured check starts it"))
+              for name, path in found["build"].items() if name != "java"]
     lines += [line(f"java {version}", detail, "install this JDK; a candidate cannot complete without it")
               for version, detail in found["build"]["java"].items()]
     lines += ["", "Recommended (the factory works without them, output is then plain text)"]
