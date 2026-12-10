@@ -130,6 +130,7 @@ def model_confirm(text, kind, count=1):
 AUTO_EXTRA_CALLS = 2  # one correction and the review of it: what --auto adds to the planned calls by default
 AUTO_STOPS = ("Stops for a person at: a specification that is not ready, risk security or deep, a changed source, "
               "a blocked build, a review that does not end in APPROVED, and any model call beyond that number.")
+PERSON_RISKS = {"security", "deep"}  # an automatic run never approves a task of these risks: a person does
 
 
 AUTO_HELP = ("answer the approvals for this one command and end in a local commit on factory/ID; nothing is "
@@ -157,6 +158,7 @@ class Auto:
     """
     typed: str                 # the command as the owner typed it
     limit: int | None = None   # --max-calls: the most model calls the task may have used when this command ends
+    person: bool = False       # the owner sits at this command's terminal and interactive use is on
 
     def __post_init__(self):
         self.asked = self.limit  # what the owner typed; the limit itself is set later when none was typed
@@ -179,12 +181,21 @@ class Auto:
                   f"({ahead} made or planned, {AUTO_EXTRA_CALLS} more for a correction and its review)", flush=True)
         return ahead + extra <= self.limit
 
-    def refusal(self, flow, label, calls, offer):
-        """Why this approval is left to a person, or None when the automatic run may give it."""
+    def asks(self, flow):
+        """The risk of this task when its approvals are asked of the owner at this terminal, else None.
+
+        Auto never approves such a task. With the owner there, the question is put where they sit instead of
+        ending the command and naming `approve`: the answer is theirs, and is stored as theirs."""
+        risk = (flow.data.get("refinement") or {}).get("risk")
+        return risk if self.person and risk in PERSON_RISKS else None
+
+    def refusal(self, flow, label, calls, offer, asked=False):
+        """Why this approval is left to a person, or None when the automatic run may give it.
+        asked: the owner answers this one at the terminal, so the risk is no reason to stop. The others are."""
         risk = (flow.data.get("refinement") or {}).get("risk")
         if label == "new source baseline":
             return "the source, the specification or the factory rules changed since the last approval"
-        if risk in {"security", "deep"}:
+        if risk in PERSON_RISKS and not asked:
             return f"the task's risk is {risk}, which a person approves"
         if calls is not None and not self.within(flow, planned=calls):
             return (f"the task would use {calls_ahead(flow, calls)} model calls, more than the {self.limit} "
@@ -493,6 +504,7 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
     """
     def approve(name):
         asked, wanted, planned, refused = [], [], [], []
+        risk = auto.asks(flow) if auto else None  # set: this approval is the owner's own, asked here
 
         def confirm(label, binding):
             asked.append(label)
@@ -511,22 +523,27 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                       "run the command again.", flush=True)
                 return False
             if auto:
+                refused[:] = [reason for reason in [auto.refusal(flow, label, calls, offer, asked=bool(risk))] if reason]
+            if auto and risk and not refused:
+                print(f"\n[FACTORY] Automatic run · the task's risk is {risk}, which a person approves. "
+                      "You are asked here; nothing is approved without your answer.", flush=True)
+                answer = terminal_confirm(label, binding, summary or None, commit=offer)
+            elif auto:
                 print("\n" + (summary or f"Approve {label} for this exact identity?\n{json.dumps(binding, indent=2)}"),
                       flush=True)
-                refused[:] = [reason for reason in [auto.refusal(flow, label, calls, offer)] if reason]
                 answer = False if refused else "commit"
             else:
                 answer = terminal_confirm(label, binding, summary or None, commit=offer)
             wanted[:] = [bool(offer) and answer == "commit"]
             return answer
 
-        done = flow.approve(name, confirm, **({"actor": auto.actor} if auto else {}))
+        done = flow.approve(name, confirm, **({"actor": auto.actor} if auto and not risk else {}))
         if done and name == "baseline" and asked:
             # The model calls that were shown are the ones approved. Shown none: every call asks first.
             flow.grant(planned[0] if planned else [])
         if done:
             print("\n" + views.approved_text(flow, asked[-1] if asked else name)
-                  + (f" Automatically, by {auto.typed}" if auto else ""), flush=True)
+                  + (f" Automatically, by {auto.typed}" if auto and not risk else ""), flush=True)
             if wanted == [True]:
                 print(flush=True)
                 commit_command(flow, approved=True)
@@ -545,7 +562,7 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             return False
         return approve("plan")
     if stage == "FINAL_APPROVAL_REQUIRED":
-        if not auto:
+        if not auto or auto.asks(flow):
             offer_review(flow, screen)
         return approve("final")
     raise Blocked("This stage is not awaiting approval")
@@ -1128,6 +1145,9 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
             if interactive is None:
                 interactive = cfg["factory"].get("interactive", True)
             if auto:
+                # A risk only a person approves is asked of the owner when they are there; --non-interactive,
+                # interactive = false or no terminal keep the stop.
+                auto.person = bool(interactive) and at_terminal()
                 # The approvals are answered by the rules of Auto, so the run goes on as an interactive one does.
                 interactive = True
                 if direct:

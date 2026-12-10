@@ -19,6 +19,7 @@ import test_fast_flow as fast
 import factory
 from factory_engine.core import Blocked, load_config
 from factory_engine.providers import SignInRequired
+from factory_engine.rules import OWNER
 import test_resilience as resilience
 
 NEW = ("new", "bug", "Keep path encoding stable", "--auto")
@@ -134,6 +135,61 @@ class StopsForAPersonTest(AutoRun):
                 self.assertIn(f"stopped before this approval: the task's risk is {risk}", output)
                 self.assertIn("./factory approve F001", output)
                 self.tearDown()
+
+    def test_the_owner_at_the_terminal_is_asked_at_a_risk_only_a_person_approves(self):
+        for risk in ("security", "deep"):
+            with self.subTest(risk=risk):
+                self.setUp()
+                self.terminal, self.answer = True, "commit"
+                self.providers.detail.update(risk=risk, pipeline="standard")
+                code, output = self.auto(*NEW)
+                self.assertEqual((code, self.state()["stage"], self.committed()), (0, "COMPLETED", True), output)
+                self.assertEqual([kind for kind, _, _ in self.asked], ["baseline", "plan", "final"],
+                                 "every approval of the task was the owner's answer")
+                self.assertEqual(set(self.actors().values()), {OWNER}, "and is stored as the owner's, not as automatic")
+                self.assertIn(f"the task's risk is {risk}, which a person approves. You are asked here", output)
+                self.assertNotIn("Automatically, by", output)
+                self.assertNotIn("stopped before this approval", output)
+                self.tearDown()
+
+    def test_the_owners_no_at_that_question_approves_nothing(self):
+        self.terminal, self.answer = True, False
+        self.providers.detail.update(risk="security", pipeline="standard")
+        code, output = self.auto(*NEW)
+        self.assertEqual((code, self.state()["stage"], self.actors(), self.stages()),
+                         (factory.STOPPED, "REFINED", {}, ["refine"]), output)
+        self.assertEqual([kind for kind, _, _ in self.asked], ["baseline"])
+        self.assertIn("Not approved. Nothing was changed.", output)
+
+    def test_without_an_owner_to_ask_the_risk_still_stops_the_run(self):
+        self.providers.detail.update(risk="security", pipeline="standard")
+        self.registered()
+        # No terminal, or a terminal with interactive use switched off in the owner's settings.
+        for terminal, settings in ((False, None), (True, "[factory]\ninteractive = false\n")):
+            with self.subTest(terminal=terminal):
+                self.terminal = terminal
+                if settings:
+                    local = self.root / ".ai-factory/factory.local.toml"
+                    local.write_text((local.read_text() if local.exists() else "") + "\n" + settings)
+                code, output = self.auto("run", "F001", "--auto")
+                self.assertEqual((code, self.asked, self.actors(), self.stages()), (factory.STOPPED, [], {}, []), output)
+                self.assertIn("stopped before this approval: the task's risk is security", output)
+                self.assertIn("./factory approve F001", output)
+
+    def test_the_question_replaces_only_the_risk_stop_and_never_an_ordinary_approval(self):
+        # The call limit of the command holds with the owner there: the run stops, it does not ask.
+        self.terminal = True
+        self.providers.detail.update(risk="security", pipeline="standard")
+        code, output = self.auto(*NEW, "--max-calls", "2")
+        self.assertEqual((code, self.asked, self.actors()), (factory.STOPPED, [], {}), output)
+        self.assertIn("this command allows (--max-calls)", output)
+        # A task of ordinary risk is approved by the rules of Auto, with or without the owner at the terminal.
+        self.tearDown()
+        self.setUp()
+        self.terminal = True
+        code, output = self.auto(*NEW)
+        self.assertEqual((code, self.asked), (0, []), output)
+        self.assertEqual(self.actors(), {"baseline": f"automatic · {TYPED}", "final": f"automatic · {TYPED}"})
 
     def test_a_changed_source_is_not_given_a_new_baseline(self):
         self.registered()

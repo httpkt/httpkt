@@ -121,14 +121,15 @@ The approvals go through the same checks as yours and are stored as automatic, w
 
 It stops and leaves the task for you when:
 
-- the refinement is not `ready`, or the task's risk is `security` or `deep`;
+- the refinement is not `ready`;
+- the task's risk is `security` or `deep`, which `--auto` never approves. At a terminal, with interactive use on, each approval of such a task is asked of you right there and stored as yours, not as automatic. Without a terminal, or with `interactive = false`, the run stops and names `./factory approve`;
 - the source, the specification or the factory rules changed after an approval;
 - the build is blocked, or fails without the change;
 - the final review ends in anything but `APPROVED`, or the correction limit is reached;
 - no local commit can be made of the candidate;
 - the task would use more model calls than the limit. The limit is the planned calls and two more, enough for one correction and its review. `--max-calls N` sets another total.
 
-Nobody is asked in an automatic run. Without the consents the run needs it stops before any model call, keeps the task where it is and prints `./factory setup` and the command that continues. No setting turns `--auto` on: it holds for the command you typed, and the commands it prints to continue repeat it. A `--max-calls N` you typed is repeated unchanged, never raised or dropped, and it is a hard total: no model call starts that would take the task past it, approved or not. When the next step needs a call beyond it, the run stops with `[FACTORY] Model call limit reached`, the task and candidate saved and nothing started. To go on, type the command again with a higher `--max-calls` yourself. Steps that need no model call, such as the final approval and the local commit, still run within a used-up limit. A result the factory reuses is not a call.
+Apart from that one question, nobody is asked in an automatic run. Without the consents the run needs it stops before any model call, keeps the task where it is and prints `./factory setup` and the command that continues. No setting turns `--auto` on: it holds for the command you typed, and the commands it prints to continue repeat it. A `--max-calls N` you typed is repeated unchanged, never raised or dropped, and it is a hard total: no model call starts that would take the task past it, approved or not. When the next step needs a call beyond it, the run stops with `[FACTORY] Model call limit reached`, the task and candidate saved and nothing started. To go on, type the command again with a higher `--max-calls` yourself. Steps that need no model call, such as the final approval and the local commit, still run within a used-up limit. A result the factory reuses is not a call.
 
 The exit code is `0` when the candidate is committed, `2` when the run stopped for you with the task saved, and `1` when the command itself failed. `./factory status` shows why it stopped and the command that continues.
 
@@ -423,7 +424,7 @@ model = "claude-opus-5-5"
 effort = "medium"
 ```
 
-A pipeline cannot set a provider, model or effort; the configuration is refused if one tries. Gemini has no effort setting: the model name carries the level, shown as `model preset`. Every `[MODEL]` line of a run, every scope approval and `./factory status` show provider, model and effort for the call in question.
+A pipeline cannot set a provider, model or effort; the configuration is refused if one tries. Gemini has no effort setting: the model name carries the level, shown as `model preset`. A Codex or Claude role that names no effort is run at `high`, and every table and approval shows it as that. Every `[MODEL]` line of a run, every scope approval and `./factory status` show provider, model and effort for the call in question.
 
 A pipeline may explicitly choose `independence = "session"` to use fewer providers. This gives separate review sessions. It does not give cross-provider review. The owner sees the mode at approval.
 
