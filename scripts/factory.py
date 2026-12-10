@@ -17,7 +17,7 @@ import subprocess
 import termios
 import tomllib
 
-from factory_engine import commit, views, worktree
+from factory_engine import commit, initialize, views, worktree
 from factory_engine.core import (Blocked, FactoryError, INTERRUPTED, State, atomic_write, load_config, require,
                                  safe_path)
 from factory_engine.display import Display, VIEWERS
@@ -48,6 +48,7 @@ Everyday:
   commit ID             the approved change as one local commit on factory/ID
 
 First time on this machine:
+  init                  read this repository, create your personal settings, check README.md and AGENTS.md
   setup                 check the tools and write your personal settings
   doctor                what is installed and what is missing
   config                show or change a personal setting
@@ -573,6 +574,7 @@ def build_parser():
                                      help=argparse.SUPPRESS)
     technical = "also show hashes, paths and timings"
     machine = "print one JSON document instead of text"
+    commands.add_parser("init", help="read the repository you are in and prepare it for Factory")
     commands.add_parser("setup", help="check this machine and create personal settings")
     doctor = commands.add_parser("doctor", help="check tools, providers and configuration")
     doctor.add_argument("--json", action="store_true", help=machine)
@@ -862,8 +864,10 @@ def start(root, cfg, flow, screen, args, session, typed, carried=None):
     return main(["run", key, *flags], root, session=session, typed=typed)
 
 
-def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None, carried=None):
-    """session: the model calls of the command the owner typed, shared by the commands it runs in turn.
+def main(argv=None, root=None, *, session=None, chained=False, typed=None, carried=None):
+    """root: the repository to work on. None: the Git repository the owner stands in, so Factory started by its
+    full path works on that one; Factory's own checkout outside any repository, as before.
+    session: the model calls of the command the owner typed, shared by the commands it runs in turn.
     chained: this command is one of those, so the next one says what there is to say.
     typed: the command the owner typed, when this one was started by it.
     carried: the Auto of that command, for a step it runs that has no --auto of its own (the refinement)."""
@@ -881,6 +885,20 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None, carri
     require(limit is None or (wants_auto and limit > 0), "--max-calls N goes with --auto, and N is at least 1")
     auto = Auto(typed, limit) if wants_auto else carried
     session = [] if session is None else session
+    standing = initialize.target_root(Path.cwd(), ROOT) if root is None else root
+    root = standing or ROOT
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if args.command == "init":
+        require(standing is not None, "init works on a Git repository. Run it from inside one, or run git init first.")
+        return initialize.init(root, ROOT, ask=input if interactive else None)
+    if not (root / ".ai-factory/factory.toml").is_file():
+        raise Blocked(f"Factory is not set up in {root}. Start with: {initialize.command(root, ROOT)} init")
+    if initialize.context_only(root):
+        if args.command == "setup":
+            return initialize.context_setup(root, ROOT, ask=input if interactive else None)
+        cmd = initialize.command(root, ROOT)
+        raise Blocked(f"Factory cannot run {args.command} in this repository yet: build and test verification is not "
+                      f"supported for this project. What works here: {cmd} init and {cmd} setup.")
     cfg = load_config(root / ".ai-factory/factory.toml")
     load_tasks(root, cfg)
     command = args.command
@@ -914,7 +932,7 @@ def main(argv=None, root=ROOT, *, session=None, chained=False, typed=None, carri
         emit(found) if args.json else print(doctor_text(root, found))
         return 0 if verdict else 1
     if command == "setup":
-        return setup(root, cfg, ask=input if sys.stdin.isatty() and sys.stdout.isatty() else None)
+        return setup(root, cfg, ask=input if interactive else None)
     if command == "config":
         return configure(root, cfg, args.words)
     if command == "models":
