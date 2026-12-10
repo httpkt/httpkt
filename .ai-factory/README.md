@@ -255,7 +255,7 @@ The worktree is a view. What it means in practice:
 
 ### What invalidates an approval
 
-A changed source file in scope, a changed specification, a changed policy, instruction or prompt file, changed gate or scope configuration (`[classification]` included), and a change to the controller modules that enforce them (`core.py`, `providers.py`, `quality.py`, `intake.py`, `rules.py`, `classification.py`). The wording of every model prompt is in `.ai-factory/prompts/`, one plain text file per part with named `$placeholders`; the controller only chooses the parts and fills in the values. Stage sequencing, the CLI, how output looks (`display.py`, `views.py`, `onboarding.py`, the `[display]` settings), timeouts and the provider or model behind a role are outside: fixing the controller, changing the presentation or switching provider does not restart a task. After a new approval of an unchanged task, earlier agent deliverables are reused, and `status` counts them as avoided model calls.
+A changed source file in scope, a changed specification, a changed policy or instruction file, a changed prompt file of the engine, changed gate or scope configuration (`[classification]` included), and a change to the controller modules that enforce them (`core.py`, `providers.py`, `quality.py`, `intake.py`, `rules.py`, `classification.py`, and `unittest_junit.py`, which writes a Python project's test reports). The wording of every model prompt belongs to the engine, in `scripts/factory_engine/prompts/`: one plain text file per part with named `$placeholders`. It is read from the Factory checkout that runs the task, never from the repository of the task, and it names no language or build tool: where tests and production code live comes from `[classification]`, and what a RED assertion looks like from `[quality.red]`. The controller only chooses the parts and fills in the values. Stage sequencing, the CLI, how output looks (`display.py`, `views.py`, `onboarding.py`, the `[display]` settings), timeouts and the provider or model behind a role are outside: fixing the controller, changing the presentation or switching provider does not restart a task. After a new approval of an unchanged task, earlier agent deliverables are reused, and `status` counts them as avoided model calls.
 
 ## Starting in a repository: init
 
@@ -295,10 +295,33 @@ reports = { httpkt-dsl = "httpkt-dsl/target/surefire-reports/TEST-*.xml" }
 | `output` | Texts the command must print. Its exit code alone is then not enough. |
 | `needs` | An earlier check whose build output this one uses. It starts when that check passed, and the checks after it build a copy of the candidate meanwhile. One level only. |
 | `when = "production"` | Only for a task that changes production code. |
-| `build_directories` | In `[quality]`: the folder names a check may write in, at any depth, such as `target` for Maven or `build` and `__pycache__` for Python. A file a check leaves anywhere else stops the task, and a copy made for a check leaves these folders out. A project that lists none lets its checks write nowhere. |
-| `{module}`, `{suite}`, `{class}`, `{test_file}` | In `[quality.red]` only: the top folder of the task's test file, the test suite as the report names it, the last part of that name, and the test file. |
+| `build_directories` | In `[quality]`: the folder names a check may write in, at any depth, such as `target` for Maven or `build` and `__pycache__` for Python. A file a check leaves anywhere else stops the task, and a copy made for a check leaves these folders out. Every report is inside one, and no file a task reads or changes may be. Before a command starts, files matching its report patterns are removed there, so a report is always the command's own; a report that is a link, or is reached through one, stops the task. |
+| `{module}`, `{suite}`, `{class}`, `{test_file}` | In `[quality.red]` only: the top folder of the task's test file, the test suite as the report names it, the test file's name without its extension, and the test file. The suite belongs to exactly one approved test file: that file's name without extension is a part of the suite's dotted name. |
+| `{engine_unittest_junit}` | As one whole argument of any command: the path of the engine's unittest runner, a single standard-library file that runs `unittest` tests with the project's own Python and writes JUnit XML. No test at all ends with exit code 5. |
+| `suite`, `assertion`, `example` | In `[quality.red]`, optional: one line each that tells the models how this project's test report names a suite, what counts as an assertion, and what an assertion with the marker looks like (`{marker}` stands for it). |
 
 RED passes only when the command ends with exit code 1 (`exit_code` changes that), at least one test passed, every failure is an assertion failure in the task's suite that carries the task's marker, and nothing is in error or skipped. `failure_types` narrows which failure types count and `output` adds texts the build tool must print; httpkt uses both.
+
+A Python project tested with `unittest` needs no Maven and no Java. `scripts/factory_tests/fixtures/python-project/` is a complete, small example, and `test_python_project.py` takes it from a sentence to a local commit with real test runs:
+
+```toml
+[quality]
+diff = ["git", "diff", "--check"]
+build_directories = ["build", "__pycache__"]
+
+[quality.red]
+argv = ["python3", "-B", "{engine_unittest_junit}", "--path", "src", "--output", "build/red.xml", "{test_file}"]
+reports = "build/red.xml"
+failure_types = ["AssertionError"]
+suite = "the name of the test file without .py"
+
+[[quality.checks]]
+name = "UNITTEST"
+argv = ["python3", "-B", "{engine_unittest_junit}", "--path", "src", "--output", "build/tests.xml", "--discover", "tests"]
+reports = { tests = "build/tests.xml" }
+```
+
+Such a project brings `factory.toml`, its role instructions (`agents/`), `PROJECT.md`, `WORKFLOW.md` and `policies/`. It brings no prompt file and no Factory code. `init` does not write these files yet: it prepares a repository for reading and drafting only.
 
 A task cannot add, change or skip a check. `[quality]` is part of the policy hash, so a changed check asks every open task for a new baseline. The checks run the project's own code on your machine, without a sandbox, as before.
 
@@ -480,7 +503,8 @@ This is the first step towards other projects, not support for them. Tests, buil
 | Path | Content | In Git |
 | --- | --- | --- |
 | `factory` | Entry point in the repository root | yes |
-| `.ai-factory/factory.toml`, `README.md`, `policies/`, `agents/`, `prompts/`, `PROJECT.md`, `WORKFLOW.md` | Shared configuration, rules, role instructions and prompt wording | yes |
+| `.ai-factory/factory.toml`, `README.md`, `policies/`, `agents/`, `PROJECT.md`, `WORKFLOW.md` | The project's shared configuration, rules and role instructions | yes |
+| `scripts/factory_engine/prompts/`, `scripts/factory_engine/unittest_junit.py` | The engine's prompt wording and its unittest runner, used for every project the engine works on | yes |
 | `.ai-factory/factory.local.toml` | Your personal settings | no |
 | `.ai-factory/local/tasks/ID/SPEC.md` | The one canonical specification of a task | no |
 | `.ai-factory/local/ID/` | State, agent reports, build evidence, `candidate.diff`, `REPORT.md` | no |

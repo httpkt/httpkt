@@ -30,8 +30,9 @@ There are two pipelines, `fast` and `standard`. A pipeline is only the steps a t
 | `views.py` | Status, the next command, approval summaries and the report, built from saved state | no |
 | `display.py` | Optional rendering through Glow, Delta and Bat, with plain text as the fallback | no |
 | `onboarding.py` | `doctor`, `setup` and `models` | no |
-| `initialize.py` | `init`: which repository a command works on, discovery without a model, the personal settings file, document drafts | no |
-| `prompts.py` | Reads the prompt files in `.ai-factory/prompts/` and fills in their placeholders | no (the prompt files are) |
+| `initialize.py` | `init`: which repository a command works on (the checkout the owner stands in, also when it is another checkout of the engine's own repository), discovery without a model, the personal settings file, document drafts | no |
+| `prompts.py` | Reads the engine's own prompt files in `scripts/factory_engine/prompts/` and fills in their placeholders. The repository of a task holds none | no (the prompt files are) |
+| `unittest_junit.py` | Standalone standard-library runner: `unittest` tests to JUnit XML, started with the project's own Python as `{engine_unittest_junit}` | yes |
 | `metrics.py` | Token usage, the identity of the running controller code and the measurements of a task | no |
 | `timing.py` | Active time and waiting time of a task | no |
 | `worktree.py` | The candidate as a Git worktree for an IDE | no |
