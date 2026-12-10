@@ -225,6 +225,27 @@ class ExtraCallsTest(FastFlow):
         self.assertRegex(question, r"final-review\s+code_reviewer\s+claude/claude-fable-5-2")
         self.assertEqual(self.state()["model_calls"]["extra"], 2)
 
+    def test_a_plan_review_that_wants_changes_asks_once_for_the_revision_and_its_new_reviews(self):
+        # Live finding, F001 in a new clone: two questions in a row, each with "an earlier call did not give a
+        # result that could be used", and six minutes between them while the revised plan waited for its reviews.
+        self.providers.detail.update(risk="security", pipeline="standard")
+        self.registered()
+        self.providers.forced_verdicts["review"] = "CHANGES_REQUIRED"
+        output = self.ok("run", "F001")
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+        self.assertEqual(sorted(self.stages()[:8]), ["consolidate", "plan"] + ["rereview"] * 3 + ["review"] * 3)
+        (kind, question), = self.model_questions
+        self.assertEqual(kind, "extra")
+        self.assertIn("[MODEL] 4 calls beyond the 8 you approved for F001", question)
+        self.assertRegex(question, r"Why: the plan review by (architect|tester|security_reviewer) did not end in "
+                                   r"APPROVED; the revised plan is reviewed again")
+        self.assertRegex(question, r"consolidate\s+orchestrator")
+        for role in ("architect", "tester", "security_reviewer"):
+            self.assertRegex(question, rf"rereview\s+{role}\s")
+        self.assertNotIn("did not give a result", question + output)
+        self.assertEqual(self.state()["model_calls"]["extra"], 4)
+        self.assertIn("All 3 independent reviews approve the current plan", output)
+
     def test_calls_beyond_the_scope_wait_when_there_is_nobody_to_ask(self):
         self.registered()
         self.ok("approve", "F001")
@@ -249,6 +270,7 @@ class DisplayTest(FastFlow):
         self.assertEqual((calls["started"], calls["extra"]), (calls["planned"], 0), "the two reviews run side by side")
         self.assertEqual(self.model_questions, [])
         self.assertIn("· 6 in this run, 1 earlier", output)
+        self.assertIn("Both independent reviews approve the current plan", output)
 
     def test_sizes_and_token_counts_are_shown_only_when_asked_for(self):
         self.registered()

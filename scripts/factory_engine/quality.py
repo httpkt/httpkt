@@ -212,7 +212,9 @@ class Quality:
             result.stdout + result.stderr, re.I,
         ):
             record["environment_failure"] = True
-        print(f"[{name}] Exit {result.code} · {result.duration}s", flush=True)
+        # A whitespace check takes no time and exits 1 for every changed file: its result line says more.
+        if not name.startswith("DIFF-"):
+            print(f"[{name}] Exit {result.code} · {result.duration}s", flush=True)
         return result, record
 
     def clear(self, directory, patterns):

@@ -49,6 +49,18 @@ PURPOSE = {"refine": "turns your description into a specification and proposes t
            "correct": "corrects the change", "final-review": "reviews the verified candidate independently"}
 
 
+REVISED = "the plan was revised, so it is reviewed again"
+
+
+def whitespace_line(records, names):
+    """The whitespace checks, one per changed file, as one line: how many passed, or which files did not."""
+    failed = [names[number] if (number := int(item["gate"][5:]) - 1) < len(names) else item["gate"]
+              for item in records if not item["passed"]]
+    if failed:
+        return f"whitespace · failed · {', '.join(failed)}"
+    return f"whitespace · passed · {len(records)} file{'s' * (len(records) != 1)}"
+
+
 def gate_line(record):
     """One build check as the terminal shows it: its outcome, and for a failed test run what failed."""
     if record["passed"]:
@@ -218,7 +230,7 @@ class Workflow(Rules):
         A call that was not among them is put to the owner first, with the reason, and without a yes it
         does not start: a failed build, a refused proposal or a review that wants changes never buys a
         model call by itself. A correction changes the candidate, so the final review it will need again
-        is asked about in the same question.
+        is asked about in the same question; a consolidation changes the plan, so its new reviews are too.
         """
         allowance = self.data.get("model_calls")
         if allowance is None:  # the scope was approved before model calls were counted
@@ -233,6 +245,10 @@ class Workflow(Rules):
             if any(call["stage"] in {"correct", "tests", "implement"} for call in extra):
                 reviews = [call for call in self.planned_calls() if call["stage"] == "final-review"]
                 left = planned.get("final-review", 0) - started.get("final-review", 0)
+                extra += reviews[:max(0, len(reviews) - left)]
+            if any(call["stage"] == "consolidate" for call in extra):
+                reviews = [self.call("rereview", role) for role in self.review_roles()]
+                left = planned.get("rereview", 0) - started.get("rereview", 0)
                 extra += reviews[:max(0, len(reviews) - left)]
             reason = because or next(
                 (text.splitlines()[0][:200] for text in (self.data.get("red_feedback") if calls[0]["stage"] == "tests"
@@ -654,7 +670,7 @@ class Workflow(Rules):
             for role in calls:
                 self.ready(self.model_for(role))
             self.keep_limit(len(calls))
-            self.spend([self.call(stage, role) for role in calls])
+            self.spend([self.call(stage, role) for role in calls], REVISED if stage == "rereview" else None)
             pool = ThreadPoolExecutor(max_workers=len(pending))
             futures = {pool.submit(self.invoke, stage, role, reserved=role in calls): role for role in pending}
             errors = []
@@ -677,7 +693,7 @@ class Workflow(Rules):
                             if not isinstance(error, ProcessFailure) or error.kind != "cancelled"), errors[0])
         else:
             for role in pending:
-                reviews[role] = self.invoke(stage, role)
+                reviews[role] = self.invoke(stage, role, because=REVISED if stage == "rereview" else None)
                 self.data["reviews"][stage] = reviews
                 self.state.save()
         for role, review in reviews.items():
@@ -735,11 +751,16 @@ class Workflow(Rules):
                         or build_output(p.relative_to(work).as_posix(), folders)
                         for p in work.rglob("*") if p.is_file() or p.is_symlink()),
                     "Quality command wrote files outside build outputs")
+        whitespace = [item for item in records if item["gate"].startswith("DIFF-")]
+        if whitespace:
+            print(f"[CHECK] {whitespace_line(whitespace, sorted(self.data['edits']))} · {self.shown(evidence.name)}",
+                  flush=True)
         for item in records:
             item.update(candidate=self.candidate_hash(), evidence=evidence.name, at=now())
             self.data["gates"].append(item)
-            local = "FACTORY" if item["gate"].startswith("DIFF-") else "CHECK"
-            print(f"[{local}] {gate_line(item)} · {self.shown(evidence.name)}", flush=True)
+            if item in whitespace:
+                continue
+            print(f"[CHECK] {gate_line(item)} · {self.shown(evidence.name)}", flush=True)
             if not item["passed"] and (first := first_failure(item)):
                 print(f"  first failure: {first}", flush=True)
         if records and all(item["passed"] and not item.get("missing") for item in records):
@@ -1032,7 +1053,8 @@ class Workflow(Rules):
                 if all(r["verdict"] == "APPROVED" for r in reviews.values()):
                     if round_name == "review":
                         self.data["plan_review_round"] = round_name
-                    self.state.move("PLAN_APPROVAL_REQUIRED", "Both independent reviews approve the current plan")
+                    count = "Both" if len(reviews) == 2 else f"All {len(reviews)}"
+                    self.state.move("PLAN_APPROVAL_REQUIRED", f"{count} independent reviews approve the current plan")
                 else:
                     self.data["consolidation_from"] = round_name
                     self.state.move("CHANGES_REQUIRED", "Reconcile independent findings into the revised plan")
@@ -1043,7 +1065,10 @@ class Workflow(Rules):
                 require(set(reviews) == set(self.review_roles()), "Missing independent reports for consolidation")
                 context = self.consolidation_context({role: self.read_artifact(reviews[role]["artifact"])
                                                       for role in self.review_roles()})
-                self.set_plan(self.invoke("consolidate", "orchestrator", context=context))
+                wanting = [role for role in self.review_roles() if reviews[role]["verdict"] != "APPROVED"]
+                self.set_plan(self.invoke("consolidate", "orchestrator", context=context, because=(
+                    f"the plan review by {' and '.join(wanting)} did not end in APPROVED; the revised plan is "
+                    "reviewed again")))
                 self.data["plan_revisions"] += 1
                 self.data["review_round"] = "rereview"
                 self.state.move("PLAN_READY", "Revised plan requires new independent reviews")
