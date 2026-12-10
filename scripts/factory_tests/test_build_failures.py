@@ -69,7 +69,7 @@ class BaselineDecisionTest(unittest.TestCase):
         quality.check = lambda check, directory, evidence, runtime: {
             "gate": check["name"], "passed": False, "tests": 3, "failures": 1, "errors": 0, "failure_details": [failure]}
         quality.baseline = lambda check, before, evidence, runtime: built.append(check["name"]) or {"passed": False}
-        task = {"test_files": [legacy.TEST_PATH], "consumer_required": False}
+        task = {"test_files": [legacy.TEST_PATH], "production_changed": False}
         runtimes = {major: (Path("/jdk"), f"java {major}") for major in legacy.CFG["quality"]["java_versions"]}
         with tempfile.TemporaryDirectory() as temporary, patch("factory_engine.quality.java_runtimes",
                                                                return_value=runtimes):
@@ -112,7 +112,7 @@ class SourceFailsTest(fast.FastFlow):
         self.assertIn("first failure: pkg.Other (error java.lang.NoClassDefFoundError): "
                       "org/eclipse/jetty/util/thread/ThreadPool", output)
         self.assertIn("MAVEN-JAVA-21 also fails without this task's changes", output)
-        self.assertIn(f"Maven said: {HINT}", output)
+        self.assertIn(f"The build said: {HINT}", output)
         self.assertIn("Evidence: .ai-factory/local/F001/green-evidence-", output)
 
         # The environment is fixed: a plain resume builds again, and the task goes on as approved.

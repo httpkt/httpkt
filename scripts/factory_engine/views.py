@@ -674,7 +674,7 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
         pairs.insert(-1, ("Model calls", [f"Approving also says yes to these {count}, on your subscriptions:"
                                            if calls else "None are planned.",
                                            *("  " + line for line in calls_text(calls)),
-                                           "Maven, Git, reports and cleanup call no model. Any model call beyond "
+                                           "The build checks, Git, reports and cleanup call no model. Any model call beyond "
                                            "these asks you first."]))
     lines = [f"{heading} · {name}", *rows(pairs)]
     if verbose:

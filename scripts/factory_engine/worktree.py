@@ -18,7 +18,7 @@ from .core import FactoryError, safe_path, write_json
 
 
 RECORD = "worktree.json"  # in the task's local directory: what the controller last wrote, per file
-GENERATED = frozenset({".idea", "target", ".DS_Store"})  # and *.iml: editor and build output, when Git ignores it
+EDITOR = frozenset({".idea", ".DS_Store"})  # and *.iml: editor output, when Git ignores it
 
 
 def git(cwd, *args):
@@ -81,11 +81,12 @@ def displaced(tree, record):
     return f"{what}. git -C {tree} reset {record['head'][:10]} puts HEAD and the index back and keeps every file."
 
 
-def generated(name):
-    return any(part in GENERATED or part.endswith(".iml") for part in PurePosixPath(name).parts)
+def generated(name, build=()):
+    """Editor output, or a file in one of the project's build folders (build_directories)."""
+    return any(part in EDITOR or part in build or part.endswith(".iml") for part in PurePosixPath(name).parts)
 
 
-def changed(tree, ignored=False):
+def changed(tree, ignored=False, build=()):
     """Every path that differs from the worktree's baseline commit, untracked files included.
 
     With ignored, also what Git ignores: a file Git does not list is still somebody's file. An ignored
@@ -95,15 +96,15 @@ def changed(tree, ignored=False):
     listing = git(tree, "status", "--porcelain", "-z", "--untracked-files=all",
                   *(["--ignored=matching"] if ignored else []))
     for field in os.fsdecode(listing).split("\0"):
-        if field and not origin and not (field.startswith("!!") and generated(field[3:])):
+        if field and not origin and not (field.startswith("!!") and generated(field[3:], build)):
             names.append(field[3:])
         origin = bool(field) and not origin and field[0] in "RC"  # a rename is followed by the name it came from
     return names
 
 
-def foreign(tree, written, ignored=False):
+def foreign(tree, written, ignored=False, build=()):
     """Files in the worktree that are not what the controller last wrote there: somebody else's work."""
-    return sorted(name for name in set(changed(tree, ignored)) | set(written)
+    return sorted(name for name in set(changed(tree, ignored, build)) | set(written)
                   if name not in written or digest(tree / name) != written[name])
 
 
@@ -159,7 +160,7 @@ def discard(root, tree):
         pass
 
 
-def retire(root, tree, record):
+def retire(root, tree, record, build=()):
     """Remove a worktree unless it holds something the controller did not write. Returns what holds it back.
 
     The one check before every deletion. It counts files Git ignores too, because the removal is forced
@@ -169,13 +170,13 @@ def retire(root, tree, record):
     moved = displaced(tree, record)
     if moved:
         raise FactoryError(moved)
-    kept = foreign(tree, record["written"], ignored=True)
+    kept = foreign(tree, record["written"], ignored=True, build=build)
     if not kept:
         discard(root, tree)
     return kept
 
 
-def sync(root, directory, task_id, baseline, edits):
+def sync(root, directory, task_id, baseline, edits, build=()):
     """Bring the task's worktree to the current candidate, creating it when it is missing.
 
     Returns where it is, whether it was created now, and the files it left alone because they were
@@ -190,7 +191,7 @@ def sync(root, directory, task_id, baseline, edits):
             return {"path": tree, "created": False, "foreign": [], "outdated": False, "moved": moved}
     if record and record["fingerprint"] != baseline["fingerprint"]:
         # A new baseline was approved: the old view no longer starts where this task starts.
-        kept = retire(root, tree, record)
+        kept = retire(root, tree, record, build)
         if kept:
             return {"path": tree, "created": False, "foreign": kept, "outdated": True, "moved": None}
         record = None
@@ -200,7 +201,7 @@ def sync(root, directory, task_id, baseline, edits):
         record = {"fingerprint": baseline["fingerprint"], "written": {},
                   "head": os.fsdecode(git(tree, "rev-parse", "HEAD")).strip()}
     written = record["written"]
-    kept = set(foreign(tree, written))
+    kept = set(foreign(tree, written, build=build))
     for name in sorted((set(edits) | set(written)) - kept):
         target = safe_path(tree, name)
         if name in edits:
@@ -219,7 +220,7 @@ def sync(root, directory, task_id, baseline, edits):
     return {"path": tree, "created": created, "foreign": sorted(kept), "outdated": False, "moved": None}
 
 
-def remove(root, directory, task_id):
+def remove(root, directory, task_id, build=()):
     """Remove the task's worktree unless it holds work the controller did not write. Returns those files."""
     tree = location(root, task_id)
     if tree.exists():
@@ -227,7 +228,7 @@ def remove(root, directory, task_id):
         if not record:
             raise FactoryError(f"{tree} exists, but the factory has no record of writing it, so it is left as it "
                                "is. Delete the folder yourself when you have looked at it")
-        kept = retire(root, tree, record)
+        kept = retire(root, tree, record, build)
         if kept:
             return kept
     (directory / RECORD).unlink(missing_ok=True)

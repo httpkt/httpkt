@@ -34,7 +34,7 @@ class FileRules:
     documentation_directories: tuple[Directory, ...]
 
     def category(self, path: str) -> str:
-        """production, test, documentation or other: what statistics and consumer checks go by.
+        """production, test, documentation or other: what statistics and the checks for production changes go by.
 
         Directories decide before extensions, so a resource file under a production directory is
         production. A test directory wins over a production directory that contains it (src/tests in src).

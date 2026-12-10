@@ -781,20 +781,37 @@ class WorktreeTest(Presentation):
         self.assertIn("  .idea/workspace.xml", output)
         self.assertTrue((self.place / ".idea/workspace.xml").is_file())
 
+    def test_only_the_folders_the_project_lists_count_as_build_output(self):
+        # A folder with Maven's name is somebody's file in a project whose build folder is called something else.
+        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        directory = self.root / ".ai-factory/local/F001"
+        worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {legacy.TEST_PATH: "a test\n"}, ["build"])
+        self.ignore("target/", "build/")
+        for name in ("httpkt-dsl/target/notes.txt", "build/lib/a.py"):
+            (self.place / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.place / name).write_text("left here\n")
+        (self.root / legacy.PROD_PATH).write_text("the owner went on working\n")
+        kept = worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {}, ["build"])
+        self.assertEqual((kept["outdated"], kept["created"]), (True, False), "the worktree is kept, not replaced")
+        self.assertEqual([name for name in kept["foreign"] if "target" in name], ["httpkt-dsl/target/"])
+        self.assertFalse([name for name in kept["foreign"] if name.startswith("build")], "its own build output is not")
+        self.assertEqual((self.place / "httpkt-dsl/target/notes.txt").read_text(), "left here\n")
+
     def test_a_new_baseline_keeps_a_worktree_that_holds_a_file_git_ignores(self):
         cfg = load_config(self.root / ".ai-factory/factory.toml")
         directory = self.root / ".ai-factory/local/F001"
-        worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {legacy.TEST_PATH: "a test\n"})
+        build = cfg["quality"]["build_directories"]
+        worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {legacy.TEST_PATH: "a test\n"}, build)
         self.ignore(".env", ".idea/", "target/", "*.iml")
         self.editor_output()
         (self.place / ".env").write_text("SYNTHETIC=not-a-secret\n")
         (self.root / legacy.PROD_PATH).write_text("the owner went on working\n")
-        kept = worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {})
+        kept = worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {}, build)
         self.assertEqual((kept["outdated"], kept["foreign"], kept["created"]), (True, [".env"], False))
         self.assertEqual((self.place / ".env").read_text(), "SYNTHETIC=not-a-secret\n")
         self.assertEqual(self.git("show", f"HEAD:{legacy.PROD_PATH}"), "dirty original\n", "still the old view")
         (self.place / ".env").unlink()
-        again = worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {})
+        again = worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {}, build)
         self.assertEqual((again["created"], again["outdated"], self.local_changes()), (True, False, []))
         self.assertFalse((self.place / ".idea").exists(), "replaced, editor output and all")
         self.assertEqual(self.git("show", f"HEAD:{legacy.PROD_PATH}"), "the owner went on working\n")

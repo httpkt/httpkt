@@ -81,7 +81,7 @@ class Checks(unittest.TestCase):
 
     def green(self, quality):
         # The failing test is the task's own, so the source without the change is not built: BaselineTest.
-        return quality.green({"consumer_required": True, "test_files": [legacy.TEST_PATH]}, self.work / "candidate",
+        return quality.green({"production_changed": True, "test_files": [legacy.TEST_PATH]}, self.work / "candidate",
                              self.work / "evidence",
                              self.work / "before", {legacy.PROD_PATH: "edited"})
 
@@ -156,7 +156,7 @@ class BaselineTest(Checks):
         self.during = lambda argv, cwd, options: seen.append(
             (cwd, (cwd / "pom.xml").read_text(), (cwd / "httpkt-dsl/target/stale.txt").exists(),
              options["env"]["JAVA_HOME"])) if argv == REACTOR else None
-        task = {"consumer_required": True, "test_files": [legacy.TEST_PATH]}
+        task = {"production_changed": True, "test_files": [legacy.TEST_PATH]}
         records = self.checks(lambda quality: quality.green(task, self.work / "candidate", self.work / "evidence",
                                                             before, {legacy.PROD_PATH: "edited"}), self.ERROR, 1)
         self.assert_only_local_tools()
