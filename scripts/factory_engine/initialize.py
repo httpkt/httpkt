@@ -21,6 +21,7 @@ import tomllib
 
 from . import prompts
 from .core import FactoryError, Blocked, atomic_write, init_choice, load_config, require, safe_path, write_json
+from .display import Display
 from .onboarding import (CONSENTS, LOCAL_FILE, capabilities, check_sign_in, offer_sign_in, override_lines,
                          starter_text, untouched, with_setting)
 from .providers import ADAPTERS, CATALOG, NAMES, SIGNED_IN, Providers, redact
@@ -500,11 +501,15 @@ def choose(root, cfg, ask, run, out, then, *, offer_to_remember=True):
         out("None of the official CLIs is installed: codex, claude or agy (Gemini). Install one, then run init again.")
         return None, False
     names = list(tools)
-    answer = ask(f"Which provider should write the drafts? [{', '.join(names)}] ({names[0]}) ").strip().lower()
-    name = answer or names[0]
-    if name not in tools:
-        out(f"{answer} is not one of the installed providers: {', '.join(names)}. Nothing was started.")
-        return None, False
+    if len(names) == 1:  # nothing to choose between: say which one it is and go on
+        name = names[0]
+        out(f"Provider: {NAMES[name]}, the only supported CLI installed here.")
+    else:
+        answer = ask(f"Which provider should write the drafts? [{', '.join(names)}] ({names[0]}) ").strip().lower()
+        name = answer or names[0]
+        if name not in tools:
+            out(f"{answer} is not one of the installed providers: {', '.join(names)}. Nothing was started.")
+            return None, False
     if not ready_to_call(root, cfg, name, tools[name], yes, run, out, then):
         return None, False
     listed = model_choices(root, name, tools[name])
@@ -616,7 +621,7 @@ def write_documents(root, drafts, found, out):
     return written, kept
 
 
-def offer_documents(root, engine, cfg, found, ask, run, out):
+def offer_documents(root, engine, cfg, found, ask, run, out, screen):
     """Missing or empty README.md and AGENTS.md: draft them now with one model call, or leave them to the owner."""
     wanted = wanted_documents(found)
     yes = lambda question: ask(question + " [y/N] ").strip().lower() in {"y", "yes"}
@@ -663,7 +668,10 @@ def offer_documents(root, engine, cfg, found, ask, run, out):
                                             "model": model["model"], "documents": drafts,
                                             "created": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     for name, text in drafts.items():
-        out(f"\n----- Draft {name} ({len(text.splitlines())} lines) -----\n{text.rstrip()}\n----- End of {name} -----")
+        # Rendered as the rest of Factory shows Markdown: Glow on a terminal that has it, the source otherwise.
+        out(f"\n----- Draft {name} ({len(text.splitlines())} lines) -----")
+        screen.markdown(text.rstrip() + "\n")
+        out(f"----- End of {name} -----")
     if not yes(f"Save {' and '.join(drafts)} in {root.name}?"):
         out(f"Nothing was written. The draft stays in {DRAFT}; init offers it again while the repository is "
             "unchanged.")
@@ -710,8 +718,9 @@ def summary(root, engine, found, settings, cfg):
     return lines, True
 
 
-def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print):
-    """ask: None where nobody can answer. Then init inspects and reports, and never calls a model."""
+def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen=None):
+    """ask: None where nobody can answer. Then init inspects and reports, and never calls a model.
+    screen: where a draft is previewed; by default the display the owner's settings describe."""
     out(f"Factory init · {root}")
     out("Reads the repository without running any of its commands. No model is called without your yes.\n")
     found = discover(root)
@@ -724,7 +733,7 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print):
             found["documents"][name] = "present, kept as it is"
     if wanted_documents(found) and ask is not None:
         try:
-            offer_documents(root, engine, cfg, found, ask, run, out)
+            offer_documents(root, engine, cfg, found, ask, run, out, screen or Display(cfg.get("display")))
         except KeyboardInterrupt:
             out("\nInterrupted. Nothing was written to your documents. Run init again to continue.")
             lines, _ = summary(root, engine, found, settings, cfg)
@@ -733,6 +742,16 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print):
     lines, complete = summary(root, engine, found, settings, cfg)
     out("\n".join(lines))
     return 0 if complete else 1
+
+
+def continue_to_setup(root, engine, ask, out=print):
+    """After a complete init in a terminal: go straight on to setup? Enter is yes, as for the step that follows
+    a new task. Anything else stops here, with the command to run later."""
+    if ask("\nContinue to setup now? [Y/n] ").strip().lower() in {"", "y", "yes"}:
+        out("")
+        return True
+    out(f"Setup was not started. Run it when you are ready: {command(root, engine)} setup")
+    return False
 
 
 # ---------------------------------------------------------------- setup where no task can run yet

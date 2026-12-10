@@ -10,11 +10,11 @@ With `--auto`, an eligible task can go from the initial description to a local c
 
 ## Quick start
 
-From the root of a fresh httpkt checkout, run init and then setup once in your terminal. You need Python 3.11+, Git, Maven, JDK 11 and 21, and access to a supported provider CLI (`codex`, `claude` or `agy`).
+From the root of a fresh httpkt checkout, run init in your terminal. When init is done it offers to go straight on to setup; Enter says yes. You need Python 3.11+, Git, Maven, JDK 11 and 21, and access to a supported provider CLI (`codex`, `claude` or `agy`).
 
 ```sh
-./factory init
-./factory setup
+./factory init     # ends with: Continue to setup now? [Y/n]
+./factory setup    # only if you answered no, or to change your choices later
 ```
 
 Init reads the checkout and creates your personal settings file, which Git ignores. httpkt already has README.md and AGENTS.md, so init calls no model and needs no sign-in. Setup checks your tools, guides you through provider sign-in and saves your choices for this checkout.
@@ -24,10 +24,9 @@ To try Factory in another repository, stand in it and start Factory by its full 
 ```sh
 cd ~/git/my-project
 ~/git/httpkt/factory init
-~/git/httpkt/factory setup
 ```
 
-Both work on the repository you stand in, a linked worktree included. In a repository other than httpkt, Factory can so far only run init and setup: a complete task needs build and test verification Factory supports, and today that is httpkt's Maven build.
+Init and the setup it leads on to work on the repository you stand in, a linked worktree included. In a repository other than httpkt, Factory can so far only run init and setup: a complete task needs build and test verification Factory supports, and today that is httpkt's Maven build.
 
 Start with a small change whose outcome you can describe in one sentence. This example starts an automatic run and can use your model subscription.
 
@@ -264,7 +263,7 @@ A changed source file in scope, a changed specification, a changed policy, instr
 
 It lists what the repository holds and which files show it: languages, build files, CI, tests and source, with commands written in the repository kept apart from commands it only suggests. It reads files Git tracks or would track, so a new repository counts before its first commit. It skips Factory's own files, `.env` files, anything that looks like a credential, build output and caches, and runs nothing it finds. It reads at most 16 KB of README.md and of AGENTS.md, 8 KB of any other file and 48 KB in all, and a model call gets no more than that. A document longer than 16 KB counts as present, whatever its first part holds, and is never offered for replacement. A folder where README.md or AGENTS.md belongs stops init with a message that names it. It then creates `.ai-factory/factory.local.toml` from the example, with both consents set to no, after making sure Git ignores it. A file that exists is kept byte for byte, so init can be run again at any time.
 
-When README.md and AGENTS.md exist, that is all: no provider, model or sign-in is involved. When one is missing or empty, init offers two ways on, drafting it now or writing it yourself and running init again. Drafting means one model call for both documents. You choose the provider and the model, from the CLI's own model list where it has one (Codex, agy) or as a model ID (Claude), sign in with the official CLI if needed, and see the provider, the model, the files sent and that it uses your subscription before you answer. That yes covers this call only. The drafts are shown before anything is written, and a document someone wrote in the meantime is kept. Ctrl-C during the call stops the provider's process and writes nothing; the next init asks for your yes again before any new call. A draft you did not save is offered again by the next init, without a new call, as long as the repository is unchanged. Without a terminal, init only reports what is missing.
+When README.md and AGENTS.md exist, that is all: no provider, model or sign-in is involved. In a terminal, init then asks `Continue to setup now? [Y/n]`: Enter or `y` starts the same setup as `./factory setup` in that repository, and anything else stops there with the command for later. The question comes only when both documents are in place, and never without a terminal. When one is missing or empty, init offers two ways on, drafting it now or writing it yourself and running init again. Drafting means one model call for both documents. You choose the provider when more than one supported CLI is installed (with one, init names it and goes on) and the model, from the CLI's own model list where it has one (Codex, agy) or as a model ID (Claude), sign in with the official CLI if needed, and see the provider, the model, the files sent and that it uses your subscription before you answer. That yes covers this call only. The drafts are shown before anything is written, rendered as Factory shows other Markdown (Glow on a terminal that has it, the source otherwise), and a document someone wrote in the meantime is kept. Ctrl-C during the call stops the provider's process and writes nothing; the next init asks for your yes again before any new call. A draft you did not save is offered again by the next init, without a new call, as long as the repository is unchanged. Without a terminal, init only reports what is missing.
 
 In a repository without Factory settings, init also writes a minimal shared `.ai-factory/factory.toml` that belongs in version control and says that build and test verification is not supported there yet. Such a repository gets documentation and personal setup (`setup` chooses your provider and model and saves your consents), and no complete task: Factory says so rather than offering one.
 

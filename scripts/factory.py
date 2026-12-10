@@ -893,7 +893,11 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     if args.command == "init":
         require(standing is not None, "init works on a Git repository. Run it from inside one, or run git init first.")
-        return initialize.init(root, ROOT, ask=input if interactive else None)
+        code = initialize.init(root, ROOT, ask=input if interactive else None)
+        # Documents and settings are ready and someone can answer: offer the setup that comes next anyway.
+        if code != 0 or not interactive or not initialize.continue_to_setup(root, ROOT, input):
+            return code
+        args.command = "setup"
     if not (root / ".ai-factory/factory.toml").is_file():
         raise Blocked(f"Factory is not set up in {root}. Start with: {initialize.command(root, ROOT)} init")
     if initialize.context_only(root):

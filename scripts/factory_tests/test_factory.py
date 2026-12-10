@@ -17,6 +17,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
+from factory_engine import views
 from factory_engine.core import Blocked, State, identity, load_config, profile, sha
 from factory_engine.intake import HEADINGS, load_tasks, register
 from factory_engine.providers import (CATALOG, INVALID_MODE, SIGN_IN_REQUIRED, SIGNED_IN, UNVERIFIED,
@@ -596,6 +597,15 @@ class WorkflowTest(unittest.TestCase):
         self.flow.collect_runs()
         self.assertEqual({run["stage"]: run.get("failure_kind") for run in self.flow.data["runs"]},
                          {"refine": None, "plan": "interrupted"}, "the report shows it as a call without a result")
+        # Status and report read a record that has no seconds, model or verdict.
+        info = views.status(self.flow)
+        self.assertEqual(info["model_calls"]["total"], 2)
+        views.status_text(info, views.technical(self.flow))
+        report = views.report_markdown(self.flow, info)
+        self.assertRegex(report, r"\| plan \| .* \| 0 \| interrupted \|")
+        steps = {step["stage"]: step for step in views.measurements(self.flow, info)["calls"]["steps"]}
+        self.assertEqual((steps["plan"]["calls"], steps["plan"]["failed"], steps["refine"]["failed"]), (1, 1, 0),
+                         "a call without a result is counted, and not as a success")
 
     def test_complete_parallel_tdd_preserves_source_and_requires_final_approval(self):
         before = identity(self.root, self.cfg)

@@ -107,11 +107,14 @@ def python_repository(path, *, readme=None, agents=None):
     return path
 
 
+INTERRUPT = object()  # as an answer: Ctrl-C at that question instead of a typed line
+
+
 def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None):
     """Run a command on a terminal of its own and answer its questions in order.
 
     answers: (text the question contains, answer) pairs. Returns the exit code and everything printed.
-    A question that is not asked in time fails with the output so far.
+    A question that is not asked in time fails with the output so far. The answer INTERRUPT sends SIGINT.
     interrupt_when: a file; once it exists the command gets SIGINT, as Ctrl-C gives it. Provider CLIs run in a
     session of their own, so the terminal's Ctrl-C reaches only Factory, which must stop them itself.
     """
@@ -128,7 +131,10 @@ def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None):
             if pending and pending[0][0].encode() in output.split(b"\x00")[-1]:
                 question, answer = pending.pop(0)
                 output += b"\x00"  # each question is answered once, even when the next one repeats its words
-                os.write(leader, answer.encode() + b"\n")
+                if answer is INTERRUPT:
+                    process.send_signal(signal.SIGINT)
+                else:
+                    os.write(leader, answer.encode() + b"\n")
             ready, _, _ = select.select([leader], [], [], 0.2)
             if ready:
                 try:

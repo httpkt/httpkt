@@ -16,12 +16,13 @@ import unittest
 from unittest.mock import patch
 
 import init_support as support
-from init_support import FACTORY, ROOT, calls, converse, python_repository, tools
+from init_support import FACTORY, INTERRUPT, ROOT, calls, converse, python_repository, tools
 from factory_engine import initialize, onboarding
 from factory_engine.core import Blocked, load_config
 
-DRAFT_BOTH = [("Draft now or write yourself?", "d"), ("Which provider", ""), ("Model: ", "1"),
+DRAFT_BOTH = [("Draft now or write yourself?", "d"), ("Model: ", "1"),
               ("Remember", "y"), ("Run this model call?", "y")]
+STOP = ("Continue to setup now?", "n")  # init is complete: the owner stops there
 
 
 def engine_state():
@@ -370,7 +371,7 @@ class InterruptTest(Repositories):
         running = self.bin / "codex.running"
         started = __import__("time").monotonic()
         code, text = converse([str(FACTORY), "init"], repo, self.env,
-                              [("Draft now or write yourself?", "d"), ("Which provider", ""), ("Model: ", "1"),
+                              [("Draft now or write yourself?", "d"), ("Model: ", "1"),
                                ("Remember", "y"), ("Run this model call?", "y")],
                               timeout=30, interrupt_when=running)
         self.assertEqual(code, 130, text)
@@ -406,7 +407,7 @@ class DocumentsTest(Repositories):
 
     def test_one_approved_call_drafts_both_documents_and_writes_them_after_a_preview(self):
         repo = python_repository(self.folder / "calc")
-        code, out = self.init(repo, [*DRAFT_BOTH, ("Save README.md and AGENTS.md", "y")])
+        code, out = self.init(repo, [*DRAFT_BOTH, ("Save README.md and AGENTS.md", "y"), STOP])
         self.assertEqual(code, 0, out)
         models = calls(self.bin, "model")
         self.assertEqual(len(models), 1)
@@ -417,6 +418,8 @@ class DocumentsTest(Repositories):
         self.assertNotIn("do-not-send-this-value", prompt)
         self.assertNotIn(str(self.folder), prompt, "the prompt names the repository, not the owner's folders")
         self.assertIn("Provider: Codex · model fake-large", out)
+        self.assertNotIn("Which provider", out, "one installed provider is nothing to choose between")
+        self.assertLess(out.index("Provider: Codex, the only supported CLI installed here."), out.index("Model: "))
         self.assertIn("This uses your Codex subscription quota", out)
         self.assertIn("Evidence sent: pyproject.toml, tests/test_calc.py, src/calc/__init__.py", out)
         self.assertLess(out.index("----- Draft README.md"), out.index("Save README.md and AGENTS.md"))
@@ -429,7 +432,7 @@ class DocumentsTest(Repositories):
         self.assertNotIn("factory new", out)
 
         written = self.snapshot(repo, "README.md", "AGENTS.md", ".ai-factory/factory.local.toml")
-        code, out = self.init(repo, [])
+        code, out = self.init(repo, [STOP])
         self.assertEqual(code, 0, out)
         self.assertEqual(self.snapshot(repo, "README.md", "AGENTS.md", ".ai-factory/factory.local.toml"), written)
         self.assertEqual(len(calls(self.bin, "model")), 1, "a complete repository needs no model")
@@ -437,9 +440,9 @@ class DocumentsTest(Repositories):
     def test_one_missing_document_is_drafted_with_the_other_as_context(self):
         readme = "# calc\n\nAdds numbers. Run python -m unittest.\n"
         repo = python_repository(self.folder / "calc", readme=readme)
-        code, out = self.init(repo, [("Draft now or write yourself?", "d"), ("Which provider", "codex"),
+        code, out = self.init(repo, [("Draft now or write yourself?", "d"),
                                      ("Model: ", "fake-small"), ("Remember", ""), ("Run this model call?", "y"),
-                                     ("Save AGENTS.md", "y")])
+                                     ("Save AGENTS.md", "y"), STOP])
         self.assertEqual(code, 0, out)
         prompt = calls(self.bin, "model")[0]["prompt"]
         self.assertIn("Documents to write: AGENTS.md\n", prompt)
@@ -455,11 +458,12 @@ class DocumentsTest(Repositories):
         self.assertEqual(code, 1)
         self.assertEqual(calls(self.bin), [])
         self.assertIn("Write README.md and AGENTS.md yourself", out)
+        self.assertNotIn("Continue to setup", out, "setup is offered only once both documents are there")
         self.assertFalse((repo / "README.md").exists())
 
     def test_no_to_the_model_call_calls_nothing_and_writes_nothing(self):
         repo = python_repository(self.folder / "calc")
-        answers = [*DRAFT_BOTH[:4], ("Run this model call?", "n")]
+        answers = [*DRAFT_BOTH[:3], ("Run this model call?", "n")]
         code, out = self.init(repo, answers)
         self.assertEqual(code, 1)
         self.assertEqual(calls(self.bin, "model"), [])
@@ -475,7 +479,7 @@ class DocumentsTest(Repositories):
         self.assertTrue((repo / initialize.DRAFT).is_file())
         self.assertTrue(self.ignored(repo, initialize.DRAFT))
         code, out = self.init(repo, [("Show it again, without a new model call?", "y"),
-                                     ("Save README.md and AGENTS.md", "y")])
+                                     ("Save README.md and AGENTS.md", "y"), STOP])
         self.assertEqual(code, 0, out)
         self.assertEqual(len(calls(self.bin, "model")), 1)
         self.assertTrue((repo / "README.md").is_file() and (repo / "AGENTS.md").is_file())
@@ -483,7 +487,7 @@ class DocumentsTest(Repositories):
     def test_a_document_written_during_the_call_is_kept(self):
         repo = python_repository(self.folder / "calc")
         (self.bin / "codex.race").write_text(str(repo / "README.md"))
-        code, out = self.init(repo, [*DRAFT_BOTH, ("Save README.md and AGENTS.md", "y")])
+        code, out = self.init(repo, [*DRAFT_BOTH, ("Save README.md and AGENTS.md", "y"), STOP])
         self.assertEqual(code, 0, out)
         self.assertEqual((repo / "README.md").read_text(), "# Written by a person while the draft was made\n")
         self.assertTrue((repo / "AGENTS.md").read_text().startswith("# Draft AGENTS"))
@@ -491,13 +495,103 @@ class DocumentsTest(Repositories):
 
     def test_an_empty_document_is_filled_only_after_a_yes(self):
         repo = python_repository(self.folder / "calc", readme="\n", agents="# Agents\n\nRun the tests.\n")
-        code, out = self.init(repo, [("Draft now or write yourself?", "d"), ("Which provider", ""),
+        code, out = self.init(repo, [("Draft now or write yourself?", "d"),
                                      ("Model: ", "1"), ("Remember", ""), ("Run this model call?", "y"),
-                                     ("Save README.md", "y")])
+                                     ("Save README.md", "y"), STOP])
         self.assertEqual(code, 0, out)
         self.assertIn("README.md exists but is empty", out)
         self.assertTrue((repo / "README.md").read_text().startswith("# Draft README"))
         self.assertEqual((repo / "AGENTS.md").read_text(), "# Agents\n\nRun the tests.\n")
+
+
+class PreviewTest(Repositories):
+    def test_a_draft_is_shown_through_the_markdown_renderer_on_a_terminal(self):
+        glow = self.bin / "glow"  # stands in for Glow: marks what it rendered, so the test can tell it was used
+        glow.write_text(f"#!{support.sys.executable}\nimport sys\n"
+                        "print('[glow ' + ' '.join(sys.argv[1:3]) + ']')\n"
+                        "print(sys.stdin.read().replace('# ', 'RENDERED '))\n")
+        glow.chmod(0o755)
+        repo = python_repository(self.folder / "calc")
+        code, out = converse([str(FACTORY), "init"], repo, self.env,
+                             [*DRAFT_BOTH, ("Save README.md and AGENTS.md", "y"), STOP], 90)
+        self.assertEqual(code, 0, out)
+        for name, title in (("README.md", "Draft README"), ("AGENTS.md", "Draft AGENTS")):
+            start, end = out.index(f"----- Draft {name} ("), out.index(f"----- End of {name} -----")
+            shown = out[start:end]
+            self.assertIn("[glow --width ", shown)
+            self.assertIn(f"RENDERED {title}", shown)
+            self.assertNotIn(f"# {title}", shown, "the renderer's output is shown, not the source beside it")
+        self.assertLess(out.index("----- End of AGENTS.md -----"), out.index("Save README.md and AGENTS.md"))
+        self.assertTrue((repo / "README.md").read_text().startswith("# Draft README"), "the file gets the source")
+
+
+class InitToSetupTest(Repositories):
+    """A complete init in a terminal offers the setup that comes next. Nothing else starts it."""
+
+    def ready(self):
+        return python_repository(self.folder / "calc", readme="# calc\n", agents="# Agents\n")
+
+    def test_enter_goes_on_to_setup_where_no_task_can_run_yet(self):
+        repo = self.ready()
+        code, out = converse([str(FACTORY), "init"], repo, self.env, [
+            ("Continue to setup now? [Y/n]", ""), ("Model: ", "2"), ("Use your existing subscriptions", "y"),
+            (f"Write {onboarding.LOCAL_FILE}?", "y")])
+        self.assertEqual(code, 0, out)
+        self.assertLess(out.index("Documentation and personal settings are ready."), out.index(f"Factory setup · {repo}"))
+        self.assertNotIn("Which provider", out)
+        settings = initialize.load_project(repo)
+        self.assertEqual(settings["init"], {"provider": "codex", "model": "fake-small"})
+        self.assertTrue(settings["factory"]["subscription_confirmed"])
+        self.assertEqual(calls(self.bin, "model"), [], "existing documents and setup need no model")
+
+    def test_yes_goes_on_to_the_ordinary_setup_of_a_configured_repository(self):
+        repo = httpkt_copy(self.folder / "httpkt")
+        code, out = converse([str(FACTORY), "init"], repo, self.env, [
+            ("Continue to setup now? [Y/n]", "y"), ("Which signed-in providers do you want to use?", ""),
+            ("Use your existing subscriptions", "y"), (f"Write {onboarding.LOCAL_FILE}?", "y"),
+            ("Where do you want to review a candidate's changes?", "")])
+        self.assertLess(out.index("Continue to setup now?"), out.index(f"Factory check · {repo}"), out)
+        self.assertIn(f"Wrote {onboarding.LOCAL_FILE}.", out)
+        settings = tomllib.loads((repo / onboarding.LOCAL_FILE).read_text())
+        self.assertTrue(settings["factory"]["subscription_confirmed"])
+        self.assertEqual(settings["roles"]["architect"]["provider"], "codex")
+        self.assertNotIn("Traceback", out)
+        self.assertEqual(calls(self.bin, "model"), [])
+
+    def test_no_or_anything_else_stops_after_init_with_the_command_for_later(self):
+        repo = self.ready()
+        for answer in ("n", "later"):
+            with self.subTest(answer=answer):
+                code, out = converse([str(FACTORY), "init"], repo, self.env, [("Continue to setup now?", answer)])
+                self.assertEqual(code, 0, out)
+                self.assertIn(f"Next\n  {FACTORY} setup", out)
+                self.assertIn(f"Setup was not started. Run it when you are ready: {FACTORY} setup", out)
+                self.assertNotIn("Factory setup ·", out)
+        self.assertEqual(calls(self.bin), [], "no sign-in check, no model")
+
+    def test_without_a_terminal_init_ends_as_before(self):
+        repo = self.ready()
+        code, out, err = self.factory(repo, "init")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertNotIn("Continue to setup", out)
+        self.assertNotIn("Factory setup ·", out)
+        self.assertTrue(out.rstrip().endswith(f"{FACTORY} setup    choose your provider and model, sign in and save "
+                                              "your consents"), out[-300:])
+
+    def test_ctrl_c_at_the_question_or_in_the_setup_that_follows_ends_cleanly(self):
+        repo = self.ready()
+        self.factory(repo, "init")
+        local = repo / onboarding.LOCAL_FILE
+        before = local.read_bytes()
+        for answers in ([("Continue to setup now?", INTERRUPT)],
+                        [("Continue to setup now?", ""), ("Model: ", INTERRUPT)]):
+            with self.subTest(at=answers[-1][0]):
+                code, out = converse([str(FACTORY), "init"], repo, self.env, answers, 30)
+                self.assertEqual(code, 130, out)
+                self.assertNotIn("Traceback", out)
+                self.assertEqual(local.read_bytes(), before, "nothing half written")
+                self.assertEqual(sorted(path.name for path in local.parent.iterdir() if ".tmp" in path.name), [])
+        self.assertEqual(calls(self.bin, "model"), [])
 
 
 class SignInTest(Repositories):
@@ -505,9 +599,9 @@ class SignInTest(Repositories):
         repo = python_repository(self.folder / "calc")
         (self.bin / "codex.state").write_text("signed-out")
         code, out = converse([str(FACTORY), "init"], repo, self.env, [
-            ("Draft now or write yourself?", "d"), ("Which provider", ""),
+            ("Draft now or write yourself?", "d"),
             ("Sign in to Codex using your browser?", "y"), ("Model: ", "1"), ("Remember", ""),
-            ("Run this model call?", "y"), ("Save README.md and AGENTS.md", "y")])
+            ("Run this model call?", "y"), ("Save README.md and AGENTS.md", "y"), STOP])
         self.assertEqual(code, 0, out)
         kinds = [entry["kind"] for entry in calls(self.bin)]
         self.assertEqual(kinds.count("login"), 1)
@@ -521,7 +615,7 @@ class SignInTest(Repositories):
                 (self.bin / "codex.login").write_text(login)
                 (self.bin / "calls.jsonl").unlink(missing_ok=True)
                 code, out = converse([str(FACTORY), "init"], repo, self.env, [
-                    ("Draft now or write yourself?", "d"), ("Which provider", ""),
+                    ("Draft now or write yourself?", "d"),
                     ("Sign in to Codex using your browser?", answer)])
                 self.assertEqual(code, 1, out)
                 self.assertEqual(calls(self.bin, "model"), [])
@@ -532,7 +626,7 @@ class SignInTest(Repositories):
     def test_an_interrupted_sign_in_ends_init_and_writes_nothing(self):
         repo = python_repository(self.folder / "calc")
         (self.bin / "codex.state").write_text("signed-out")
-        answers = iter(["d", "", "y"])
+        answers = iter(["d", "y"])
 
         def interrupted(argv, **options):
             raise KeyboardInterrupt
@@ -548,7 +642,7 @@ class SignInTest(Repositories):
 class ProviderChoiceTest(Repositories):
     def test_claude_lists_no_models_so_init_asks_for_an_explicit_model_id_and_says_what_the_yes_covers(self):
         repo = python_repository(self.folder / "calc")
-        answers = iter(["d", "claude", "claude-opus-5-5", "", "y", "y"])
+        answers = iter(["d", "claude-opus-5-5", "", "y", "y"])
         sent = []
 
         def invoke(self_, role, model, prompt, cwd, schema):
@@ -564,8 +658,30 @@ class ProviderChoiceTest(Repositories):
         self.assertEqual(code, 0, text)
         self.assertIn("Claude has no model list Factory can read without a model call. Enter a model ID", text)
         self.assertIn("authorizes your Claude subscription for it", text)
+        self.assertIn("Provider: Claude, the only supported CLI installed here.", text)
+        self.assertNotIn("Continue to setup", text, "the offer belongs to the command in a terminal")
+        self.assertIn("----- Draft README.md (1 lines) -----\n# R\n----- End of README.md -----", text,
+                      "without a terminal the draft is shown as its Markdown source")
+        self.assertIn("----- Draft AGENTS.md (1 lines) -----\n# A\n----- End of AGENTS.md -----", text)
         self.assertEqual(sent, [({"provider": "claude", "model": "claude-opus-5-5"}, [])],
                          "one call, in an empty folder: the model sees only the evidence it was given")
+
+    def test_with_several_providers_installed_the_owner_chooses_one(self):
+        repo = python_repository(self.folder / "calc")
+        answers = iter(["d", "claude", "claude-opus-5-5", "", "y", "y"])
+        asked, sent = [], []
+
+        def invoke(self_, role, model, prompt, cwd, schema):
+            sent.append(model["provider"])
+            return type("Result", (), {"data": {"readme": "# R\n", "agents": "# A\n"}, "error": None})()
+
+        with patch.object(initialize, "installed", return_value={"codex": "/bin/codex", "claude": "/bin/claude"}), \
+                patch.object(initialize, "ready_to_call", return_value=True), \
+                patch.object(initialize.Providers, "invoke", invoke), redirect_stdout(StringIO()) as out:
+            code = initialize.init(repo, ask=lambda question: asked.append(question) or next(answers))
+        self.assertEqual((code, sent), (0, ["claude"]), out.getvalue())
+        self.assertEqual(asked[1], "Which provider should write the drafts? [codex, claude] (codex) ")
+        self.assertNotIn("the only supported CLI", out.getvalue())
 
     def test_agy_gets_the_guided_sign_in_that_names_the_command_to_run_again(self):
         said = []
@@ -627,7 +743,7 @@ class SetupAfterInitTest(Repositories):
         local = repo / ".ai-factory/factory.local.toml"
         starter = local.read_text()
         code, out = converse([str(FACTORY), "setup"], repo, self.env, [
-            ("Which provider", ""), ("Model: ", "2"), ("Use your existing subscriptions", "y"),
+            ("Model: ", "2"), ("Use your existing subscriptions", "y"),
             (f"Write {onboarding.LOCAL_FILE}?", "y")])
         self.assertEqual(code, 0, out)
         settings = initialize.load_project(repo)
