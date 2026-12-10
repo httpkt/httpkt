@@ -61,6 +61,11 @@ PLACEHOLDERS = ("{module}", "{suite}", "{class}", "{test_file}")
 BUILD_TOOLS = {"maven": "mvn"}
 
 
+def build_output(name, folders):
+    """Whether a path is inside one of the folders the project lets its checks write in."""
+    return bool(set(PurePosixPath(name).parts) & set(folders))
+
+
 def strings(value):
     return isinstance(value, list) and all(isinstance(item, str) and item for item in value)
 
@@ -87,14 +92,19 @@ def check_command(name, item, placeholders=False):
     require(strings(item.get("output", [])), f"{name}: output lists the texts the command must print")
 
 
-def report_files(name, value, placeholders=False):
-    """Where a command leaves its JUnit XML: files inside the repository, the last part may hold a *."""
+def report_files(name, value, folders, placeholders=False):
+    """Where a command leaves its JUnit XML: files in a build folder of the repository, the last part may hold a *.
+
+    A report is build output. So a file that is there before the command runs can be removed, and no file the
+    task covers can ever be read as a report."""
     require(isinstance(value, str) and value and "\\" not in value, f"{name}: invalid report path")
     path = PurePosixPath(plain(value) if placeholders else value)
     checked = PurePosixPath(value)
     require(not checked.is_absolute() and str(checked) == value and not any(brace in str(path) for brace in "{}")
             and all(part not in {".", "..", ".git"} and not set(part) & set("?[]") for part in checked.parts)
             and not any("*" in part for part in checked.parts[:-1]), f"{name}: invalid report path {value!r}")
+    require(build_output(value, folders),
+            f"{name}: the report path {value!r} is not inside a folder listed in build_directories")
 
 
 def quality_checks(quality):
@@ -110,6 +120,11 @@ def quality_checks(quality):
                      "[[quality.checks]] and the RED command in [quality.red], each with its command, its JDK "
                      "and its test reports.")
     require(set(quality) <= QUALITY_KEYS, "Unsupported [quality] options: " + ", ".join(sorted(set(quality) - QUALITY_KEYS)))
+    # The folders a check may write in, by name at any depth. Everything else it leaves behind is refused.
+    folders = quality.setdefault("build_directories", [])
+    require(strings(folders) and len(set(folders)) == len(folders)
+            and all(re.fullmatch(r"[A-Za-z0-9._-]+", folder) and folder not in {".", "..", ".git"} for folder in folders),
+            "build_directories lists folder names, such as target or __pycache__, without a path")
     checks, red = quality.get("checks"), quality.get("red")
     require(isinstance(checks, list) and checks, "Configure at least one check in [[quality.checks]]")
     seen = {}
@@ -125,7 +140,8 @@ def quality_checks(quality):
                 and all(isinstance(label, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", label)
                         for label in reports), f"{name}: reports names each group of test reports and where it is written")
         for path in reports.values():
-            report_files(name, path)
+            report_files(name, path, folders)
+        require(len(set(reports.values())) == len(reports), f"{name}: two groups of reports name the same files")
         require(check.get("when", "production") == "production", f'{name}: when can only be "production"')
         if "needs" in check:
             needed = seen.get(check["needs"])
@@ -135,7 +151,7 @@ def quality_checks(quality):
     require(isinstance(red, dict) and {"argv", "reports"} <= set(red) <= RED_KEYS,
             "[quality.red] has argv and reports, and may have " + ", ".join(sorted(RED_KEYS - {"argv", "reports"})))
     check_command("red", red, placeholders=True)
-    report_files("red", red["reports"], placeholders=True)
+    report_files("red", red["reports"], folders, placeholders=True)
     require(strings(red.get("failure_types", [])) and type(red.get("exit_code", 1)) is int and red.get("exit_code", 1) > 0,
             "red: failure_types lists the failure types that count, exit_code is the code a failed test run ends with")
     modules = quality.get("modules", [])
@@ -144,11 +160,6 @@ def quality_checks(quality):
             "Invalid module folders")
     require(modules or not any("{module}" in part for part in [*red["argv"], red["reports"]]),
             "red: {module} needs the module folders listed in modules")
-    # The folders a check may write in, by name at any depth. Everything else it leaves behind is refused.
-    folders = quality.setdefault("build_directories", [])
-    require(strings(folders) and len(set(folders)) == len(folders)
-            and all(re.fullmatch(r"[A-Za-z0-9._-]+", folder) and folder not in {".", "..", ".git"} for folder in folders),
-            "build_directories lists folder names, such as target or __pycache__, without a path")
     require(re.fullmatch(r"[A-Z][A-Z0-9_]*", quality.get("cache_env", "X"))
             and quality.get("cache_env") not in {"PATH", "HOME", "JAVA_HOME"}, "Invalid cache_env")
     return checks

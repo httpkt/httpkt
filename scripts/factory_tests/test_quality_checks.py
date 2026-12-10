@@ -29,7 +29,7 @@ MARKER = "[F001 regression]"
 
 def python_project():
     """[quality] of a project that has neither Maven nor Java: one test run, with pytest writing the report."""
-    return {"diff": ["git", "diff", "--check"],
+    return {"diff": ["git", "diff", "--check"], "build_directories": ["build"],
             "red": {"argv": ["python3", "-m", "pytest", "{test_file}", "--junitxml=build/red.xml"],
                     "reports": "build/red.xml"},
             "checks": [{"name": "TESTS", "argv": ["python3", "-m", "pytest", "--junitxml=build/tests.xml"],
@@ -107,13 +107,21 @@ class ContractTest(unittest.TestCase):
         self.refused("exit_code is the code", lambda q: q["red"].update(exit_code=0))
 
     def test_build_folders_are_plain_folder_names(self):
-        quality = python_project()
-        quality_checks(quality)
-        self.assertEqual(quality["build_directories"], [], "a project that names none lets its checks write nowhere")
         for folders in ("build", ["build/classes"], ["*"], [".."], [".git"], ["build", "build"], [""]):
             with self.subTest(folders):
                 self.refused("build_directories lists folder names",
                              lambda q: q.update(build_directories=folders), python_project())
+
+    def test_a_report_is_build_output_and_two_groups_never_name_the_same_files(self):
+        # Outside a build folder a report could be a file of the task, and one left behind could not be removed.
+        self.refused("is not inside a folder listed in build_directories",
+                     lambda q: q["checks"][0].update(reports={"tests": "reports/tests.xml"}), python_project())
+        self.refused("is not inside a folder listed in build_directories",
+                     lambda q: q.pop("build_directories"), python_project())
+        self.refused("is not inside a folder listed in build_directories",
+                     lambda q: q["red"].update(reports="{module}/reports/TEST-*.xml"))
+        self.refused("two groups of reports name the same files",
+                     lambda q: q["checks"][0]["reports"].update(again="build/tests.xml"), python_project())
 
     def test_doctor_looks_for_the_programs_the_checks_start_by_name(self):
         self.assertEqual(check_programs(httpkt()), ["mvn"], "the consumer script is a file of the repository")
@@ -261,6 +269,81 @@ class OtherProjectTest(Runs):
         self.assertEqual(red_command(task, legacy.CFG["quality"]["red"]),
                          (["mvn", "-B", "-ntp", "-pl", "httpkt-dsl", "clean", "test", "-Dtest=DslTest"],
                           "httpkt-dsl/target/surefire-reports/TEST-*.xml"))
+
+
+class ReportIntegrityTest(Runs):
+    """What is read as evidence was written by the command that just ran, inside the workspace, and once."""
+
+    def project(self):
+        """A packaging check, and tests that use the package: they share its folder and its build output."""
+        settings = python_project()
+        settings["checks"] = [
+            {"name": "PACKAGE", "argv": ["python3", "-m", "build"], "reports": {"package": "build/package.xml"}},
+            {"name": "INSTALLED", "argv": ["pytest"], "needs": "PACKAGE", "reports": {"tests": "build/*.xml"}}]
+        return settings
+
+    def test_a_report_the_earlier_check_left_behind_is_not_read_as_this_checks_result(self):
+        # INSTALLED shares the folder with PACKAGE and writes nothing: PACKAGE's report matches its pattern.
+        records = self.green(self.project(), lambda argv: {"build/package.xml": PASSED} if argv[0] == "python3" else None)
+        self.assertEqual([(r["gate"], r["passed"], r.get("tests")) for r in records[1:]],
+                         [("PACKAGE", True, 2), ("INSTALLED", False, 0)])
+        self.assertTrue((self.work / "evidence/PACKAGE-package/package.xml").is_file(), "its evidence was kept first")
+
+    def test_a_report_from_before_the_run_is_removed_before_the_command_starts(self):
+        (self.work / "candidate/build").mkdir()
+        (self.work / "candidate/build/tests.xml").write_text(PASSED)
+        records = self.green(python_project(), lambda argv: None)  # the command writes no report
+        self.assertEqual((records[1]["passed"], records[1]["tests"]), (False, 0))
+
+    def test_red_does_not_read_a_report_from_before_its_run(self):
+        failed = ('<testsuite name="tests.test_a" tests="2" failures="1" errors="0" skipped="0"><testcase name="kept"/>'
+                  f'<testcase name="fixed"><failure message="{MARKER}"/></testcase></testsuite>')
+        (self.work / "candidate/build").mkdir()
+        (self.work / "candidate/build/red.xml").write_text(failed)
+        task = {"test_files": ["tests/test_a.py"], "red_suite": "tests.test_a", "red_marker": MARKER}
+        cfg, run = self.quality(python_project(), lambda argv: None, code=1)
+        with patch("factory_engine.quality.run_process", side_effect=run), redirect_stdout(StringIO()):
+            record, = Quality(cfg).red(task, self.work / "candidate", self.work / "evidence")
+        self.assertEqual((record["passed"], record["tests"]), (False, 0))
+
+    def test_a_report_that_is_a_link_or_sits_behind_one_is_refused_and_nothing_outside_is_touched(self):
+        outside = self.work / "outside"
+        outside.mkdir()
+        (outside / "tests.xml").write_text(PASSED)
+
+        def link_to_file(argv):
+            if argv[0] == "python3":
+                (self.work / "candidate/build").mkdir(exist_ok=True)
+                (self.work / "candidate/build/tests.xml").symlink_to(outside / "tests.xml")
+
+        def link_to_folder(argv):
+            if argv[0] == "python3":
+                (self.work / "candidate/build").symlink_to(outside, target_is_directory=True)
+        for name, writes in (("the report is a link", link_to_file), ("its folder is a link", link_to_folder)):
+            with self.subTest(name):
+                with self.assertRaisesRegex(Blocked, "is a link or leads outside the workspace"):
+                    self.green(python_project(), writes)
+                self.assertEqual((outside / "tests.xml").read_text(), PASSED, "the file outside is still there")
+                for left in (self.work / "candidate/build/tests.xml", self.work / "candidate/build"):
+                    if left.is_symlink():
+                        left.unlink()
+                if (self.work / "candidate/build").is_dir():
+                    (self.work / "candidate/build").rmdir()
+
+    def test_a_link_left_where_a_report_goes_stops_the_check_before_anything_is_removed(self):
+        outside = self.work / "outside.xml"
+        outside.write_text(PASSED)
+        (self.work / "candidate/build").mkdir()
+        (self.work / "candidate/build/tests.xml").symlink_to(outside)
+        with self.assertRaisesRegex(Blocked, "is a link or leads outside the workspace"):
+            self.green(python_project(), lambda argv: None)
+        self.assertEqual((outside.read_text(), self.started[-1][0]), (PASSED, "git"), "no check started")
+
+    def test_a_file_two_groups_match_is_not_counted_twice(self):
+        settings = python_project()
+        settings["checks"][0]["reports"] = {"unit": "build/tests.xml", "all": "build/*.xml"}
+        with self.assertRaisesRegex(Blocked, "build/tests.xml is counted by two groups of reports"):
+            self.green(settings, lambda argv: {"build/tests.xml": PASSED} if argv[0] == "python3" else None)
 
 
 class BuildFolderTest(Runs):
@@ -414,8 +497,9 @@ class DoctorTest(unittest.TestCase):
     def test_doctor_asks_for_the_programs_and_jdks_the_checks_name(self):
         cfg = copy.deepcopy(legacy.CFG)
         cfg["quality"] = {**python_project(), "java_versions": [], "require_all_java_versions": True,
-                          "build_directories": []}
-        cfg["quality"]["checks"].append({"name": "LINT", "argv": ["ruff", "check"], "reports": {"lint": "lint.xml"}})
+                          "build_directories": ["build"]}
+        cfg["quality"]["checks"].append({"name": "LINT", "argv": ["ruff", "check"],
+                                         "reports": {"lint": "build/lint.xml"}})
         with tempfile.TemporaryDirectory() as folder, patch("factory_engine.onboarding.capabilities",
                                                             return_value={"ok": False, "detail": "not installed"}):
             found = onboarding.survey(Path(folder), cfg, {"git": "/bin/git", "python3": "/bin/python3"}.get)
