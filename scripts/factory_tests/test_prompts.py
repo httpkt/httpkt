@@ -228,6 +228,30 @@ class PromptFileTest(PromptFixture):
                 path.write_bytes(original)
                 self.assertEqual(flow.policy_hash(), before)
 
+    def test_a_saved_answer_is_bound_to_the_prompt_text_that_was_actually_sent(self):
+        # A result is reused only for the same effective prompt: the engine's wording with the project's values.
+        binding = {"task_id": "F900", "baseline_commit": "0" * 40, "source_fingerprint": "f" * 64,
+                   "plan_hash": None, "diff_hash": None, "stage": "review"}
+        saved = lambda flow: flow.saved_call("review", "architect", "fake-model", binding)
+        flow = self.flow("standard", refinement())
+        prompt, _, cached, _ = saved(flow)
+        self.assertEqual(saved(self.flow("standard", refinement()))[2], cached, "the same call finds the same answer")
+        path = self.prompt_file("review")
+        path.write_text(path.read_text() + " Be brief.")
+        changed_prompt, _, other, reuse = saved(self.flow("standard", refinement()))
+        self.assertIn("Be brief.", changed_prompt)
+        self.assertNotEqual((other, reuse), (cached, True), "new wording in the engine asks the model again")
+        self.assertNotEqual(other, cached)
+        # The project's own values are part of that text too.
+        tests = dict(binding, stage="tests")
+        one = self.flow("standard", refinement())
+        one.task.update(verification="red", red_marker="[F900 regression]")
+        two = self.flow("standard", refinement())
+        two.task.update(verification="red", red_marker="[F900 regression]")
+        two.cfg["quality"] = {**two.cfg["quality"], "red": {**two.cfg["quality"]["red"], "assertion": "an AssertJ assertion"}}
+        self.assertNotEqual(one.saved_call("tests", "test_writer", "fake-model", tests, (TEST_FILE,))[2],
+                            two.saved_call("tests", "test_writer", "fake-model", tests, (TEST_FILE,))[2])
+
     def test_the_prompts_come_from_the_running_engine_and_never_from_the_repository_of_the_task(self):
         # The repository of the task holds no prompt file. A copy someone left there changes nothing: it is
         # not read, and it is not what an approval is bound to.

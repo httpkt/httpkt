@@ -1,6 +1,7 @@
-# Factory working on its own engine (scripts/factory.py, scripts/factory_engine/, scripts/factory_tests/).
-# Not read where it lies. For a self-hosted task it is copied over .ai-factory/factory.toml in a separate
-# candidate checkout, and a second, stable checkout runs the task: see HANDOVER.md.
+# Factory working on its own engine. Not read where it lies: it is the .ai-factory folder of a small
+# repository of its own, the candidate, which holds a copy of this checkout in the folder engine/. A second,
+# stable checkout of Factory runs the task there. The Factory tests in engine/ keep their own example
+# project, engine/.ai-factory, untouched. How to set this up: .ai-factory/profiles/factory-engine/README.md.
 schema_version = 2
 project = "factory-engine"
 default_pipeline = "fast"
@@ -160,18 +161,18 @@ example = 'self.assertEqual(expected, actual, "{marker} reason")'
 
 [[quality.checks]]
 name = "FACTORY-TESTS"
-argv = ["python3", "-B", "{engine_unittest_junit}", "--output", "build/tests.xml", "--discover", "scripts/factory_tests"]
+argv = ["python3", "-B", "{engine_unittest_junit}", "--output", "build/tests.xml", "--discover", "engine/scripts/factory_tests"]
 reports = { tests = "build/tests.xml" }
 
-# The tests read the whole checkout: the httpkt profile, the documents and the example project are fixtures to them.
+# The tests read the whole copy: its httpkt profile, documents and modules are fixtures to them.
 [workspace]
-files = ["factory", "AGENTS.md", "CLAUDE.md", "README.md", "CHANGELOG.md", "LICENSE", "pom.xml", ".gitignore"]
-prefixes = ["scripts/", ".ai-factory/", "docs/", "httpkt-dsl/", "httpkt-functions/", "consumer-tests/", ".github/"]
+files = [".gitignore"]
+prefixes = ["engine/"]
 
 [classification]
 source_extensions = [".py"]
-production_directories = ["scripts"]
-test_directories = ["scripts/factory_tests"]
+production_directories = ["engine/scripts"]
+test_directories = ["engine/scripts/factory_tests"]
 documentation_extensions = [".md"]
-documentation_files = [".ai-factory/README.md"]
-documentation_directories = ["docs/architecture"]
+documentation_files = ["engine/.ai-factory/README.md"]
+documentation_directories = ["engine/docs/architecture"]
