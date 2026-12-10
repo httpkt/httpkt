@@ -7,7 +7,8 @@ import tempfile
 import threading
 import xml.etree.ElementTree as ET
 
-from .core import BUILD_TOOLS, PLACEHOLDERS, Blocked, atomic_write, check_programs, read_manifest, require
+from .core import (BUILD_TOOLS, PLACEHOLDERS, Blocked, atomic_write, build_output, check_programs, read_manifest,
+                   require)
 from .providers import environment, metadata, redact, run_process
 
 
@@ -127,9 +128,19 @@ def required(check, task):
     return "when" not in check or bool(task.get("consumer_required"))
 
 
-def build_output(name, folders):
-    """Whether a path is inside one of the folders the project lets its checks write in."""
-    return bool(set(Path(name).parts) & set(folders))
+def report_paths(directory, pattern):
+    """The files a report pattern names in the folder a command ran in, each held to that folder.
+
+    A link, or a folder on the way that leads out of the workspace, is refused: what is read as evidence and
+    what is removed before a run is then always a file the command itself could write."""
+    home = directory.resolve()
+    found = []
+    for path in sorted(directory.glob(pattern)):
+        require(not path.is_symlink() and path.resolve().is_relative_to(home),
+                f"Report {path.relative_to(directory).as_posix()} is a link or leads outside the workspace")
+        if path.is_file():
+            found.append(path)
+    return found
 
 
 def files(directory):
@@ -188,10 +199,27 @@ class Quality:
         print(f"[{name}] Exit {result.code} · {result.duration}s", flush=True)
         return result, record
 
-    def collect(self, directory, pattern, evidence, name):
+    def clear(self, directory, patterns):
+        """Before a command runs, nothing is left where it will write its reports.
+
+        A check that shares a folder with the one it needs would otherwise read what that one left behind.
+        Only files inside the workspace and inside a build folder are removed."""
+        folders = self.cfg["quality"]["build_directories"]
+        for pattern in patterns:
+            for path in report_paths(directory, pattern):
+                name = path.relative_to(directory).as_posix()
+                require(build_output(name, folders), f"Report {name} exists before its check ran, outside a build folder")
+                path.unlink()
+
+    def collect(self, directory, pattern, evidence, name, seen=None):
         """The JUnit XML a command left where the project said it would, copied to the evidence and read."""
-        paths = sorted(path for path in directory.glob(pattern) if path.is_file())
+        paths = report_paths(directory, pattern)
         for source in paths:
+            # Two groups that name the same file would count its tests twice.
+            require(seen is None or source not in seen,
+                    f"{name}: {source.relative_to(directory).as_posix()} is counted by two groups of reports")
+            if seen is not None:
+                seen.add(source)
             atomic_write(evidence / name / source.name, redact(source.read_text()).encode())
         try:
             return junit(paths)
@@ -208,6 +236,7 @@ class Quality:
         # Every value filled in is trusted configuration or a validated path of the task.
         argv, reports = red_command(task, rule)
         name = (rule["uses"][0].upper() if rule.get("uses") else "TEST") + "-RED"
+        self.clear(workspace, [reports])
         result, record = self.process(argv, workspace, evidence, name, self.runtime(rule, runtimes), rule.get("uses", ()))
         counts, failures = self.collect(workspace, reports, evidence, "red-xml")
         record.update(counts, assertions=[f["test"] for f in failures],
@@ -219,11 +248,12 @@ class Quality:
         """One configured check, and what its test reports say. Every group of reports must have run a test."""
         name = name or check["name"]
         uses = check.get("uses", ())
+        self.clear(directory, check["reports"].values())
         result, record = self.process(check["argv"], directory, evidence, name, runtime, uses)
         totals = dict(tests=0, failures=0, errors=0, skipped=0)
-        groups, failures = {}, []
+        groups, failures, seen = {}, [], set()
         for label, pattern in check["reports"].items():
-            counts, failed = self.collect(directory, pattern, evidence, f"{name}-" + label.replace("/", "-"))
+            counts, failed = self.collect(directory, pattern, evidence, f"{name}-" + label.replace("/", "-"), seen)
             groups[label] = counts
             failures += failed
             for key, count in counts.items():

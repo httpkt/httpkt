@@ -17,7 +17,8 @@ from .metrics import engine_identity
 from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
                      planned_instead, risk_source, validate_edit_changes, validate_refinement)
 from .providers import ProcessFailure, SCHEMA, failure_kind, redact
-from .quality import Quality, build_output, required
+from .core import build_output
+from .quality import Quality, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .timing import TaskTimer
 
