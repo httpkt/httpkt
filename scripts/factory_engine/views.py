@@ -58,7 +58,12 @@ def effective_stage(data):
     return data["stage"]
 
 
-def task_title(root, task):
+def task_title(root, task, data=None):
+    """The task's name where it is shown. Once refined it is the refinement's title, the one the commit gets;
+    until then it is what the owner typed, which can be a whole description cut at its length limit."""
+    refined = ((data or {}).get("refinement") or {}).get("title")
+    if refined:
+        return refined
     if task.get("title"):
         return task["title"]
     spec = root / task["directory"] / task.get("spec", "SPEC.md")
@@ -321,7 +326,7 @@ def status(flow, attention=None):
                  if timing["activity"] == "working" and not attention else next_step(flow, attention))
     return {
         "id": flow.task["id"],
-        "title": task_title(flow.root, flow.task),
+        "title": task_title(flow.root, flow.task, data),
         "kind": flow.task.get("kind"),
         "priority": flow.task.get("priority"),
         "stage": data["stage"],
@@ -470,7 +475,7 @@ def task_list(root, cfg, local):
         planned = has_plan(cfg, data)
         entries.append({"id": task["id"], "status": headline(data, planned=planned), "stage": data["stage"],
                         "now": current_step(data, planned), "priority": task.get("priority"),
-                        "kind": task.get("kind"), "title": task_title(root, task)})
+                        "kind": task.get("kind"), "title": task_title(root, task, data)})
     return sorted(entries, key=lambda e: (e["stage"] == "COMPLETED", e["priority"] or "P9", e["id"]))
 
 
@@ -578,7 +583,7 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
     Returns None when the summary cannot be made to match the binding; the caller then declines.
     """
     data, task = flow.data, flow.task
-    name = f"{task['id']} · {task_title(flow.root, task)}".rstrip(" ·")
+    name = f"{task['id']} · {task_title(flow.root, task, data)}".rstrip(" ·")
     show = command(flow, "show")
     if kind == "new source baseline":
         current = identity(flow.root, flow.cfg)

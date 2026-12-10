@@ -431,6 +431,21 @@ def offer_review(flow, screen):
         return  # No terminal to ask at: the approval itself will say so.
 
 
+def offer_plan(flow, screen):
+    """Before the plan approval: offer to show the plan where the owner is asked, as the candidate is offered
+    before the final approval. Without it, reading the plan means declining, `show --plan` and `resume`."""
+    if not screen or "plan" not in flow.data:
+        return
+    try:
+        if affirmative(terminal_answer("\nRead the plan here before you decide? y or yes shows it, "
+                                       "Enter or n skips: ")):
+            plan = flow.read_artifact(flow.data["plan"])
+            print(flush=True)
+            screen.markdown(plan)
+    except Blocked:
+        return  # No terminal to ask at, or a plan that cannot be read: the approval itself will say so.
+
+
 def commit_offer(flow):
     """The branch a local commit can be offered on with the final approval, or None with the reason printed."""
     try:
@@ -560,6 +575,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
     if stage == "PLAN_APPROVAL_REQUIRED":
         if not flow.has_approval("baseline") and not approve("baseline"):
             return False
+        if not auto or auto.asks(flow):
+            offer_plan(flow, screen)
         return approve("plan")
     if stage == "FINAL_APPROVAL_REQUIRED":
         if not auto or auto.asks(flow):

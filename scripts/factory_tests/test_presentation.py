@@ -309,7 +309,7 @@ class ApprovalTest(Presentation):
                 self.assertIsNone(HASH.search(summary), "no raw hashes in the normal view")
                 self.assertNotIn("{", summary)
         scope, plan, final = (summary for _, _, summary in self.asked)
-        self.assertIn("Scope approval · F001 · Keep path encoding stable", scope)
+        self.assertIn("Scope approval · F001 · Fix path encoding", scope)
         self.assertIn(f"Test files: {legacy.TEST_PATH}", scope)
         self.assertIn(f"Implementation files: {legacy.PROD_PATH}", scope)
         self.assertIn("Commit title: Fix path encoding", scope)
@@ -431,7 +431,7 @@ class ApprovalTest(Presentation):
         kind, binding, summary = self.asked[-1]
         self.assertEqual(kind, "new source baseline")
         self.assertEqual(binding["source_fingerprint"], identity(self.root, self.flow().cfg)["fingerprint"])
-        self.assertIn("New baseline approval · F001 · Keep path encoding stable", summary)
+        self.assertIn("New baseline approval · F001 · Fix path encoding", summary)
         self.assertIn("Source files in scope changed (2):", summary)
         self.assertIn("  M AGENTS.md", summary)
         self.assertIn("  A README.md", summary)
@@ -525,6 +525,7 @@ class ReviewTest(Presentation):
         self.ok("run", "F001", screen=screen)
         self.assertEqual(self.state()["stage"], "COMPLETED")
         offers = [question for question in self.questions if question not in {"baseline", "plan", "final"}]
+        self.assertIn("Read the plan here before you decide?", offers.pop(0))  # the plan, before its own approval
         self.assertEqual(len(offers), 1)
         self.assertIn("Look at the candidate's changes in IntelliJ IDEA before you decide?", offers[0])
         self.assertTrue(offers[0].endswith("y or yes shows them, Enter or n skips: "))
@@ -549,6 +550,36 @@ class ReviewTest(Presentation):
         self.assertIn("Not approved. Nothing was changed.", output)
         self.assertEqual(self.state()["stage"], "FINAL_APPROVAL_REQUIRED")
         self.assertNotIn("final", self.state()["approvals"])
+
+    def test_the_plan_is_offered_where_its_approval_is_asked_and_reading_it_is_not_approving(self):
+        # Live finding, F001 in a new clone: the plan approval named `show --plan`, so reading the plan meant
+        # declining, showing it and resuming. The final approval already offered its candidate in place.
+        self.refined()
+        self.ok("approve", "F001")
+        self.ok("run", "F001", "--non-interactive")
+        self.assertEqual(self.state()["stage"], "PLAN_APPROVAL_REQUIRED")
+        plan = (self.root / ".ai-factory/local/F001" / self.state()["plan"]["path"]).read_text()
+        self.questions.clear()
+        self.look, self.answer = "y\n", False
+        code, output = self.cli("approve", "F001", screen=Tools().display())
+        self.assertEqual(code, 1)
+        self.assertIn("Read the plan here before you decide? y or yes shows it, Enter or n skips: ", self.questions[0])
+        self.assertEqual(self.questions[1], "plan", "asked before the approval, not instead of it")
+        self.assertIn(plan.strip(), output)
+        self.assertNotIn("plan", self.state()["approvals"])
+        self.look = "\n"
+        self.assertNotIn(plan.strip(), self.cli("approve", "F001", screen=Tools().display())[1], "Enter skips")
+
+    def test_a_refined_task_is_named_by_its_refined_title_not_by_the_cut_description(self):
+        # Live finding, F001: every heading showed the typed description cut at 140 characters, while the
+        # refinement's title was used for the commit only.
+        self.ok("new", "feature", "Expose response headers on the exception " + "and keep every value out " * 6)
+        self.assertIn("and keep every value out", self.ok("status", "F001").splitlines()[0])
+        self.ok("refine", "F001")
+        title = self.state()["refinement"]["title"]
+        self.assertEqual(self.ok("status", "F001").splitlines()[0], f"F001 · {title}")
+        self.assertIn(f"F001 · {title}", self.ok("approve", "F001") and self.asked[-1][2].splitlines()[0])
+        self.assertRegex(self.ok("list"), rf"F001\s.*{title}")
 
     def test_the_terminal_stays_the_default_viewer_with_delta_and_a_plain_fallback(self):
         self.awaiting_final_approval()
@@ -965,9 +996,10 @@ class WorktreeTest(Presentation):
         output = self.ok("run", "F001", screen=self.screen)
         self.assertEqual(self.state()["stage"], "COMPLETED")
         offers = [question for question in self.questions if question not in {"baseline", "plan", "final"}]
-        self.assertEqual(len(offers), 2)
+        self.assertEqual(len(offers), 3)
         self.assertIn("Open it in IntelliJ IDEA now?", offers[0])
-        self.assertIn("Look at the candidate's changes in IntelliJ IDEA before you decide?", offers[1])
+        self.assertIn("Read the plan here before you decide?", offers[1])
+        self.assertIn("Look at the candidate's changes in IntelliJ IDEA before you decide?", offers[2])
         self.assertEqual(self.tools.commands, [["/tools/idea", str(self.place)]] * 2)
         self.assertIn("Opened the task's worktree in IntelliJ IDEA:", output)
         self.assertFalse((self.root / ".ai-factory/local/F001/review").exists())
@@ -1312,7 +1344,7 @@ class StatusTest(Presentation):
         lines = self.ok("list").splitlines()
         self.assertEqual(lines[0].split(), ["ID", "STATUS", "PRI", "KIND", "TITLE"])
         self.assertRegex(lines[1], r"^F002 +Registered, not refined yet +P2 +feature +Support HTTP HEAD requests$")
-        self.assertRegex(lines[2], r"^F001 +Completed, .* +P1 +bug +Keep path encoding stable$")
+        self.assertRegex(lines[2], r"^F001 +Completed, .* +P1 +bug +Fix path encoding$")
 
     def test_a_stopped_run_ends_with_why_and_how_to_continue(self):
         self.session_mode()
@@ -1420,7 +1452,7 @@ class CandidateTest(Presentation):
     def test_report_is_readable_and_keeps_the_identities_behind_verbose(self):
         self.completed()
         report = self.ok("report", "F001")
-        for expected in ("# F001 · Keep path encoding stable", "## Candidate changes", "## Model calls",
+        for expected in ("# F001 · Fix path encoding", "## Candidate changes", "## Model calls",
                          "| RED | passed |", "## Approvals", "- final · ", "Saved as .ai-factory/local/F001/REPORT.md"):
             self.assertIn(expected, report)
         self.assertIsNone(HASH.search(report))
