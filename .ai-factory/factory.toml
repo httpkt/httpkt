@@ -155,3 +155,16 @@ require_all_java_versions = true
 [workspace]
 files = ["AGENTS.md", "README.md", "CHANGELOG.md", "LICENSE", "pom.xml", ".gitignore", "qodana.yaml", ".github/dependabot.yml", "scripts/release.sh", "scripts/test-consumers.sh", "httpkt-dsl/pom.xml", "httpkt-functions/pom.xml", "consumer-tests/pom.xml"]
 prefixes = ["docs/", ".github/workflows/", "httpkt-dsl/src/", "httpkt-functions/src/", "consumer-tests/src/"]
+
+# Which files are production code, tests and documentation. The controller knows no language or layout:
+# this section says it. Directories are paths from the repository root, and * stands for any one folder
+# name, here each Maven module. A test directory wins over a production directory that contains it.
+# A category grants nothing by itself: writers may only change source files in these directories, the
+# documentation named here, and only within [workspace]. Part of the policy hash, like [workspace].
+[classification]
+source_extensions = [".kt", ".java"]
+production_directories = ["*/src/main"]
+test_directories = ["*/src/test"]
+documentation_extensions = [".md"]
+documentation_files = ["README.md", "CHANGELOG.md", "AGENTS.md"]
+documentation_directories = ["docs"]

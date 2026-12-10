@@ -25,6 +25,7 @@ There are two pipelines, `fast` and `standard`. A pipeline is only the steps a t
 | `intake.py` | Task registration, the canonical specification, validation of refinements and scoped edits | yes |
 | `providers.py` | Command construction for the official CLIs, environment filtering, redaction, subscription checks | yes |
 | `quality.py` | RED and GREEN checks through Maven and Surefire, the packaged consumer tests | yes |
+| `classification.py` | Which files are production code, tests and documentation, from `[classification]` in `factory.toml` | yes |
 | `workflow.py` | Stage sequencing, prompts, model selection, reuse of saved results, bounded RED correction | no |
 | `views.py` | Status, the next command, approval summaries and the report, built from saved state | no |
 | `display.py` | Optional rendering through Glow, Delta and Bat, with plain text as the fallback | no |

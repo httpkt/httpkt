@@ -166,7 +166,8 @@ class Workflow(Rules):
         tests = detail["test_files"]
         self.task.update(test_files=tests, implementation_files=detail["implementation_files"],
                          verification=detail["verification"],
-                         consumer_required=any("/src/main/" in p for p in detail["implementation_files"]),
+                         consumer_required=any(self.cfg["file_rules"].category(p) == "production"
+                                               for p in detail["implementation_files"]),
                          red_marker=f"[{self.task['id']} regression]")
         if detail["verification"] == "red":
             suite = detail["red_suite"]
@@ -183,6 +184,12 @@ class Workflow(Rules):
         return {"stage": stage, "role": assigned_role(self.cfg, self.pipeline, role), "provider": model["provider"],
                 "model": model["model"], "effort": model.get("effort"), "purpose": PURPOSE.get(stage, stage)}
 
+    def implementation_role(self):
+        """The documentation writer when the approved scope is documentation only, else the developer."""
+        files = self.task.get("implementation_files") or []
+        documentation = bool(files) and all(self.cfg["file_rules"].writable_documentation(p) for p in files)
+        return "documentation" if documentation else "developer"
+
     def planned_calls(self):
         """The model calls from the scope approval to the final approval when nothing has to be done twice."""
         stages = []
@@ -191,9 +198,7 @@ class Workflow(Rules):
             stages += [("review", role) for role in self.review_roles()]
         if self.task.get("test_files"):
             stages.append(("tests", "test_writer"))
-        files = self.task.get("implementation_files") or []
-        stages.append(("implement", "documentation" if files
-                       and all(name.endswith(".md") for name in files) else "developer"))
+        stages.append(("implement", self.implementation_role()))
         if self.security_review():
             stages.append(("final-review", "security_reviewer"))
         stages.append(("final-review", "code_reviewer"))
@@ -1077,8 +1082,7 @@ class Workflow(Rules):
             self.state.move("IMPLEMENTATION", "Expected regression failure verified")
         elif stage == "IMPLEMENTATION":
             correcting = self.data.get("correction_reason")
-            role = "documentation" if all(p.endswith(".md") for p in
-                                          self.task["implementation_files"]) else "developer"
+            role = self.implementation_role()
             context = {"Approved test diff and candidate": self.diff_text(),
                        "Gate or review evidence summary": correcting or json.dumps(self.data["gates"][-1:])}
             failing = self.data.get("test_failures") if correcting else None

@@ -27,6 +27,9 @@ CFG = {
     "roles": {role: {"provider": "fake", "model": "fake-model", "effort": "high",
                      "instructions": f"agents/golden-{role}.md"} for role in ROLES},
     "factory": {},
+    # The project's own rules, so a golden prompt shows what this repository's scope would give.
+    "file_rules": load_config(Path(__file__).resolve().parents[2] / ".ai-factory/factory.toml",
+                              include_local=False)["file_rules"],
 }
 TEST_FILE = "httpkt-dsl/src/test/kotlin/io/github/httpkt/dsl/PathTest.kt"
 PROD_FILE = "httpkt-dsl/src/main/kotlin/io/github/httpkt/dsl/Path.kt"

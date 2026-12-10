@@ -103,7 +103,7 @@ def register(root, cfg, text, kind, priority, dependencies, *, imported=False, t
 
 def discovery(root, cfg, task, spec):
     names, _ = enumerate_source(root, cfg)
-    code = [p for p in names if p.endswith((".kt", ".java"))]
+    code = [p for p in names if cfg["file_rules"].is_source(p)]
     terms = list(dict.fromkeys(word.lower() for word in re.findall(r"[A-Za-z][\w-]{2,}", spec)
                               if word.lower() not in {"the", "for", "and", "with", "feature", "support", "request", "http"}))
     terms = terms[:14]
@@ -204,6 +204,31 @@ def validate_refinement(root, cfg, task, detail, spec):
         values = detail[key]
         require(isinstance(values, list) and len(values) <= 16 and len(set(values)) == len(values)
                 and all(isinstance(v, str) and v and len(v) <= 500 for v in values), f"Invalid refinement {key}")
+    validate_scope(root, cfg, detail)
+    prod = detail["implementation_files"]
+    require(detail["outcome"] != "ready" or prod, "A ready specification requires concrete implementation scope")
+    require(detail["outcome"] != "ready" or risk != "security" or task["kind"] == "docs" or detail["test_files"],
+            "Security work requires independent adversarial tests")
+    require(len(spec.encode()) <= 32768 and redact(spec) == spec and task["id"] in spec,
+            "Invalid or oversized refined specification")
+    headings = {re.sub(r"\s+\([^()]+\)$", "", line[3:].strip()).casefold()
+                for line in spec.splitlines() if line.startswith("## ")}
+    missing = [heading for heading in HEADINGS if heading.casefold() not in headings]
+    require(not missing, f"Refined specification is missing required sections ({', '.join(missing)})")
+    if (detail["outcome"] == "ready" and any(cfg["file_rules"].category(p) == "production" for p in prod)
+            and CHANGELOG not in prod
+            and len(prod) < 16 and selected(cfg, CHANGELOG) and cfg["file_rules"].writable_documentation(CHANGELOG)
+            and safe_path(root, CHANGELOG).is_file()):
+        # A change to shipped code has its changelog entry in the scope the owner approves, so the entry is
+        # written, reviewed and approved with the code and is part of the candidate. Added here, not asked of
+        # the model, so it never depends on one remembering it; only where a writer could have named it itself.
+        prod = [*prod, CHANGELOG]
+    return {**detail, "title": title, "risk": risk, "implementation_files": prod}
+
+
+def validate_scope(root, cfg, detail):
+    """The files a refinement reads and may change, checked against today's workspace, paths and
+    classification. Used for a new refinement and again before a saved one is reused for a new baseline."""
     for path in detail["paths"]:
         require(selected(cfg, path) and safe_path(root, path).is_file(), f"Invalid context input: {path}")
     tests = detail["test_files"]
@@ -211,19 +236,20 @@ def validate_refinement(root, cfg, task, detail, spec):
     modules = set(cfg["quality"]["modules"])
     for path in tests + prod:
         relative_path(path)
-        require(selected(cfg, path) or path.startswith("docs/"), f"Writer path is outside allowed project inputs: {path}")
+        require(selected(cfg, path), f"Writer path is outside allowed project inputs: {path}")
         safe_path(root, path)
-    require(all(p.endswith((".kt", ".java")) and "/src/test/" in p for p in tests)
-            and all((p.endswith((".kt", ".java")) and "/src/main/" in p)
-                    or (p.endswith(".md") and (p in {"README.md", "CHANGELOG.md", "AGENTS.md"} or p.startswith("docs/")))
-                    for p in prod)
-            and not (set(tests) & set(prod)), "Test and production scope must be separate")
-    require(detail["outcome"] != "ready" or prod, "A ready specification requires concrete implementation scope")
-    require(detail["outcome"] != "ready" or risk != "security" or task["kind"] == "docs" or tests,
-            "Security work requires independent adversarial tests")
+    files = cfg["file_rules"]
+    for path in tests:
+        require(files.writable_test(path),
+                f"Test and production scope must be separate: {path} is not a source file in a test directory")
+    for path in prod:
+        require(files.writable_production(path) or files.writable_documentation(path),
+                f"Test and production scope must be separate: {path} is neither a source file in a production "
+                "directory nor writable documentation")
+    require(not (set(tests) & set(prod)), "Test and production scope must be separate")
     require(all(p.split("/", 1)[0] in modules for p in tests), "Test files must belong to a configured Maven module")
     if detail["verification"] == "red":
-        suite = detail["red_suite"]
+        suite = detail.get("red_suite")
         require(isinstance(suite, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]+", suite) and tests
                 and len({path.split("/")[0] for path in tests}) == 1
                 and tests[0].split("/")[0] in modules
@@ -234,19 +260,6 @@ def validate_refinement(root, cfg, task, detail, spec):
                     if path.rsplit("/", 1)[-1].rsplit(".", 1)[0] == suite.rsplit(".", 1)[-1]} - {None}
         require(not declared or suite in declared,
                 "RED suite must be the fully qualified test class: " + " or ".join(sorted(declared)))
-    require(len(spec.encode()) <= 32768 and redact(spec) == spec and task["id"] in spec,
-            "Invalid or oversized refined specification")
-    headings = {re.sub(r"\s+\([^()]+\)$", "", line[3:].strip()).casefold()
-                for line in spec.splitlines() if line.startswith("## ")}
-    missing = [heading for heading in HEADINGS if heading.casefold() not in headings]
-    require(not missing, f"Refined specification is missing required sections ({', '.join(missing)})")
-    if (detail["outcome"] == "ready" and any("/src/main/" in p for p in prod) and CHANGELOG not in prod
-            and len(prod) < 16 and selected(cfg, CHANGELOG) and safe_path(root, CHANGELOG).is_file()):
-        # A change to shipped code has its changelog entry in the scope the owner approves, so the entry is
-        # written, reviewed and approved with the code and is part of the candidate. Added here, not asked of
-        # the model, so it never depends on one remembering it.
-        prod = [*prod, CHANGELOG]
-    return {**detail, "title": title, "risk": risk, "implementation_files": prod}
 
 
 def declared_suite(root, path):

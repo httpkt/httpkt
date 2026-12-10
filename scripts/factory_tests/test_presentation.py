@@ -1135,7 +1135,8 @@ class BenchmarkTest(unittest.TestCase):
                 "runs": list(runs), "corrections": 0, "events": [], "approvals": {}, **extra}
 
     def measure(self, data, timing=None, found=None):
-        return metrics.benchmark(data, timing or {"active_seconds": None, "approval_wait_seconds": None}, found)
+        return metrics.benchmark(data, timing or {"active_seconds": None, "approval_wait_seconds": None}, found,
+                                 legacy.CFG["file_rules"])
 
     def test_parallel_reviews_add_up_as_model_work_while_active_time_counts_once(self):
         both = [run("review", "architect", "claude", 8.25), run("review", "tester", "gemini", 9.5)]

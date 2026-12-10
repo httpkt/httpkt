@@ -11,6 +11,8 @@ import tempfile
 import tomllib
 from datetime import datetime, timezone
 
+from .classification import file_rules
+
 
 class FactoryError(Exception):
     pass
@@ -199,6 +201,11 @@ def load_config(path, *, include_local=True):
     for path in workspace["files"] + [p.rstrip("/") for p in workspace["prefixes"]]:
         relative_path(path)
     require(all(p.endswith("/") for p in workspace["prefixes"]), "Workspace prefixes must end with /")
+    # Read once here; factory.local.toml has no [classification], so personal settings never change scope.
+    try:
+        cfg["file_rules"] = file_rules(cfg.get("classification"))
+    except ValueError as error:
+        raise Blocked(str(error)) from None
     return cfg
 
 

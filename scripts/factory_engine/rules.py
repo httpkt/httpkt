@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 
 from .core import INTERRUPTED, Blocked, identity, json_sha, now, profile, require, safe_path, sha
+from .intake import validate_scope
 from .prompts import prompt_files
 from .providers import SCHEMA, redact
 
@@ -50,7 +51,7 @@ OWNER = "terminal owner"  # the actor of an approval a person gave at the termin
 
 # Controller modules whose behavior an approval depends on: configuration and state rules, provider
 # sandboxing, the build gates, scope validation, and this file.
-GUARDED = ("core.py", "providers.py", "quality.py", "intake.py", "rules.py")
+GUARDED = ("core.py", "providers.py", "quality.py", "intake.py", "rules.py", "classification.py")
 CONTROLLER = Path(__file__).resolve().parent
 
 
@@ -77,6 +78,7 @@ class Rules:
             "budget": self.cfg["budget"],
             "quality": {k: v for k, v in self.cfg["quality"].items() if k != "jdk_homes"},
             "workspace": self.cfg["workspace"],
+            "classification": self.cfg["classification"],
             "factory": {k: self.cfg["factory"][k] for k in ("require_human_approval", "max_correction_iterations")},
             "pipeline": {k: pipeline.get(k) for k in ("workflow", "independence", "assign", "plan")},
             "task": self.task,
@@ -187,6 +189,10 @@ class Rules:
             if not self.refinement_current(replacement, task_hash):
                 self.require_refinement()
                 return False
+            problem = self.scope_problem()
+            if problem:
+                self.require_refinement(problem)
+                return False
             policy = self.policy_hash()
             if not confirm("new source baseline", {"baseline_commit": replacement["commit"],
                                                     "source_fingerprint": replacement["fingerprint"],
@@ -252,8 +258,17 @@ class Rules:
         return task_hash == self.data["task_hash"] and all(
             before.get(path) == replacement["manifest"].get(path) for path in paths)
 
-    def require_refinement(self):
-        # Changed requirements or evidence: the old scope and risk must not be approved again.
+    def scope_problem(self):
+        """Why the saved scope is not allowed by today's rules, or None. Unchanged files are not enough to reuse
+        a refinement: a rule change, such as a removed source extension, can close a file it planned to change."""
+        try:
+            validate_scope(self.root, self.cfg, self.data["refinement"])
+        except Blocked as error:
+            return str(error)
+        return None
+
+    def require_refinement(self, reason=None):
+        # Changed requirements, evidence or rules: the old scope and risk must not be approved again.
         self.artifact(f"history/{json_sha(self.data)}.json", json.dumps(self.data, indent=2))
         for key in ("test_files", "implementation_files", "verification", "consumer_required",
                     "red_marker", "red_suite", "red"):
@@ -264,11 +279,15 @@ class Rules:
             self.data.pop(key, None)
         self.data.update(stale=False, reviews={}, approvals={}, edits={}, gates=[], corrections=0,
                          plan_revisions=0)
-        note = "Specification, source or factory policy changed; run refine before approving scope"
+        note = ("The saved refinement no longer matches the project rules; run refine before approving scope"
+                if reason else "Specification, source or factory policy changed; run refine before approving scope")
         self.data["events"].append({"from": self.data["stage"], "to": "BACKLOG", "at": now(), "note": note})
         self.data["stage"] = "BACKLOG"
         self.state.save()
         print(f"[FACTORY] BACKLOG · {note}", flush=True)
+        if reason:
+            print(f"[FACTORY] {reason}\nA new refinement is required.\n\nNext:\n  ./factory refine {self.task['id']}",
+                  flush=True)
 
     def apply(self, result, *, tests):
         proposed = {}

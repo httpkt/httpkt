@@ -695,7 +695,7 @@ def approved_text(flow, kind):
 
 def measurements(flow, info):
     """The task's measurements for comparing Factory versions, from the same state as the report."""
-    return benchmark(flow.data, info["timing"], candidate(flow), changes)
+    return benchmark(flow.data, info["timing"], candidate(flow), flow.cfg["file_rules"], changes)
 
 
 def report_markdown(flow, info, *, verbose=False):
