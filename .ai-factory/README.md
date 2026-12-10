@@ -323,6 +323,8 @@ reports = { tests = "build/tests.xml" }
 
 Such a project brings `factory.toml`, its role instructions (`agents/`), `PROJECT.md`, `WORKFLOW.md` and `policies/`. It brings no prompt file and no Factory code. `init` does not write these files yet: it prepares a repository for reading and drafting only.
 
+Factory's own engine is such a project too. `.ai-factory/profiles/factory-engine/` holds its profile and says how a stable checkout of Factory runs a task on a candidate copy of itself.
+
 A task cannot add, change or skip a check. `[quality]` is part of the policy hash, so a changed check asks every open task for a new baseline. The checks run the project's own code on your machine, without a sandbox, as before.
 
 `./factory setup` asks which signed-in providers you use and writes `factory.local.toml` (gitignored) after showing it to you. A file init created and you have not changed counts as not set up yet: setup asks as the first time and keeps its lines. With fewer than three providers it moves the other roles to one you have and switches the affected pipelines to separate review sessions, which it says plainly and every scope approval repeats. It never regenerates an existing file: a consent, or a diff viewer chosen there or with `./factory config`, sets that one line and keeps every other line and comment. The new file is checked before it replaces the old one in a single step, with its permissions kept, and a file that changed meanwhile or is a symlink is left alone. [factory.local.example.toml](factory.local.example.toml) shows the same settings for editing by hand: executable paths, models per role, JDK homes.
