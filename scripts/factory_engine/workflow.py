@@ -17,7 +17,7 @@ from .metrics import engine_identity
 from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
                      planned_instead, risk_source, validate_edit_changes, validate_refinement)
 from .providers import ProcessFailure, SCHEMA, failure_kind, redact
-from .quality import Quality, required
+from .quality import Quality, build_output, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .timing import TaskTimer
 
@@ -699,13 +699,18 @@ class Workflow(Rules):
             evidence = Path(tempfile.mkdtemp(prefix=f"{stage}-evidence-", dir=self.state.directory))
             source_names = set(self.data["baseline"]["manifest"]) | set(self.data["edits"])
             before = read_manifest(work, source_names)[0]
+            folders = options["build_directories"]
+            # A check may write there and a copy leaves it out, so nothing the task covers can live there.
+            require(not any(build_output(name, folders) for name in source_names),
+                    "A source file is inside a folder listed in build_directories")
             if stage == "red":
                 records = self.quality.red(self.task, work, evidence)
             else:
                 self.make_snapshot(original)
                 records = self.quality.green(self.task, work, evidence, original, self.data["edits"])
             require(read_manifest(work, source_names)[0] == before, "Quality command changed candidate files")
-            require(all(p.relative_to(work).as_posix() in source_names or "target" in p.relative_to(work).parts
+            require(all(p.relative_to(work).as_posix() in source_names
+                        or build_output(p.relative_to(work).as_posix(), folders)
                         for p in work.rglob("*") if p.is_file() or p.is_symlink()),
                     "Quality command wrote files outside build outputs")
         for item in records:

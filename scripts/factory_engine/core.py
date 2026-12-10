@@ -48,7 +48,8 @@ def relative_path(value):
     return path
 
 
-QUALITY_KEYS = {"diff", "modules", "checks", "red", "cache_env", "require_all_java_versions", "jdk_homes"}
+QUALITY_KEYS = {"diff", "modules", "checks", "red", "build_directories", "cache_env", "require_all_java_versions",
+                "jdk_homes"}
 CHECK_KEYS = {"name", "argv", "reports", "java", "uses", "output", "needs", "when"}
 RED_KEYS = {"argv", "reports", "java", "uses", "output", "failure_types", "exit_code"}
 REPLACED = {"reactor", "consumer", "java_versions", "consumer_java"}
@@ -143,6 +144,11 @@ def quality_checks(quality):
             "Invalid module folders")
     require(modules or not any("{module}" in part for part in [*red["argv"], red["reports"]]),
             "red: {module} needs the module folders listed in modules")
+    # The folders a check may write in, by name at any depth. Everything else it leaves behind is refused.
+    folders = quality.setdefault("build_directories", [])
+    require(strings(folders) and len(set(folders)) == len(folders)
+            and all(re.fullmatch(r"[A-Za-z0-9._-]+", folder) and folder not in {".", "..", ".git"} for folder in folders),
+            "build_directories lists folder names, such as target or __pycache__, without a path")
     require(re.fullmatch(r"[A-Z][A-Z0-9_]*", quality.get("cache_env", "X"))
             and quality.get("cache_env") not in {"PATH", "HOME", "JAVA_HOME"}, "Invalid cache_env")
     return checks

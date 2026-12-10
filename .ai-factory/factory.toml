@@ -150,6 +150,8 @@ diff = ["git", "diff", "--check"]
 modules = ["httpkt-dsl", "httpkt-functions"]
 # Discover installed Java runtimes automatically. Missing required runtimes block completion.
 require_all_java_versions = true
+# The folders a check may write in, at any depth. A file a check leaves anywhere else stops the task.
+build_directories = ["target"]
 # The consumer script keeps released third-party dependencies in the folder this variable names.
 cache_env = "HTTPKT_CONSUMER_CACHE"
 
