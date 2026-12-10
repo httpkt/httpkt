@@ -17,6 +17,7 @@ mkdir -p ~/git/factory-selfhost/engine && cd ~/git/factory-selfhost && git init 
 git -C ~/git/factory-engine-stable archive $SHA | tar -x -C engine
 cp -R engine/.ai-factory/profiles/factory-engine .ai-factory && rm .ai-factory/README.md
 printf 'build/\n__pycache__/\n' > .gitignore
+printf '/local/\n/factory.local.toml\n' > .ai-factory/.gitignore
 git add -A && git commit -qm "Factory $SHA with the Factory-engine profile"
 ~/git/factory-engine-stable/factory doctor      # no model call
 ```
