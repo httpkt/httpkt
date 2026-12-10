@@ -1,62 +1,80 @@
 # AI Software Factory (preview)
 
-Describe a change in one sentence. AI agents on your own subscriptions write the tests and the code, Maven proves that it works, and you approve each step at the terminal. Nothing touches your code until you apply the result yourself.
+AI Software Factory is a command-line tool that turns a short change request into a tested Git commit on a dedicated local branch. It was developed in the [httpkt repository](../README.md), where contributors use it to make changes to a published Kotlin library.
 
-The factory is a development tool for this repository. It is not part of the published httpkt jars, and you do not need it to use the library.
+For example, a request to support HTTP HEAD can involve a new client method, tests for requests without a body, and an update to the user guide. Factory proposes which files may change. Agents write the tests and implementation within that scope. Factory runs the project's Maven checks and gives the resulting diff and build evidence to an independent reviewer.
+
+With `--auto`, an eligible task can go from the initial description to a local commit in one command. In interactive mode, you can approve the scope and inspect the final candidate yourself. The current preview runs in a configured httpkt checkout. Its Python engine uses the standard library, with project settings, role instructions and prompt files kept in the repository.
+
+[Quick start](#quick-start) · [Fast and Standard workflows](#how-a-request-becomes-a-commit) · [Architecture](../docs/architecture/AI-FACTORY-ARCHITECTURE.md) · [Apache 2.0 license](../LICENSE)
 
 ## Quick start
 
-Run these from the repository root:
+From the root of a fresh httpkt checkout, run setup once in your terminal. You need Python 3.11+, Git, Maven, JDK 11 and 21, and access to a supported provider CLI (`codex`, `claude` or `agy`). Setup checks your tools, guides you through provider sign-in and saves your choices for this checkout.
 
 ```sh
 ./factory setup
 ```
 
-```sh
-./factory new "Describe your change" --auto
-```
+Start with a small change whose outcome you can describe in one sentence. This example starts an automatic run and can use your model subscription.
 
 ```sh
-./factory status
+./factory new docs "Add a README example showing how to read all Set-Cookie values with headerValues" --auto
 ```
 
-`setup` is needed once per checkout. `new --auto` takes the sentence to a local commit on a branch of its own and stops for you wherever a person is needed. `status` says where every task is and which command comes next. `./factory` alone lists the rest. The steps below show the same flow with every question asked.
-
-**1. Check your machine**
+Factory prints a task ID, such as `F001`. Use your actual ID in the commands below. You can check progress from a second terminal. If the run pauses, `status` gives the reason and the next command.
 
 ```sh
-./factory setup
+./factory status F001
+./factory diff F001       # inspect the candidate once available
+git show factory/F001     # inspect the local commit after a successful automatic run
 ```
 
-It tells you what is installed and what is missing, asks which signed-in providers you use, and asks for the two consents this project needs (see [Consents](#consents)). Nothing is installed or written without a yes.
+To set a hard limit on model usage, add `--max-calls N` alongside `--auto`, replacing `N` with the total calls you allow for the task. See [automatic approvals and stopping conditions](#letting-one-command-answer-the-approvals).
 
-**2. Describe what you want**
+## How a request becomes a commit
 
-```sh
-./factory new "Support HTTP HEAD requests"
+The refiner recommends **Fast** for small, low-risk changes or **Standard** for work that needs a reviewed plan. Each box labelled **Model** represents a model call. Factory runs the Git and Maven steps locally. The diagrams show a successful run. Corrections can add calls, and a blocked check or exhausted budget pauses the task.
+
+### Fast
+
+Usually **four model calls** with new tests, or **three** when the approved scope uses existing tests. For a regression, RED means the new test must fail for the expected reason before implementation. GREEN verifies the candidate.
+
+```mermaid
+flowchart TD
+    R["Model · Refine request"] --> S["Approve scope"]
+    S --> N{"New tests in scope?"}
+    N -->|Yes| T["Model · Write tests"]
+    T --> V["Verify RED if required"]
+    V --> I["Model · Implement change"]
+    N -->|No| I
+    I --> G["GREEN · Maven and required consumer checks"]
+    G --> F["Model · Review verified diff"]
+    F --> A["Approve candidate and commit locally"]
+    classDef model fill:#eee5ff,stroke:#694594,color:#21142f;
+    class R,T,I,F model;
 ```
 
-This registers a task and prints its ID, `F001` in a fresh clone. No model is called yet. The task is a feature unless you name another kind first: `./factory new bug "..."`, or `improvement`, `refactor`, `docs`, `security`.
+### Standard
 
-At a terminal the same command then goes on, and stops at every question:
+Usually **seven model calls** with new tests. The architect and tester review the plan independently and can work in parallel. If either requests changes, Factory revises the plan and submits it for review again. Security-sensitive work can add a security reviewer at both plan and final review.
 
-1. It shows the one model call that turns your sentence into a specification, with provider, model and purpose, and asks `Run this model? [y/N]`.
-2. It shows the specification and asks you to approve the scope. The same screen lists the model calls the task plans to make, three in the Fast pipeline: test writer, implementation writer and independent reviewer. Your yes covers exactly those.
-3. Tests, code, the Maven checks and the review run. It asks for the final approval; `c` approves and commits the result on a branch of its own.
-
-That is one command and three answers. Enter or `n` at any question stops there with the task saved, and the commands under "The whole flow" continue from wherever it stopped. Without a terminal, or with `interactive = false`, `new` only registers the task as before.
-
-If Claude is one of the models and this project has no saved Claude authorization, the first question says for which roles, and your yes authorizes that Claude account for this one command. Nothing is saved: `./factory setup` saves it for the project. Where nobody can answer, in a script or an agent's shell, the command stops before any model is called and says to run `./factory setup`.
-
-**3. Follow the `Next` line**
-
-```sh
-./factory status
+```mermaid
+flowchart TD
+    R["Model · Refine request"] --> S["Approve scope"]
+    S --> P["Model · Draft plan"]
+    P --> A["Model · Architect reviews plan"]
+    P --> T["Model · Tester reviews plan"]
+    A --> D{"Both reviews approved?"}
+    T --> D
+    D -->|No| C["Model · Revise plan"]
+    C --> A
+    C --> T
+    D -->|Yes| O["Approve plan"]
+    O --> E["Continue with the Fast diagram from New tests in scope"]
+    classDef model fill:#eee5ff,stroke:#694594,color:#21142f;
+    class R,P,A,T,C model;
 ```
-
-Every command ends with a `Next` line holding the exact command to run next. While this project lacks a consent that command needs, `./factory setup` comes first. Keep following it. The factory stops and asks whenever something needs your approval. You answer at the terminal: `y` approves, Enter or `n` declines.
-
-Run `./factory status ID` in a second terminal to see the current step, whether Factory is working or waiting, and the time so far. Active time covers the running pipeline, including Maven checks and model calls. It stops at approval prompts and between runs, then continues from the saved total on resume. Recorded model time sums the individual calls, so parallel calls can add up to more than the active time. Tasks from before the timer was added have active timings only for subsequent runs. The same measurements are available in `status ID --json` and in the task report.
 
 ### The whole flow
 
@@ -81,7 +99,7 @@ A model call that was not in the group you approved asks first, with the reason:
 ### Letting one command answer the approvals
 
 ```sh
-./factory new "Support HTTP HEAD requests" --auto
+./factory new docs "Add a README example showing how to read all Set-Cookie values with headerValues" --auto
 ./factory resume F001 --auto
 ```
 

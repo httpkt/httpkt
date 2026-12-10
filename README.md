@@ -4,30 +4,29 @@
 [![Java 11+](https://img.shields.io/badge/Java-11%2B-blue)](#installation)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-Call HTTP APIs from Kotlin with typed results, on the JDK's own `java.net.http.HttpClient` and Jackson.
+httpkt is a Kotlin library for calling HTTP APIs. It builds on the HTTP client included in Java 11 and uses Jackson to map JSON to Kotlin data classes. Choose one module per client: **httpkt-dsl** gives you the HTTP response so you can inspect its status and headers, and **httpkt-functions** lets you request a Kotlin return type directly.
 
-- **One dependency to add.** Kotlin stdlib and Jackson are all it brings along: no third-party HTTP client, no logging framework, no Spring.
-- **Typed in, typed out.** You send and receive your own `data class`es. The return type of your function decides how the response is read.
-- **Made for other people's APIs.** Tokens that expire, error bodies, unknown JSON fields and timeouts are handled in a line each.
-
-Working on httpkt itself? The repository includes an [AI Software Factory (preview)](#ai-software-factory-preview) for preparing changes with AI agents.
+The library is published on [Maven Central](https://central.sonatype.com/artifact/io.github.httpkt/httpkt-dsl). This repository also hosts [AI Software Factory](.ai-factory/README.md), the development tool used to prepare and verify changes to httpkt.
 
 ## Get started
 
-```kotlin
-import io.github.httpkt.dsl.*
+Add `io.github.httpkt:httpkt-dsl` using the [Maven or Gradle installation instructions](#installation). This example reads an order from a shop API. Replace the example address with your service's base URL.
 
-data class Product(val id: String, val name: String, val price: BigDecimal)
+```kotlin
+import io.github.httpkt.dsl.HttpKt
+import io.github.httpkt.dsl.bodyAsOrNull
+
 data class Order(val id: String, val status: String)
 
-val shop = HttpKt("https://api.shop.example")
+class Orders(baseUrl: String) {
+    private val http = HttpKt(baseUrl)
 
-val product = shop.get("/products/{id}", "p-1").bodyAs<Product>()
-val order = shop.post("/orders") { json(mapOf("productId" to product.id)) }.bodyAs<Order>()
-val maybe = shop.get("/orders/{id}", "o-404").bodyAsOrNull<Order>()     // null on 404
+    fun find(id: String): Order? =
+        http.get("/orders/{id}", id).bodyAsOrNull<Order>()
+}
 ```
 
-That is the whole setup. A status outside `2xx` throws an exception that carries the status and the error body.
+For example, `Orders("https://api.shop.example").find("o-42")` sends a GET request to `/orders/o-42`. A successful JSON response such as `{"id":"o-42","status":"shipped"}` becomes an `Order`. A 404 returns `null`. To handle status codes yourself, keep the response from `get()` and inspect `statusCode()` before decoding the body.
 
 **Jump to:** [Two styles](#two-styles-pick-one) · [Installation](#installation) · [The web shop with httpkt-dsl](#the-web-shop-with-httpkt-dsl) · [The web shop with httpkt-functions](#the-web-shop-with-httpkt-functions) · [Someone else's API](#calling-someone-elses-api) · [Authentication and Maskinporten](#authentication) · [Reference](#reference) · [Changelog](CHANGELOG.md)
 
@@ -107,7 +106,7 @@ Both modules share the exact same runtime dependency tree (`mvn dependency:tree 
 | `jackson-datatype-jsr310` | `java.time` types as ISO strings |
 
 If your build manages Jackson or Kotlin versions (for example through Spring Boot's BOM), check
-the versions resolved by your application. The 1.1.2 build uses Jackson 2.18.11 and Kotlin compiler
+the versions resolved by your application. The 1.2.0 release uses Jackson 2.23.0 and Kotlin compiler
 2.1.10 with Kotlin 1.9 metadata. The packaged jars are tested with separate Kotlin 1.9.25 and
 2.1.10 consumers. Published versions through 1.1.0 carry Kotlin 2.1 metadata and fail to compile
 in a Kotlin 1.9 project.
@@ -479,7 +478,7 @@ response.statusCode()                                          // 200, or 404 wi
 response.header("ETag")                                        // "\"v7\""
 ```
 
-`options` asks which methods a resource allows:
+**On the development branch:** `options` asks which methods a resource allows. This method and the `headerValues` helper below are listed under [Unreleased](CHANGELOG.md#unreleased).
 
 ```kotlin
 val response = http.options("/orders/{id}", 42)
@@ -622,16 +621,9 @@ For low-level wire diagnostics from the JDK itself, pass `-Djdk.httpclient.HttpC
 
 ## AI Software Factory (preview)
 
-From 1.1.2 this repository also contains the development tool used to prepare changes to httpkt. Agents on your own signed-in Codex, Claude or Gemini subscription propose scoped edits, Maven verifies them on Java 11 and 21, and you approve each step at the terminal. The response redaction fix in 1.1.2 was prepared this way.
+AI Software Factory is a Python CLI developed alongside httpkt. It takes a change request, proposes a scope, and coordinates agents that write tests and code. Maven verifies the candidate on Java 11 and 21. A separate reviewer examines the diff and build results before Factory can create a local commit on a dedicated branch.
 
-You do not need it to use the library. It is not part of the published jars and has no version of its own.
-
-```sh
-./factory setup     # checks this machine and offers personal settings
-./factory status    # where each task is, and the exact next command
-```
-
-It needs Python 3.11+, Git, Maven, JDK 11 and 21. [Glow](https://github.com/charmbracelet/glow), [Delta](https://github.com/dandavison/delta) and [Bat](https://github.com/sharkdp/bat) are optional and only improve how output looks. See the [Quick Start](.ai-factory/README.md), the [architecture](docs/architecture/AI-FACTORY-ARCHITECTURE.md) and the [known limitations](docs/assessments/AI-FACTORY-IMPLEMENTATION-REPORT.md#known-limitations).
+The two projects have different entry points. Application developers install httpkt from Maven Central. Contributors run Factory from a repository checkout. See the [Factory quick start and workflow diagrams](.ai-factory/README.md), [architecture](docs/architecture/AI-FACTORY-ARCHITECTURE.md) and [implementation assessment](docs/assessments/AI-FACTORY-IMPLEMENTATION-REPORT.md).
 
 ---
 
