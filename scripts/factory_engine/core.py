@@ -89,8 +89,9 @@ def local_overrides(cfg, root):
         return
     with local.open("rb") as source:
         overrides = tomllib.load(source)
-    require(set(overrides) <= {"factory", "quality", "providers", "roles", "pipelines", "display"},
+    require(set(overrides) <= {"factory", "quality", "providers", "roles", "pipelines", "display", "init"},
             "Unsupported local configuration section")
+    cfg["init"] = init_choice(cfg, overrides.get("init", {}))
     # Presentation only, and checked leniently where it is used: a wrong value never stops the factory.
     cfg["display"] = {**cfg.get("display", {}), **overrides.get("display", {})}
     options = {"factory": {*CONSENTS, "interactive", "context_budget_bytes", "context_budgets"},
@@ -121,12 +122,23 @@ def local_overrides(cfg, root):
                 pipeline[key] = value
 
 
+def init_choice(cfg, choice):
+    """The provider and model the owner chose for init's drafts, from [init] in factory.local.toml. Never a role."""
+    require(isinstance(choice, dict) and set(choice) <= {"provider", "model"}
+            and choice.get("provider", "codex") in cfg["providers"]
+            and re.fullmatch(r"[A-Za-z0-9._-]+", choice.get("model", "unset"))
+            and (("provider" in choice) == ("model" in choice)), "Invalid [init] in factory.local.toml: "
+            "provider must be one of the configured providers and model a model ID, both or neither")
+    return dict(choice)
+
+
 def load_config(path, *, include_local=True):
     with path.open("rb") as source:
         cfg = tomllib.load(source)
     require(cfg.get("schema_version") == 2, "Unsupported factory.toml schema")
     require("tasks" not in cfg, "Remove [tasks] from factory.toml: tasks are registered in .ai-factory/local/tasks.")
     cfg["tasks"] = {}
+    cfg["init"] = {}
     shared = sorted(set(CONSENTS) & set(cfg.get("factory", {})))
     require(not shared, f"Remove {', '.join(shared)} from {path.name}: consent to use a subscription is personal "
                         "and is given with ./factory setup in factory.local.toml.")

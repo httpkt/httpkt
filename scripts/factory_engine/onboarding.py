@@ -28,8 +28,32 @@ EXPECTED_FLAGS = {
 }
 MINIMUM = {"codex": (0, 173, 0), "claude": (2, 1, 321), "gemini": (1, 5, 23)}
 LOCAL_FILE = ".ai-factory/factory.local.toml"
+EXAMPLE_FILE = ".ai-factory/factory.local.example.toml"
 LOCAL_HEADER = ["# Personal factory settings for this machine. Gitignored.",
                 "# Never store tokens, keys or account identifiers here."]
+# The personal settings init writes where a project has no example of its own. Every example is a setting a
+# repository without build verification can use: consents, the model init drafts with, a provider's CLI.
+GENERIC_STARTER = """\
+# Personal Factory settings for this checkout, created by init. Git ignores this file.
+# Never store tokens, keys or account names here.
+
+# Consents for this checkout. setup asks for them, and takes them back on request.
+# subscription_confirmed: your subscriptions may be used, with paid overages and extra API spending off.
+# claude_authorized: Factory may use your Claude subscription in this repository until you set it to false.
+[factory]
+subscription_confirmed = false
+claude_authorized = false
+
+# The provider and model that draft README.md and AGENTS.md. init and setup write this when you ask them to.
+# provider is codex, claude or gemini; model is a model ID that provider lists for your account.
+# [init]
+# provider = "codex"
+# model = "MODEL-ID"
+
+# Another name or path for a provider's official CLI.
+# [providers.gemini]
+# executable = "agy"
+"""
 # Each consent: the question that gives it and the question that takes it back. Enter answers no to both,
 # so Enter never gives a consent and never takes one away.
 CONSENTS = {
@@ -40,6 +64,47 @@ CONSENTS = {
         "Allow Factory to use your Claude subscription for this project until you revoke permission?",
         "Revoke Factory's permission to use your Claude subscription for this project?"),
 }
+
+
+def starter_text(root):
+    """The personal settings init creates: the project's example when it has one, else the generic starter.
+
+    Consents start as no in both. Nothing in it names an account, a token or a model the owner chose.
+    """
+    example = root / EXAMPLE_FILE
+    if not example.is_file() or example.is_symlink():
+        return GENERIC_STARTER
+    lines = example.read_text().splitlines()
+    return "\n".join(["# Personal Factory settings for this checkout, created by init from factory.local.example.toml.",
+                      "# Git ignores this file. Never store tokens, keys or account identifiers here.",
+                      *lines[1:]]) + "\n"
+
+
+def untouched(root, text):
+    """True when personal settings still say what init's starter says: setup then asks as the first time does.
+
+    Compared as settings, not as text, so a changed comment does not count and a changed value does.
+    """
+    try:
+        return tomllib.loads(text) == tomllib.loads(starter_text(root))
+    except tomllib.TOMLDecodeError:
+        return False
+
+
+def override_lines(text):
+    """The owner's own settings in a personal file, one per line, consents left out (setup shows those)."""
+    lines = []
+
+    def walk(prefix, table):
+        for key, value in table.items():
+            name = f"{prefix}.{key}" if prefix else key
+            if isinstance(value, dict):
+                walk(name, value)
+            elif name.removeprefix("factory.") not in CONSENTS:
+                lines.append(f"  {name} = {json.dumps(value)}")
+
+    walk("", tomllib.loads(text))
+    return lines
 
 
 def consent_text(settings):
@@ -297,11 +362,17 @@ def local_configuration(cfg, usable):
     has a writer and its reviewer on one provider is switched to separate review sessions, and says so.
     Returns the file text and the pipelines whose review independence was reduced.
     """
+    lines, reduced = local_sections(cfg, usable)
+    return "\n".join([*LOCAL_HEADER, *lines]) + "\n", reduced
+
+
+def local_sections(cfg, usable):
+    """The lines local_configuration adds below its header, and the pipelines with reduced independence."""
     target = usable[0]
     model = cfg["providers"][target].get("default_model")
     if any(name not in usable for name in cfg["providers"]) and not model:
         raise Blocked(f"Set default_model for {target} in factory.toml first")
-    lines = list(LOCAL_HEADER)
+    lines = []
     moved = [role for role, item in cfg["roles"].items() if item["provider"] not in usable]
     for role in moved:
         lines += ["", f"[roles.{role}]", f'provider = "{target}"', f'model = "{model}"']
@@ -314,7 +385,7 @@ def local_configuration(cfg, usable):
                 and not cross_provider(primary, independent_reviewers(pipeline))):
             lines += ["", f"[pipelines.{name}]", 'independence = "session"']
             reduced.append(name)
-    return "\n".join(lines) + "\n", reduced
+    return lines, reduced
 
 
 def validated(root, text):
@@ -425,7 +496,7 @@ def configure(root, cfg, words, out=print):
     return 0
 
 
-def offer_sign_in(root, found, yes, run, out):
+def offer_sign_in(root, found, yes, run, out, then="./factory setup"):
     """For each CLI a role uses that is not signed in: its official sign-in, after an explicit yes.
 
     The CLI opens the browser and keeps its own tokens; the factory only asks its status again afterwards.
@@ -437,7 +508,7 @@ def offer_sign_in(root, found, yes, run, out):
         login = ADAPTERS[name].login
         if login is None:
             out(f"{NAMES[name]}: run `agy` in a terminal and sign in with Google OAuth, using your personal Google "
-                "account. Then run ./factory setup again.")
+                f"account. Then run {then} again.")
         elif yes(f"Sign in to {NAMES[name]} using your browser?"):
             try:  # the terminal stays the owner's; only the environment is narrowed to what a sign-in needs
                 done = run([item["path"], *login], env=sign_in_environment())
@@ -465,10 +536,16 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         return 130
     working = [name for name, item in found["providers"].items() if item["ok"]]
     local = root / LOCAL_FILE
-    if found["local_configuration"] and ask is not None:
+    # The file init writes says nothing yet: with it, setup asks as the first time, and keeps its comments.
+    existing = local.read_text() if local.is_file() else None
+    starter = existing is not None and untouched(root, existing)
+    if existing is not None and not starter and ask is not None:
         before = local.read_text()
         out(f"Personal settings: {LOCAL_FILE} exists. Only the consents you change below are written; "
             "every other line stays as it is.")
+        own = override_lines(before)
+        if own:
+            out("  Your settings, kept as they are:\n" + "\n".join(own))
         current = validated(root, before)  # what the file says now, not what this command started with
         out("  " + consent_text(current["factory"]))
         changes = consent_changes(current, yes)
@@ -479,29 +556,40 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             out("Saved.")
         else:
             out("Consents unchanged. Nothing was written.")
-    elif found["local_configuration"]:
+    elif existing is not None and not starter:
         out(f"Personal settings: {LOCAL_FILE} exists. Run ./factory setup in a terminal to change its consents.")
     elif not working:
         out("Install and sign in to at least one of the official CLIs (codex, claude, agy), then run setup again.")
     elif ask is None:
-        out(f"No personal settings yet. Run ./factory setup in a terminal to create {LOCAL_FILE}.")
+        out(f"No personal settings yet. Run ./factory setup in a terminal to "
+            + (f"fill in the {LOCAL_FILE} init created." if starter else f"create {LOCAL_FILE}."))
     else:
+        out("The project's roles: " + "; ".join(
+            f"{provider}: {', '.join(sorted(role for role, item in cfg['roles'].items() if item['provider'] == provider))}"
+            for provider in used_providers(cfg)))
+        out("Enter keeps them on the providers you have. Name fewer providers for a simpler local setup: their "
+            "roles move to the first one you name, with separate review sessions where one provider reviews itself.")
         answer = ask(f"Which signed-in providers do you want to use? [{', '.join(working)}] ").strip()
         usable = [name.strip() for name in answer.split(",") if name.strip()] or working
         if not set(usable) <= set(working):
             out(f"Unknown or missing provider in: {answer}. Nothing was written.")
             return 1
-        text, reduced = local_configuration(cfg, usable)
+        sections, reduced = local_sections(cfg, usable)
+        # A starter keeps every line init wrote; the moved roles follow it, the consents change in place.
+        base = existing.rstrip("\n") if starter else "\n".join(LOCAL_HEADER)
+        text = "\n".join([base, *sections]) + "\n"
         text = with_consents(text, consent_changes(validated(root, text), yes))
-        if len(text.splitlines()) <= 2:
-            out("The shared defaults fit this machine. No personal settings are needed.")
+        if text == (existing if starter else "\n".join(LOCAL_HEADER) + "\n") or (
+                starter and tomllib.loads(text) == tomllib.loads(existing)):
+            out("The shared defaults fit this machine. No personal settings are needed."
+                + (f" {LOCAL_FILE} stays as init wrote it." if starter else ""))
         else:
             out(f"\nProposed {LOCAL_FILE}:\n\n{text}")
             if reduced:
                 out("Review independence is reduced to separate sessions on one provider in: "
                     + ", ".join(reduced) + ". Every scope approval shows this.")
             if yes(f"Write {LOCAL_FILE}?"):
-                save_local(root, None, text)
+                save_local(root, existing, text)
                 out(f"Wrote {LOCAL_FILE}.")
             else:
                 out("Nothing was written.")
@@ -516,7 +604,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         else:
             out(f"Optional display tools are missing ({', '.join(missing)}). {hint}")
     chosen = tomllib.loads(local.read_text()).get("display", {}) if local.is_file() else {}
-    if ask is not None and "diff_viewer" not in chosen:
+    if ask is not None and ("diff_viewer" not in chosen or starter):  # init's example line is not a choice
         names = [name for name in VIEWERS if name != "custom"]
         answer = ask(f"Where do you want to review a candidate's changes? {', '.join(names)} [terminal] ").strip().lower()
         if answer in names and answer != "terminal":

@@ -10,11 +10,24 @@ With `--auto`, an eligible task can go from the initial description to a local c
 
 ## Quick start
 
-From the root of a fresh httpkt checkout, run setup once in your terminal. You need Python 3.11+, Git, Maven, JDK 11 and 21, and access to a supported provider CLI (`codex`, `claude` or `agy`). Setup checks your tools, guides you through provider sign-in and saves your choices for this checkout.
+From the root of a fresh httpkt checkout, run init and then setup once in your terminal. You need Python 3.11+, Git, Maven, JDK 11 and 21, and access to a supported provider CLI (`codex`, `claude` or `agy`).
 
 ```sh
+./factory init
 ./factory setup
 ```
+
+Init reads the checkout and creates your personal settings file, which Git ignores. httpkt already has README.md and AGENTS.md, so init calls no model and needs no sign-in. Setup checks your tools, guides you through provider sign-in and saves your choices for this checkout.
+
+To try Factory in another repository, stand in it and start Factory by its full path:
+
+```sh
+cd ~/git/my-project
+~/git/httpkt/factory init
+~/git/httpkt/factory setup
+```
+
+Both work on the repository you stand in, a linked worktree included. In a repository other than httpkt, Factory can so far only run init and setup: a complete task needs build and test verification Factory supports, and today that is httpkt's Maven build.
 
 Start with a small change whose outcome you can describe in one sentence. This example starts an automatic run and can use your model subscription.
 
@@ -245,9 +258,19 @@ The worktree is a view. What it means in practice:
 
 A changed source file in scope, a changed specification, a changed policy, instruction or prompt file, changed gate or scope configuration (`[classification]` included), and a change to the controller modules that enforce them (`core.py`, `providers.py`, `quality.py`, `intake.py`, `rules.py`, `classification.py`). The wording of every model prompt is in `.ai-factory/prompts/`, one plain text file per part with named `$placeholders`; the controller only chooses the parts and fills in the values. Stage sequencing, the CLI, how output looks (`display.py`, `views.py`, `onboarding.py`, the `[display]` settings), timeouts and the provider or model behind a role are outside: fixing the controller, changing the presentation or switching provider does not restart a task. After a new approval of an unchanged task, earlier agent deliverables are reused, and `status` counts them as avoided model calls.
 
+## Starting in a repository: init
+
+`./factory init` reads the Git repository you stand in and gets it ready for Factory. Started by its full path, such as `~/git/httpkt/factory init`, it works on that other repository, never on the checkout Factory runs from, and `setup` afterwards works on the same one.
+
+It lists what the repository holds and which files show it: languages, build files, CI, tests and source, with commands written in the repository kept apart from commands it only suggests. It reads files Git tracks or would track, so a new repository counts before its first commit. It skips Factory's own files, `.env` files, anything that looks like a credential, build output and caches, and runs nothing it finds. It reads at most 16 KB of README.md and of AGENTS.md, 8 KB of any other file and 48 KB in all, and a model call gets no more than that. A document longer than 16 KB counts as present, whatever its first part holds, and is never offered for replacement. A folder where README.md or AGENTS.md belongs stops init with a message that names it. It then creates `.ai-factory/factory.local.toml` from the example, with both consents set to no, after making sure Git ignores it. A file that exists is kept byte for byte, so init can be run again at any time.
+
+When README.md and AGENTS.md exist, that is all: no provider, model or sign-in is involved. When one is missing or empty, init offers two ways on, drafting it now or writing it yourself and running init again. Drafting means one model call for both documents. You choose the provider and the model, from the CLI's own model list where it has one (Codex, agy) or as a model ID (Claude), sign in with the official CLI if needed, and see the provider, the model, the files sent and that it uses your subscription before you answer. That yes covers this call only. The drafts are shown before anything is written, and a document someone wrote in the meantime is kept. Ctrl-C during the call stops the provider's process and writes nothing; the next init asks for your yes again before any new call. A draft you did not save is offered again by the next init, without a new call, as long as the repository is unchanged. Without a terminal, init only reports what is missing.
+
+In a repository without Factory settings, init also writes a minimal shared `.ai-factory/factory.toml` that belongs in version control and says that build and test verification is not supported there yet. Such a repository gets documentation and personal setup (`setup` chooses your provider and model and saves your consents), and no complete task: Factory says so rather than offering one.
+
 ## Personal settings
 
-`./factory setup` asks which signed-in providers you use and writes `factory.local.toml` (gitignored) after showing it to you. With fewer than three providers it moves the other roles to one you have and switches the affected pipelines to separate review sessions, which it says plainly and every scope approval repeats. It never regenerates an existing file: a consent, or a diff viewer chosen there or with `./factory config`, sets that one line and keeps every other line and comment. The new file is checked before it replaces the old one in a single step, with its permissions kept, and a file that changed meanwhile or is a symlink is left alone. [factory.local.example.toml](factory.local.example.toml) shows the same settings for editing by hand: executable paths, models per role, JDK homes.
+`./factory setup` asks which signed-in providers you use and writes `factory.local.toml` (gitignored) after showing it to you. A file init created and you have not changed counts as not set up yet: setup asks as the first time and keeps its lines. With fewer than three providers it moves the other roles to one you have and switches the affected pipelines to separate review sessions, which it says plainly and every scope approval repeats. It never regenerates an existing file: a consent, or a diff viewer chosen there or with `./factory config`, sets that one line and keeps every other line and comment. The new file is checked before it replaces the old one in a single step, with its permissions kept, and a file that changed meanwhile or is a symlink is left alone. [factory.local.example.toml](factory.local.example.toml) shows the same settings for editing by hand: executable paths, models per role, JDK homes.
 
 ### Consents
 
