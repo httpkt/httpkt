@@ -1914,6 +1914,22 @@ class OnboardingTest(Presentation):
         saved = load_config(self.root / ".ai-factory/factory.toml")["factory"]
         self.assertFalse(saved.get("subscription_confirmed", False) or saved.get("claude_authorized", False))
 
+    def test_setup_that_is_not_finished_says_why_after_its_last_question(self):
+        # The owner declined the subscription question and pressed Enter at the review question. Setup then
+        # ended with itself as the next step and no reason, which read as if Enter had been refused.
+        _, said, _ = self.setup_with(machine(providers=("claude",)), ["claude", "n", "y", "y", ""])
+        self.assertEqual(load_config(self.root / ".ai-factory/factory.toml")["display"]["diff_viewer"], "terminal")
+        self.assertIn("Reviewing in the terminal.", said)
+        reason = said.index("Setup is not finished: subscription use not confirmed.")
+        self.assertLess(said.index("Where do you want to review a candidate's changes?"), reason)
+        self.assertLess(reason, said.index("answer y to the subscription question, or add --subscription-only"))
+        self.assertLess(reason, said.rindex("./factory setup"))
+        # With every consent given, nothing is left to explain.
+        _, said, _ = self.setup_with(machine(providers=("claude",)), ["y", "", ""])
+        self.assertTrue(load_config(self.root / ".ai-factory/factory.toml")["factory"]["subscription_confirmed"])
+        self.assertNotIn("Setup is not finished", said)
+        self.assertIn('./factory new "Describe your change" --auto', said)
+
     def test_all_providers_and_no_confirmation_need_no_personal_file(self):
         _, said, _ = self.setup_with(machine(), ["", "n"])
         self.assertIn("No personal settings are needed", said)

@@ -597,8 +597,6 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
                 out(f"Wrote {LOCAL_FILE}.")
             else:
                 out("Nothing was written.")
-    if ask is not None and not load_config(root / ".ai-factory/factory.toml")["factory"].get("subscription_confirmed"):
-        out("Without the subscription confirmation, add --subscription-only to each live command.")
     missing = [name for name in TOOLS if not found["recommended"][name]]
     if missing:
         hint = found["install_hint"]
@@ -615,6 +613,8 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             configure(root, cfg, ["diff-viewer", answer], out)
         elif answer and answer != "terminal":
             out("Kept the terminal. Change it later with ./factory config diff-viewer, which also takes your own command.")
+        else:  # Enter is an answer too, and the owner sees that it was taken
+            out("Reviewing in the terminal. Change it later with ./factory config diff-viewer.")
     saved = load_config(root / ".ai-factory/factory.toml")  # what setup saved, not what it started with
     found.update(subscription_confirmed=saved["factory"].get("subscription_confirmed", False),
                  claude_authorized=saved["factory"].get("claude_authorized", False), used=used_providers(saved))
@@ -622,5 +622,12 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         item = found["providers"][name]
         if found.get("auth_checked") and item["ok"] and "sign_in" not in item:
             check_sign_in(root, name, item)  # it runs a role now, and nobody had asked it
+    # Setup that ends by naming itself as the next step says why: the last question asked is not the reason.
+    open_points = setup_problems(found) or ([] if found["subscription_confirmed"] else ["subscription use not confirmed"])
+    if ask is not None and open_points:
+        out("\nSetup is not finished: " + "; ".join(open_points) + ".")
+        if not found["subscription_confirmed"]:
+            out("Run setup again and answer y to the subscription question, or add --subscription-only to each "
+                "live command.")
     out("\nNext\n" + "\n".join("  " + line for line in next_steps(found)))
     return 0 if ready(found) else 1
