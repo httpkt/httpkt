@@ -1,4 +1,6 @@
+from contextlib import redirect_stdout
 import copy
+from io import StringIO
 import json
 from pathlib import Path
 import re
@@ -23,7 +25,7 @@ from factory_engine.providers import (CATALOG, INVALID_MODE, SIGN_IN_REQUIRED, S
                                      ProcessFailure, ProcessResult, Providers, SCHEMA, environment,
                                      failure_kind, redact, run_process)
 from factory_engine.quality import Quality, expected_red, passed, surefire
-from factory_engine.workflow import Workflow, validate_result
+from factory_engine.workflow import LimitReached, Workflow, validate_result
 
 
 CFG = load_config(ROOT / ".ai-factory/factory.toml", include_local=False)
@@ -560,6 +562,40 @@ class WorkflowTest(unittest.TestCase):
         self.flow.approve("baseline", self.confirm)
         self.flow.advance()
         self.assertEqual(self.flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
+
+    def test_a_model_call_is_recorded_before_it_starts_so_a_killed_run_still_counts(self):
+        # Regression: the call was recorded only after it returned, so a process killed while the model worked
+        # left a used call that --max-calls never counted.
+        during = {}
+        accept = self.providers.invoke
+
+        def invoke(role, model, prompt, cwd, schema):
+            during.update(json.loads((cwd.parent / "result.json").read_text()), counted=self.flow.calls_made())
+            return accept(role, model, prompt, cwd, schema)
+
+        self.providers.invoke = invoke
+        self.refined()
+        self.assertEqual((during["unfinished"], during["failure_kind"], during["counted"]), (True, "interrupted", 1))
+        self.flow.collect_runs()
+        (finished,) = self.flow.data["runs"]
+        self.assertFalse({"unfinished", "failure", "failure_kind"} & set(finished), "a call that returned is not one")
+
+        # What a kill during the next call leaves behind: the record written before it started, nothing else.
+        left = self.state_path / "plan-planner-killed"
+        left.mkdir()
+        record = {key: value for key, value in during.items() if key != "counted"}
+        (left / "result.json").write_text(json.dumps({**record, "stage": "plan", "slot": "planner"}))
+        self.assertEqual(self.flow.calls_made(), 2)
+        self.flow.approve("baseline", self.confirm)
+        self.flow.call_limit = 2
+        output = StringIO()
+        with redirect_stdout(output), self.assertRaises(LimitReached):
+            self.flow.advance()
+        self.assertIn("1 earlier model call was interrupted before its result was saved", output.getvalue())
+        self.assertEqual([stage for stage, _, _ in self.providers.calls], ["refine"], "no call past the limit")
+        self.flow.collect_runs()
+        self.assertEqual({run["stage"]: run.get("failure_kind") for run in self.flow.data["runs"]},
+                         {"refine": None, "plan": "interrupted"}, "the report shows it as a call without a result")
 
     def test_complete_parallel_tdd_preserves_source_and_requires_final_approval(self):
         before = identity(self.root, self.cfg)

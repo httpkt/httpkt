@@ -80,6 +80,7 @@ class CommitTest(Committing):
         message = self.git("log", "-1", "--format=%B", BRANCH)
         self.assertEqual(message.splitlines()[0], "fix(dsl): Fix path encoding")
         self.assertIn("Factory task F001 (standard): Fix path encoding", message)
+        self.assertIn("Final approval by the owner: ", message)
         self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Factory-Task,valueonly)", BRANCH), "F001")
         self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Factory-Candidate,valueonly)", BRANCH),
                          self.state()["approvals"]["final"]["binding"]["diff_hash"])

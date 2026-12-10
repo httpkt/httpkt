@@ -15,6 +15,7 @@ import textwrap
 from pathlib import Path
 
 from .core import Blocked, require, selected
+from .rules import OWNER
 
 
 TYPES = {"feature": "feat", "improvement": "feat", "bug": "fix", "security": "fix", "refactor": "refactor",
@@ -186,11 +187,15 @@ def plan(flow, first=None):
     summary = f"Factory task {key} ({flow.pipeline})"
     if title:
         summary += f": {title}"
+    approval = data["approvals"]["final"]
+    actor = approval.get("actor", OWNER)  # an approval stored before actors were recorded was a person's
+    by = "the owner" if actor == OWNER else f"an automatic run ({actor.removeprefix('automatic · ')})"
     message = "\n".join([
         first.strip() if first else header(flow.task.get("kind"), data["edits"], title), "",
         textwrap.fill(summary, 72), "",
-        "The exact candidate that passed the build checks and the independent",
-        f"final review. Final approval by the owner: {data['approvals']['final']['at']}.", "",
+        textwrap.fill("The exact candidate that passed the build checks and the independent final review. "
+                      f"Final approval by {by}: {approval['at']}.", 72, break_long_words=False,
+                      break_on_hyphens=False), "",
         f"Factory-Task: {key}", trailer(candidate), ""])
     return {"task": key, "branch": name, "base": base["commit"], "edits": data["edits"], "message": message,
             "existing": existing, "position": position(flow.root, base["commit"], sorted(data["edits"]), name)}

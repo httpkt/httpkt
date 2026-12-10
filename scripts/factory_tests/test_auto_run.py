@@ -56,6 +56,13 @@ class FromOneSentenceTest(AutoRun):
         self.assertIn("Automatic run approved the verified candidate. The source checkout was not integrated.", notes)
         self.assertFalse([note for note in notes if note.startswith("Owner approved")])
 
+    def test_the_commit_message_says_the_final_approval_was_automatic(self):
+        # Regression: the message said "Final approval by the owner" for an approval --auto gave.
+        self.auto(*NEW)
+        message = self.git("log", "-1", "--format=%B", "factory/F001")
+        self.assertIn(f"Final approval by an automatic run ({TYPED}): ", " ".join(message.split()))
+        self.assertNotIn("by the owner", message)
+
     def test_what_was_approved_is_printed_as_a_person_would_have_read_it(self):
         _, output = self.auto(*NEW)
         self.assertIn(f"[FACTORY] Automatic run · {TYPED}", output)

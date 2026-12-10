@@ -484,6 +484,10 @@ class Workflow(Rules):
         record = {"stage": stage, "role": assigned, "slot": role, "provider": model["provider"], "requested_model": model["model"],
                   "effort": model.get("effort"), "started_at": start, "artifact_directory": label,
                   "binding": binding, "prompt_bytes": len(prompt.encode()), "engine": engine_identity()}
+        # Recorded before the call starts and replaced when it returns. A process killed while the model works
+        # has still used the call: this record is what then counts it against --max-calls and shows it.
+        write_json(run_dir / "result.json", {**record, "unfinished": True, "failure_kind": "interrupted",
+                                             "failure": "The call was interrupted before its result was saved"})
         try:
             result = self.providers.invoke(role, model, prompt, work, schema)
             for stream in ("stdout", "stderr"):
@@ -534,6 +538,11 @@ class Workflow(Rules):
     def calls_made(self):
         """Model calls this task has started, each recorded by its result.json. Reused results are not calls."""
         return len(list(self.state.directory.glob("*/result.json")))
+
+    def interrupted_calls(self):
+        """Calls whose record was never replaced by a result: the process ended while the model worked."""
+        return sum(1 for path in self.state.directory.glob("*/result.json")
+                   if json.loads(path.read_text()).get("unfinished"))
 
     def keep_limit(self, calls):
         """Refuse `calls` more when they would take the task past the typed --max-calls, before any of them starts."""
@@ -960,6 +969,11 @@ class Workflow(Rules):
         self.state.move("IMPLEMENTATION", f"Correction {self.data['corrections']}/{budget}")
 
     def advance(self, stop=None):
+        interrupted = self.interrupted_calls()
+        if interrupted:
+            print(f"[FACTORY] {interrupted} earlier model call{' was' if interrupted == 1 else 's were'} interrupted "
+                  "before its result was saved. Factory cannot tell whether the provider finished it, so it counts "
+                  "as made.", flush=True)
         with self.timer.work():
             self._advance(stop)
 
