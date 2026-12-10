@@ -1,0 +1,1 @@
+This task verifies with RED: tests that return to their writer are built again without the production changes and must fail there on an assertion, not on a compile error or a test file that cannot be loaded.

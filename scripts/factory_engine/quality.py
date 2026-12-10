@@ -7,8 +7,8 @@ import tempfile
 import threading
 import xml.etree.ElementTree as ET
 
-from .core import (BUILD_TOOLS, PLACEHOLDERS, Blocked, atomic_write, build_output, check_programs, read_manifest,
-                   require)
+from .core import (BUILD_TOOLS, PLACEHOLDERS, Blocked, atomic_write, build_output, check_programs, engine_argv,
+                   read_manifest, require)
 from .providers import environment, metadata, redact, run_process
 
 
@@ -78,9 +78,12 @@ def details(failure):
 
 
 def outside(task, failures):
-    """The failed tests in a test class the task does not write: its change cannot be what they test."""
+    """The failed tests in a suite the task does not write: its change cannot be what they test.
+
+    A suite belongs to a test file when the file's name without its extension is one of the parts of the
+    suite's dotted name: DslTest.kt holds io.github.httpkt.dsl.DslTest, test_calc.py holds tests.test_calc."""
     own = {Path(name).stem for name in task.get("test_files") or []}
-    return [item for item in failures if (item.get("suite") or "").rsplit(".", 1)[-1] not in own]
+    return [item for item in failures if not own & set((item.get("suite") or "").split("."))]
 
 
 def build_hint(output):
@@ -110,12 +113,20 @@ def passed(result, counts):
     return result.code == 0 and counts["tests"] > 0 and not any(counts[k] for k in ("failures", "errors", "skipped"))
 
 
+def red_file(test_files, suite):
+    """The one approved test file that holds the RED suite: its name without extension is a part of the suite's
+    dotted name. RED runs that file and nothing else, whatever language it is written in."""
+    held = [path for path in test_files if Path(path).stem in str(suite).split(".")]
+    require(len(held) == 1, "RED needs exactly one approved test file that holds the suite "
+                            f"{suite}: its name without extension is a part of that name")
+    return held[0]
+
+
 def red_command(task, rule):
     """[quality.red] with the task's test filled in: the command and where it leaves its reports."""
     suite = task["red_suite"]
-    stem = suite.rsplit(".", 1)[-1]
-    file = next(path for path in task["test_files"] if Path(path).stem == stem)
-    values = dict(zip(PLACEHOLDERS, (file.split("/")[0], suite, stem, file)))
+    file = red_file(task["test_files"], suite)
+    values = dict(zip(PLACEHOLDERS, (file.split("/")[0], suite, Path(file).stem, file)))
 
     def fill(text):
         for placeholder, value in values.items():
@@ -189,7 +200,7 @@ class Quality:
                 settings_path.write_text("<settings/>\n")
                 env["MAVEN_ARGS"] = f"-s {settings_path}"
                 env["MAVEN_SKIP_RC"] = "true"
-            result = run_process(argv, cwd, env=env, label=name, timeout=settings["timeout_seconds"],
+            result = run_process(engine_argv(argv), cwd, env=env, label=name, timeout=settings["timeout_seconds"],
                                  heartbeat=settings["heartbeat_seconds"], cancel=self.cancel)
         for stream in ("stdout", "stderr"):
             atomic_write(evidence / f"{name}.{stream}.log", redact(getattr(result, stream)).encode())

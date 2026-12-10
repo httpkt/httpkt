@@ -343,7 +343,7 @@ class Workflow(Rules):
         return bool(self.task.get("verification", "red") == "red" and self.task.get("test_files"))
 
     def compact_prompt(self, stage, role, binding, allowed, context, report=True):
-        """The prompt of one model call. The wording is in .ai-factory/prompts/; this chooses the parts."""
+        """The prompt of one model call. The wording is in the engine's prompts folder; this chooses the parts."""
         instructions = profile(self.cfg, assigned_role(self.cfg, self.pipeline, role))["instructions"]
         parts = [self.wording("task", task=self.task["id"], stage=stage, role=role), self.wording("rules"),
                  safe_path(self.root, f".ai-factory/{instructions}").read_text(),
@@ -365,14 +365,32 @@ class Workflow(Rules):
         return prompt
 
     def wording(self, file, /, **values):
-        return prompts.fill(self.root, file, **values)
+        return prompts.fill(file, **values)
 
     def refine_wording(self):
         pipelines = sorted(self.cfg["pipelines"])
         planned = [name for name in pipelines if self.cfg["pipelines"][name].get("plan", True)]
         unplanned = "".join(self.wording("refine-unplanned", name=name) + " "
                             for name in pipelines if name not in planned)
-        return self.wording("refine", pipelines=", ".join(pipelines), unplanned=unplanned, planned=", ".join(planned))
+        red = self.cfg["quality"]["red"]
+        return self.wording("refine", pipelines=", ".join(pipelines), unplanned=unplanned, planned=", ".join(planned),
+                            red_suite=f" ({red['suite']})" if "suite" in red else "", **self.scope_wording())
+
+    def scope_wording(self):
+        """Where tests, production code and documentation live, as [classification] and [quality] say it."""
+        rules, modules = self.cfg["file_rules"], self.cfg["quality"].get("modules", [])
+        listed = lambda names: " or ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
+        folders = lambda directories: listed(["/".join(directory) for directory in directories])
+        source = listed(list(rules.source_extensions))
+        documents = [*rules.documentation_files,
+                     *(f"{listed(list(rules.documentation_extensions))} files under {'/'.join(directory)}"
+                       for directory in rules.documentation_directories)]
+        return {
+            "test_scope": f"{source} files under {folders(rules.test_directories)}, all under one top folder"
+                          + (f" ({listed(modules)})" if modules else ""),
+            "implementation_scope": f"{source} files under {folders(rules.production_directories)}"
+                                    + (f", or the documentation {listed(documents)}" if documents else ""),
+        }
 
     def stage_wording(self, stage, allowed):
         """The parts after the specification for every stage but refine, in prompt order."""
@@ -404,7 +422,10 @@ class Workflow(Rules):
     def tests_wording(self, detail):
         parts = [self.wording("tests-security")] if detail["risk"] == "security" else []
         if self.task.get("verification", "red") == "red":
-            return parts + [self.wording("tests-red", marker=self.task.get("red_marker"))]
+            red, marker = self.cfg["quality"]["red"], self.task.get("red_marker")
+            return parts + [self.wording(
+                "tests-red", marker=marker, assertion=f" ({red['assertion']})" if "assertion" in red else "",
+                example=f", e.g. {red['example'].replace('{marker}', str(marker))}" if "example" in red else "")]
         # GREEN-only: nothing is built before the implementation, so a test of new API can name it. Asking
         # for an assertion failure first pushes the writer to reflection instead.
         source = self.wording("tests-green-source-plan" if self.planned() else "tests-green-source-specification")
