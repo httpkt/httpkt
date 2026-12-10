@@ -25,17 +25,42 @@ DRAFT_BOTH = [("Draft now or write yourself?", "d"), ("Model: ", "1"),
 STOP = ("Continue to setup now?", "n")  # init is complete: the owner stops there
 
 
+# These tests also run where Factory's folder is no Git checkout: in the copy of a candidate that a check
+# runs in when Factory works on its own engine. What Git would say is then read from the files themselves.
+CHECKOUT = (ROOT / ".git").exists()
+NOT_SOURCE = {"local", "build", "__pycache__", "factory.local.toml", ".DS_Store"}
+
+
+def engine_files(*names):
+    """The files of this checkout under the given names: what Git tracks, or every source file of an export."""
+    if CHECKOUT:
+        return subprocess.run(["git", "ls-files", *names], cwd=ROOT, capture_output=True, text=True,
+                              check=True).stdout.split()
+    found = []
+    for name in names:
+        start = ROOT / name
+        paths = [start] if start.is_file() else sorted(start.rglob("*")) if start.is_dir() else []
+        found += [path.relative_to(ROOT).as_posix() for path in paths
+                  if path.is_file() and not NOT_SOURCE & set(path.relative_to(ROOT).parts)]
+    return found
+
+
 def engine_state():
-    """What this checkout looks like to Git, to prove that init in another repository leaves it alone."""
-    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT,
-                            capture_output=True, text=True, check=True).stdout
+    """What this checkout looks like, to prove that init in another repository leaves it alone: Git's status,
+    or in an export every file with its size and time of change, build output aside."""
+    if CHECKOUT:
+        status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT,
+                                capture_output=True, text=True, check=True).stdout
+    else:
+        status = sorted((path.relative_to(ROOT).as_posix(), path.stat().st_size, path.stat().st_mtime_ns)
+                        for path in ROOT.rglob("*")
+                        if path.is_file() and not {"build", "__pycache__"} & set(path.relative_to(ROOT).parts))
     return status, sorted(path.name for path in (ROOT / ".ai-factory").iterdir())
 
 
 def httpkt_copy(path):
     """The files of this repository that init and setup read, as a repository of their own."""
-    names = subprocess.run(["git", "ls-files", "README.md", "AGENTS.md", "pom.xml", ".ai-factory"], cwd=ROOT,
-                           capture_output=True, text=True, check=True).stdout.split()
+    names = engine_files("README.md", "AGENTS.md", "pom.xml", ".ai-factory")
     for name in names:
         (path / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, path / name)
@@ -111,7 +136,8 @@ class TargetRepositoryTest(Repositories):
         self.assertEqual(list(plain.iterdir()), [])
 
     def test_a_task_command_works_on_the_checkout_the_owner_stands_in(self):
-        self.assertEqual(initialize.target_root(ROOT / "scripts"), ROOT)
+        if CHECKOUT:  # a candidate copy lies inside the repository of its task, which is then what Git finds
+            self.assertEqual(initialize.target_root(ROOT / "scripts"), ROOT)
         self.assertIsNone(initialize.target_root(self.folder))
         repo = python_repository(self.folder / "calc")
         (repo / "src").mkdir(exist_ok=True)
@@ -124,9 +150,7 @@ class TargetRepositoryTest(Repositories):
         # Regression: init and setup run by full path from a linked worktree of Factory's own repository
         # prepared the checkout Factory was started from instead of the one the owner stood in.
         engine = self.folder / "engine"
-        names = subprocess.run(["git", "ls-files", "factory", "scripts", ".ai-factory", "README.md", "AGENTS.md",
-                                "pom.xml", ".gitignore"], cwd=ROOT, capture_output=True, text=True,
-                               check=True).stdout.split()
+        names = engine_files("factory", "scripts", ".ai-factory", "README.md", "AGENTS.md", "pom.xml", ".gitignore")
         for name in names:
             if name.startswith("scripts/factory_tests/"):
                 continue
