@@ -22,7 +22,8 @@ import test_intake as intake_suite
 from factory_engine import metrics, rules
 from factory_engine.classification import FileRules, file_rules
 from factory_engine.core import Blocked, State, load_config
-from factory_engine.intake import HEADINGS, load_tasks, validate_refinement
+from factory_engine.intake import HEADINGS, load_tasks, validate_refinement, validate_scope
+from factory_engine.quality import red_command
 from factory_engine.workflow import Workflow
 
 
@@ -372,14 +373,34 @@ class HttpktScopeTest(unittest.TestCase):
         production = ["httpkt-dsl/src/main/kotlin/example/Client.kt"]
         red = scope(tests, production, verification="red", red_suite="example.ClientTest")
         self.assertEqual(self.validate(red)["red_suite"], "example.ClientTest")
-        with self.assertRaisesRegex(Blocked, "RED requires"):
+        with self.assertRaisesRegex(Blocked, "exactly one approved test file that holds the suite example.OtherTest"):
             self.validate({**red, "red_suite": "example.OtherTest"})
         with self.assertRaisesRegex(Blocked, "RED requires"):
             self.validate({**red, "test_files": [*tests, "httpkt-functions/src/test/java/ClientTest.java"]})
+        with self.assertRaisesRegex(Blocked, "exactly one approved test file"):  # two files could hold the suite
+            self.validate({**red, "test_files": [*tests, "httpkt-dsl/src/test/java/example/ClientTest.java"]})
         (self.root / "httpkt-dsl/src/test/kotlin/example").mkdir(parents=True)
         (self.root / tests[0]).write_text("package io.example\n\nclass ClientTest\n")
         with self.assertRaisesRegex(Blocked, "io.example.ClientTest"):
             self.validate(red)
+
+    def test_red_binds_a_suite_to_its_test_file_in_any_language(self):
+        # Python names a suite after the test file, Kotlin after the class in it: the file's name is a part of both.
+        rules = file_rules({"source_extensions": [".py"], "production_directories": ["src"],
+                            "test_directories": ["tests"], "documentation_extensions": [".md"],
+                            "documentation_files": ["README.md"], "documentation_directories": []})
+        cfg = {**self.cfg, "file_rules": rules, "quality": {**self.cfg["quality"], "modules": []},
+               "workspace": {"files": ["README.md"], "prefixes": ["src/", "tests/"]}}
+        red = scope(["tests/test_calc.py", "tests/test_other.py"], ["src/calc.py"], verification="red",
+                    red_suite="test_calc")
+        for suite in ("test_calc", "unit.test_calc", "tests.test_calc.CalcTest"):
+            validate_scope(self.root, cfg, {**red, "paths": [], "red_suite": suite})
+            self.assertEqual(red_command({**red, "red_suite": suite, "red_marker": "m"},
+                                         {"argv": ["python3", "{test_file}", "{class}"], "reports": "build/red.xml"})[0],
+                             ["python3", "tests/test_calc.py", "test_calc"])
+        for suite in ("calc", "test_calcs", "tests", "tests/test_calc.py", "test_calc.test_other"):
+            with self.subTest(suite=suite), self.assertRaisesRegex(Blocked, "RED"):
+                validate_scope(self.root, cfg, {**red, "paths": [], "red_suite": suite})
 
     def test_the_changelog_joins_a_change_to_production_code_only(self):
         (self.root / "CHANGELOG.md").write_text("# Changelog\n")

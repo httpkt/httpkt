@@ -163,6 +163,10 @@ uses = ["maven"]
 # Only a failed assertion is a RED, and only when Maven itself says the tests failed.
 failure_types = ["org.opentest4j.AssertionFailedError"]
 output = ["BUILD FAILURE", "There are test failures"]
+# What the models are told about this project's tests. The engine's prompts name no language or test framework.
+suite = "the fully qualified test class, package.ClassName"
+assertion = "a kotlin.test or JUnit assertion"
+example = 'assertEquals(0, count, "{marker} reason")'
 
 [[quality.checks]]
 name = "MAVEN-JAVA-21"

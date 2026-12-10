@@ -51,11 +51,15 @@ def relative_path(value):
 QUALITY_KEYS = {"diff", "modules", "checks", "red", "build_directories", "cache_env", "require_all_java_versions",
                 "jdk_homes"}
 CHECK_KEYS = {"name", "argv", "reports", "java", "uses", "output", "needs", "when"}
-RED_KEYS = {"argv", "reports", "java", "uses", "output", "failure_types", "exit_code"}
+RED_KEYS = {"argv", "reports", "java", "uses", "output", "failure_types", "exit_code", "suite", "assertion", "example"}
 REPLACED = {"reactor", "consumer", "java_versions", "consumer_java"}
 # What a RED command may be given from the task: the top folder of its test file, the test suite as the
 # report names it, the last part of that name, and the test file itself. All four are validated paths or names.
 PLACEHOLDERS = ("{module}", "{suite}", "{class}", "{test_file}")
+# Files of the running engine a command may be given as one whole argument. The path is filled in when the
+# command starts and always leads into the engine that runs the task, never into the repository under test.
+ENGINE = Path(__file__).resolve().parent
+ENGINE_FILES = {"{engine_unittest_junit}": "unittest_junit.py"}
 # A build tool a check can say it uses. The controller then looks for the program, records its version
 # and keeps the owner's personal settings for it out of the run.
 BUILD_TOOLS = {"maven": "mvn"}
@@ -77,13 +81,21 @@ def plain(text):
     return text
 
 
+def engine_argv(argv):
+    """The command as it is started: an engine file's placeholder becomes its path in the running engine."""
+    return [str(ENGINE / ENGINE_FILES[part]) if part in ENGINE_FILES else part for part in argv]
+
+
 def check_command(name, item, placeholders=False):
     """A program and its arguments as a list, never a shell line, with the options every command may have."""
     argv = item.get("argv")
     require(strings(argv) and argv and not argv[0].startswith("-"),
             f"{name}: argv is a program and its arguments, as a list of strings")
-    require(not placeholders or not any(brace in plain(part) for part in argv for brace in "{}"),
-            f"{name}: argv may only use " + ", ".join(PLACEHOLDERS))
+    require(argv[0] not in ENGINE_FILES and all(part in ENGINE_FILES for part in argv if "{engine_" in part),
+            f"{name}: a file of the engine is one whole argument after the program: " + ", ".join(ENGINE_FILES))
+    require(not placeholders or not any(brace in plain(part) for part in argv if part not in ENGINE_FILES
+                                        for brace in "{}"),
+            f"{name}: argv may only use " + ", ".join((*PLACEHOLDERS, *ENGINE_FILES)))
     if "/" in argv[0]:
         relative_path(argv[0])  # a script of the repository, never a path outside it
     require("java" not in item or (type(item["java"]) is int and item["java"] >= 11), f"{name}: invalid java")
@@ -154,6 +166,14 @@ def quality_checks(quality):
     report_files("red", red["reports"], folders, placeholders=True)
     require(strings(red.get("failure_types", [])) and type(red.get("exit_code", 1)) is int and red.get("exit_code", 1) > 0,
             "red: failure_types lists the failure types that count, exit_code is the code a failed test run ends with")
+    # What the models are told about this project's tests: one short line each, part of the approved policy.
+    for key in ("suite", "assertion", "example"):
+        text = red.get(key, "x")
+        require(isinstance(text, str) and 0 < len(text) <= 200 and text.isprintable()
+                and not any(brace in text.replace("{marker}", "") for brace in "{}$"),
+                f"red: {key} is one short line of text" + (", where {marker} stands for the task's marker"
+                                                          if key == "example" else ""))
+    require("{marker}" not in red.get("suite", "") + red.get("assertion", ""), "red: only example may use {marker}")
     modules = quality.get("modules", [])
     require(strings(modules) and len(set(modules)) == len(modules)
             and all(str(relative_path(module)) == module and "/" not in module for module in modules),

@@ -12,6 +12,7 @@ import subprocess
 from .core import (atomic_write, build_output, enumerate_source, git_read, relative_path, require, safe_path, selected,
                    sha, write_json)
 from .providers import redact
+from .quality import red_file
 
 
 KINDS = {"feature", "bug", "improvement", "security", "refactor", "docs"}
@@ -35,8 +36,8 @@ REFINEMENT = {
         **{k: {"type": "array", "items": {"type": "string"}} for k in
            ("paths", "test_files", "implementation_files", "findings")},
         "red_suite": {"type": ["string", "null"],
-                      "description": "For RED: the fully qualified test class as Surefire reports it "
-                                     "(package.ClassName), never a file path. Null for GREEN."},
+                      "description": "For RED: the name the test report gives the suite of the new tests, "
+                                     "never a file path. Null for GREEN."},
     },
 }
 REFINEMENT["required"] = list(REFINEMENT["properties"])
@@ -254,20 +255,19 @@ def validate_scope(root, cfg, detail):
             "Test files must belong to a configured module")
     if detail["verification"] == "red":
         suite = detail.get("red_suite")
-        require(isinstance(suite, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]+", suite) and tests
+        require(isinstance(suite, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]+", suite) and tests
                 and len({path.split("/")[0] for path in tests}) == 1
-                and (not modules or tests[0].split("/")[0] in modules)
-                and any(path.rsplit("/", 1)[-1].rsplit(".", 1)[0] == suite.rsplit(".", 1)[-1] for path in tests),
-                "RED requires a named test suite in one configured module")
-        # Surefire reports package.ClassName; a bare class name would only fail later, at the RED gate.
-        declared = {declared_suite(root, path) for path in tests
-                    if path.rsplit("/", 1)[-1].rsplit(".", 1)[0] == suite.rsplit(".", 1)[-1]} - {None}
-        require(not declared or suite in declared,
-                "RED suite must be the fully qualified test class: " + " or ".join(sorted(declared)))
+                and (not modules or tests[0].split("/")[0] in modules),
+                "RED requires a named test suite, and test files in one configured module or top folder")
+        # The suite is bound to one approved test file: RED runs that file, and only its failures count.
+        held = red_file(tests, suite)
+        # A file that declares a package is reported as package.Name; a bare name would only fail later, at RED.
+        declared = declared_suite(root, held)
+        require(declared is None or suite == declared, f"RED suite must be the full name of the test suite: {declared}")
 
 
 def declared_suite(root, path):
-    """The class name Surefire reports for an existing test file that declares a package, else None."""
+    """The suite name of an existing test file that declares a package (Kotlin, Java and the like), else None."""
     file = safe_path(root, path)
     if not file.is_file():
         return None

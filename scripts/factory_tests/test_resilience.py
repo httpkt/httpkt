@@ -190,7 +190,7 @@ class PolicyScopeTest(Fixture):
 
     def test_only_modules_that_enforce_approvals_and_gates_are_guarded(self):
         self.assertEqual(set(rules.GUARDED), {"core.py", "providers.py", "quality.py", "intake.py", "rules.py",
-                                              "classification.py"})
+                                              "classification.py", "unittest_junit.py"})
         copy = self.controller_copy()
         before = rules.guarded_sources(copy)
         (copy / "workflow.py").write_text("# resequenced stages\n")
@@ -357,9 +357,11 @@ class GreenOnlyTestsTest(Fixture):
     def test_a_behavior_gap_keeps_the_red_rule_word_for_word(self):
         prompt = self.prompt_to_the_test_writer()
         self.assertEqual(self.gates.calls, ["red", "green"])
-        self.assertIn("Before the fix the new tests must fail on a kotlin.test or JUnit assertion, not on an "
-                      "exception or compile error, and every existing test must still pass. Put [F001 regression] "
-                      "in the failure message argument of every assertion expected to fail before the fix", prompt)
+        self.assertIn("Before the fix the new tests must fail on an assertion (a kotlin.test or JUnit assertion), not "
+                      "on an exception or compile error and not because a test file cannot be loaded, and every "
+                      "existing test must still pass. Put [F001 regression] in the failure message argument of every "
+                      'assertion expected to fail before the fix, e.g. assertEquals(0, count, "[F001 regression] '
+                      'reason"): the RED check reads it', prompt)
         self.assertNotIn("This task has no RED check", prompt)
 
 
@@ -489,7 +491,8 @@ class TestCorrectionRouteTest(Fixture):
         prompt = self.final_review_prompt()
         self.assertIn("Set test_changes_required to true only when", prompt)
         self.assertIn("This task verifies with RED: tests that return to their writer are built again without the "
-                      "production changes and must fail there on an assertion, not on a compile error.", prompt)
+                      "production changes and must fail there on an assertion, not on a compile error or a test file "
+                      "that cannot be loaded.", prompt)
 
     def test_on_the_red_route_changed_tests_fail_again_without_the_production_changes(self):
         # Live regression: F012's final review accepted the production code and rejected only the test. On the

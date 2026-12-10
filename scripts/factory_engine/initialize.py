@@ -26,7 +26,7 @@ from .onboarding import (CONSENTS, LOCAL_FILE, capabilities, check_sign_in, offe
                          starter_text, untouched, with_setting)
 from .providers import ADAPTERS, CATALOG, NAMES, SIGNED_IN, Providers, redact
 
-ENGINE = Path(__file__).resolve().parents[2]  # the checkout Factory runs from: prompts and provider interfaces
+ENGINE = Path(__file__).resolve().parents[2]  # the checkout Factory runs from: its provider interfaces
 SHARED = ".ai-factory/factory.toml"
 IGNORE_FILE = ".ai-factory/.gitignore"
 IGNORED = ("/factory.local.toml", "/local/")
@@ -78,21 +78,12 @@ def git_root(directory):
     return Path(os.fsdecode(result.stdout.strip())).resolve() if result.returncode == 0 else None
 
 
-def same_repository(one, other):
-    """True for two checkouts of one repository, such as a task worktree and the checkout Factory runs from."""
-    common = [git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False) for path in (one, other)]
-    return all(item.returncode == 0 for item in common) and \
-        Path(os.fsdecode(common[0].stdout.strip())).resolve() == Path(os.fsdecode(common[1].stdout.strip())).resolve()
-
-
 def target_root(cwd, engine=ENGINE):
-    """The repository a task command works on: the one the owner stands in, but Factory's own checkout for its
-    own repository and its worktrees, as before, and None outside any Git repository. init and setup use
-    git_root instead: they prepare the checkout the owner stands in, a linked worktree included."""
-    found = git_root(cwd)
-    if found is None:
-        return None
-    return engine if found == engine or same_repository(found, engine) else found
+    """The repository a task command works on: the checkout the owner stands in, and None outside any Git
+    repository. Another checkout or worktree of the engine's own repository is a repository like any other:
+    the engine that runs is never taken for the code it works on, which is what lets a stable engine work on
+    a candidate of itself."""
+    return git_root(cwd)
 
 
 def command(root, engine=ENGINE, cwd=None):
@@ -559,7 +550,7 @@ def prompt_for(engine, found, wanted):
     existing = ("" if not kept else
                 f"\n{' and '.join(kept)} already exists and stays as it is. It is part of the evidence; keep the new "
                 "document consistent with it.\n")
-    return prompts.fill(engine, "init/documents", documents=" and ".join(wanted), existing=existing,
+    return prompts.fill("init/documents", documents=" and ".join(wanted), existing=existing,
                         evidence=evidence(found))
 
 

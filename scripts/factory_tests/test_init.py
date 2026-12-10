@@ -110,7 +110,7 @@ class TargetRepositoryTest(Repositories):
         self.assertIn("init works on a Git repository", err)
         self.assertEqual(list(plain.iterdir()), [])
 
-    def test_the_owners_checkout_and_its_worktrees_stay_the_target_of_their_own_factory(self):
+    def test_a_task_command_works_on_the_checkout_the_owner_stands_in(self):
         self.assertEqual(initialize.target_root(ROOT / "scripts"), ROOT)
         self.assertIsNone(initialize.target_root(self.folder))
         repo = python_repository(self.folder / "calc")
@@ -142,7 +142,11 @@ class TargetRepositoryTest(Repositories):
         git("worktree", "add", "-q", "-b", "trial", str(linked))
         engine_before = git("status", "--porcelain", "--untracked-files=all", "--ignored")
         program = engine / "factory"
-        self.assertEqual(initialize.target_root(linked, engine), engine, "task commands keep Factory's checkout")
+        # Regression: a worktree of the engine's own repository was taken for the engine, so a stable engine
+        # could not work on a candidate of itself. The engine that runs is never the code it works on.
+        self.assertEqual(initialize.target_root(linked, engine), linked, "the worktree is the target, not the engine")
+        self.assertEqual(initialize.target_root(linked / "scripts", engine), linked)
+        self.assertEqual(initialize.target_root(engine, engine), engine)
 
         for where in (linked, linked / "scripts"):
             done = subprocess.run([str(program), "init"], cwd=where, env=self.env, stdin=subprocess.DEVNULL,
