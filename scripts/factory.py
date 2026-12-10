@@ -127,16 +127,17 @@ def model_confirm(text, kind, count=1):
     return affirmative(terminal_answer(f"\n{text}\n\n{question} [y/N] "))
 
 
-AUTO_EXTRA_CALLS = 2  # one correction and the review of it: what --auto adds to the planned calls by default
-AUTO_STOPS = ("Stops for a person at: a specification that is not ready, risk security or deep, a changed source, "
-              "a blocked build, a review that does not end in APPROVED, and any model call beyond that number.")
-PERSON_RISKS = {"security", "deep"}  # an automatic run never approves a task of these risks: a person does
+AUTO_STOPS = ("Stops for a person at: a specification that is not ready, risk deep, a changed source, a blocked "
+              "build, a review that needs more evidence, and a second round of model calls beyond the approved ones.")
+# An automatic run never approves a task of this risk: a person does. Risk security is approved automatically,
+# and still gets its independent security review of the plan and of the candidate, which must end in APPROVED.
+PERSON_RISKS = {"deep"}
 
 
 AUTO_HELP = ("answer the approvals for this one command and end in a local commit on factory/ID; nothing is "
              "merged or pushed, and it stops for a person at anything unexpected")
-MAX_CALLS_HELP = (f"with --auto: the most model calls the task may use in total; by default the planned ones "
-                  f"and {AUTO_EXTRA_CALLS} more")
+MAX_CALLS_HELP = ("with --auto: the most model calls the task may use in total; by default the planned ones and "
+                  "one round more, a plan revision or a correction with its reviews")
 
 
 def calls_ahead(flow, planned=None):
@@ -160,26 +161,17 @@ class Auto:
     limit: int | None = None   # --max-calls: the most model calls the task may have used when this command ends
     person: bool = False       # the owner sits at this command's terminal and interactive use is on
 
-    def __post_init__(self):
-        self.asked = self.limit  # what the owner typed; the limit itself is set later when none was typed
-
     def flags(self):
         """The flags that continue this run automatically: --auto, and the --max-calls the owner typed, unchanged."""
-        return ["--auto", *(["--max-calls", str(self.asked)] if self.asked is not None else [])]
+        return ["--auto", *(["--max-calls", str(self.limit)] if self.limit is not None else [])]
 
     @property
     def actor(self):
         return f"automatic · {self.typed}"
 
     def within(self, flow, extra=0, planned=None):
-        """Whether the task stays inside the limit with `extra` more calls. Without --max-calls the limit is
-        set the first time it is needed: what is already made and approved, and AUTO_EXTRA_CALLS more."""
-        ahead = calls_ahead(flow, planned)
-        if self.limit is None:
-            self.limit = ahead + AUTO_EXTRA_CALLS
-            print(f"[FACTORY] Automatic run · at most {self.limit} model calls for {flow.task['id']} "
-                  f"({ahead} made or planned, {AUTO_EXTRA_CALLS} more for a correction and its review)", flush=True)
-        return ahead + extra <= self.limit
+        """Whether the task stays inside the typed --max-calls with `extra` more calls. None typed: it does."""
+        return self.limit is None or calls_ahead(flow, planned) + extra <= self.limit
 
     def asks(self, flow):
         """The risk of this task when its approvals are asked of the owner at this terminal, else None.
@@ -205,12 +197,21 @@ class Auto:
         return None
 
     def more(self, flow):
-        """The answer to model calls beyond the approved ones: yes while the task stays inside the limit."""
+        """The answer to model calls beyond the approved ones.
+
+        With --max-calls: yes while the task stays inside it. Without: yes to one round for the task, which is
+        one question, a plan revision or a correction together with the reviews it needs. A task that has had
+        extra calls before, from this run or from the owner's own yes, waits for a person."""
         def answer(calls, reason, approved):
-            allowed = self.within(flow, extra=len(calls))
+            if self.limit is not None:
+                allowed = self.within(flow, extra=len(calls))
+                rule = f"{'allowed' if allowed else 'not allowed'} within the limit of {self.limit}"
+            else:
+                allowed = not flow.data["model_calls"]["extra"]
+                rule = ("allowed as the one round an automatic run takes by itself" if allowed
+                        else "not allowed: the task has had its one round, and another waits for you")
             print(f"[FACTORY] Automatic run · {len(calls)} model call{'s' * (len(calls) > 1)} beyond the "
-                  f"{approved} approved · {'allowed' if allowed else 'not allowed'} within the limit of "
-                  f"{self.limit} · why: {reason}", flush=True)
+                  f"{approved} approved · {rule} · why: {reason}", flush=True)
             return allowed
         return answer
 
@@ -557,8 +558,11 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             # The model calls that were shown are the ones approved. Shown none: every call asks first.
             flow.grant(planned[0] if planned else [])
         if done:
-            print("\n" + views.approved_text(flow, asked[-1] if asked else name)
-                  + (f" Automatically, by {auto.typed}" if auto and not risk else ""), flush=True)
+            # A security task that nobody was asked about says so at each approval: it is never approved quietly.
+            by = (f" Automatically, by {auto.typed}" + (
+                " · risk security, with the independent security review of the plan and of the candidate"
+                if flow.security_review() else "")) if auto and not risk else ""
+            print("\n" + views.approved_text(flow, asked[-1] if asked else name) + by, flush=True)
             if wanted == [True]:
                 print(flush=True)
                 commit_command(flow, approved=True)
@@ -1069,7 +1073,7 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
         flow.verbose, flow.session = verbose, session
         if auto:
             flow.auto_flags = auto.flags  # every command it prints continues automatically, with the same limit
-            flow.call_limit = auto.asked
+            flow.call_limit = auto.limit
         try:
             if command in {"pause", "cancel"}:
                 # Before the identity check: stopping a task approves nothing, so it never needs a new

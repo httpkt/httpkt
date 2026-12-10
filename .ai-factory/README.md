@@ -122,12 +122,12 @@ The approvals go through the same checks as yours and are stored as automatic, w
 It stops and leaves the task for you when:
 
 - the refinement is not `ready`;
-- the task's risk is `security` or `deep`, which `--auto` never approves. At a terminal, with interactive use on, each approval of such a task is asked of you right there and stored as yours, not as automatic. Without a terminal, or with `interactive = false`, the run stops and names `./factory approve`;
+- the task's risk is `deep`, which `--auto` never approves. Risk `security` is approved automatically; its independent security review of the plan and of the candidate still runs and has to end in `APPROVED`. At a terminal, with interactive use on, each approval of a `deep` task is asked of you right there and stored as yours, not as automatic. Without a terminal, or with `interactive = false`, the run stops and names `./factory approve`;
 - the source, the specification or the factory rules changed after an approval;
 - the build is blocked, or fails without the change;
-- the final review ends in anything but `APPROVED`, or the correction limit is reached;
+- a review needs more evidence, or the correction limit is reached;
 - no local commit can be made of the candidate;
-- the task would use more model calls than the limit. The limit is the planned calls and two more, enough for one correction and its review. `--max-calls N` sets another total.
+- the task needs a second round of model calls beyond the approved ones. One round goes by itself, whatever its number of calls: a plan revision or a correction, with the reviews it needs. `--max-calls N` replaces that rule with a total for the task.
 
 Apart from that one question, nobody is asked in an automatic run. Without the consents the run needs it stops before any model call, keeps the task where it is and prints `./factory setup` and the command that continues. No setting turns `--auto` on: it holds for the command you typed, and the commands it prints to continue repeat it. A `--max-calls N` you typed is repeated unchanged, never raised or dropped, and it is a hard total: no model call starts that would take the task past it, approved or not. When the next step needs a call beyond it, the run stops with `[FACTORY] Model call limit reached`, the task and candidate saved and nothing started. To go on, type the command again with a higher `--max-calls` yourself. Steps that need no model call, such as the final approval and the local commit, still run within a used-up limit. A result the factory reuses is not a call.
 
