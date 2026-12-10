@@ -1905,6 +1905,28 @@ class OnboardingTest(Presentation):
                 self.assertTrue(onboarding.profile(cfg, role)["model"].startswith("claude-"))
         self.assertNotRegex(local.read_text(), r"(?i)token\s*=|key\s*=|/Users/|/home/")
 
+    def test_roles_moved_to_one_provider_get_its_middle_model_and_a_stated_effort(self):
+        # Moved roles used to land on the provider's heaviest model, and those whose old provider named no
+        # effort ran at the adapter's silent high: nine of ten roles on the top model at high effort.
+        self.setup_with(machine(providers=("claude",)), ["", "y", "y", "y"])
+        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        moved = {role: onboarding.profile(cfg, role) for role in
+                 ("refiner", "planner", "orchestrator", "developer", "test_writer", "documentation", "tester")}
+        middle = cfg["providers"]["claude"]["default_model"]
+        self.assertNotEqual(middle, onboarding.profile(cfg, "code_reviewer")["model"], "the reviewers stay heavier")
+        self.assertEqual({item["model"] for item in moved.values()}, {middle})
+        self.assertEqual({role: item["effort"] for role, item in moved.items()},
+                         {"refiner": "high", "planner": "high", "orchestrator": "high", "developer": "medium",
+                          "test_writer": "medium", "documentation": "medium", "tester": "medium"})
+        text = (self.root / onboarding.LOCAL_FILE).read_text()
+        self.assertEqual(text.count('effort = "'), 7, "every moved role says its effort where the owner reads it")
+        for role in ("architect", "security_reviewer", "code_reviewer"):
+            self.assertEqual((onboarding.profile(cfg, role)["model"], onboarding.profile(cfg, role)["effort"]),
+                             ("claude-fable-5-2", "high"), "the roles that stay are not touched")
+        # A provider whose models carry their own level gets no effort line.
+        text = onboarding.local_configuration(self.base.cfg, ["gemini"])[0]
+        self.assertNotIn("\neffort = ", text)
+
     def test_subscription_use_is_never_confirmed_without_an_explicit_yes(self):
         _, said, _ = self.setup_with(machine(providers=("claude", "gemini")), ["claude, gemini", "", "", "y"])
         text = (self.root / onboarding.LOCAL_FILE).read_text()

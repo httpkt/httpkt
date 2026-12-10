@@ -362,12 +362,17 @@ def show_models(root, cfg, args):
 def local_configuration(cfg, usable):
     """A personal factory.local.toml for a developer who uses only the providers in `usable`.
 
-    Roles on other providers move to the first usable one with its default model. A pipeline that then
+    Roles on other providers move to the first usable one with its default model and a stated effort. A pipeline that then
     has a writer and its reviewer on one provider is switched to separate review sessions, and says so.
     Returns the file text and the pipelines whose review independence was reduced.
     """
     lines, reduced = local_sections(cfg, usable)
     return "\n".join([*LOCAL_HEADER, *lines]) + "\n", reduced
+
+
+# These providers run a role that names no effort at high. A role that setup moves to one of them
+# therefore says its effort in the file: its own, or medium when its old provider had none to name.
+EFFORT_PROVIDERS = ("codex", "claude")
 
 
 def local_sections(cfg, usable):
@@ -380,6 +385,8 @@ def local_sections(cfg, usable):
     moved = [role for role, item in cfg["roles"].items() if item["provider"] not in usable]
     for role in moved:
         lines += ["", f"[roles.{role}]", f'provider = "{target}"', f'model = "{model}"']
+        if target in EFFORT_PROVIDERS:
+            lines.append(f'effort = "{cfg["roles"][role].get("effort", "medium")}"')
     reduced = []
     for name, pipeline in cfg["pipelines"].items():
         primary = {role: (target if assigned_role(cfg, name, role) in moved

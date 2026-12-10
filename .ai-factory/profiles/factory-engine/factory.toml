@@ -35,7 +35,7 @@ executable = "codex"
 arguments = ["exec"]
 permissions = "read-only"
 authentication = "chatgpt"
-# Used when --provider moves a role here without --model.
+# Used when setup or --provider moves a role here without a model. The effort is the cost lever here.
 default_model = "gpt-6.2-sol"
 
 [providers.claude]
@@ -43,7 +43,9 @@ executable = "claude"
 arguments = ["-p"]
 permissions = "read-only"
 authentication = "claude.ai"
-default_model = "claude-fable-5-2"
+# The model a role gets when setup or --provider moves it here without naming one: a middle model.
+# The review roles below name their own, heavier model.
+default_model = "claude-sonnet-5-5"
 requires_explicit_authorization = true
 
 [providers.gemini]
