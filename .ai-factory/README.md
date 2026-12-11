@@ -322,7 +322,7 @@ argv = ["python3", "-B", "{engine_unittest_junit}", "--path", "src", "--output",
 reports = { tests = "build/tests.xml" }
 ```
 
-Such a project brings `factory.toml`, its role instructions (`agents/`), `PROJECT.md`, `WORKFLOW.md` and `policies/`. It brings no prompt file and no Factory code. `init` does not write these files yet: it prepares a repository for reading and drafting only.
+Such a project brings `factory.toml`. Its role instructions (`agents/`), `PROJECT.md`, `WORKFLOW.md` and `policies/` are optional: the engine has a generic default of each in `scripts/factory_engine/defaults/`, and a project file with the same path under `.ai-factory/` replaces the default of that one file. The defaults name no language or build tool; they send the agents to the project's own `AGENTS.md` and `README.md` for its facts. An approval records which documents came from the project and which from the engine, so adding, changing or removing a project document, or changing a default the project uses, asks for a new approval. A project brings no prompt file and no Factory code. `init` does not write `factory.toml` yet: it prepares a repository for reading and drafting only.
 
 Factory's own engine is such a project too. `.ai-factory/profiles/factory-engine/` holds its profile and says how a stable checkout of Factory runs a task on a candidate copy of itself.
 
@@ -506,8 +506,9 @@ This is the first step towards other projects, not support for them. Tests, buil
 | Path | Content | In Git |
 | --- | --- | --- |
 | `factory` | Entry point in the repository root | yes |
-| `.ai-factory/factory.toml`, `README.md`, `policies/`, `agents/`, `PROJECT.md`, `WORKFLOW.md` | The project's shared configuration, rules and role instructions | yes |
+| `.ai-factory/factory.toml`, `README.md`, `policies/`, `agents/`, `PROJECT.md`, `WORKFLOW.md` | The project's shared configuration, rules and role instructions. Each document replaces the engine's default of the same name | yes |
 | `scripts/factory_engine/prompts/`, `scripts/factory_engine/unittest_junit.py` | The engine's prompt wording and its unittest runner, used for every project the engine works on | yes |
+| `scripts/factory_engine/defaults/` | The engine's generic project documents, used where a project has none of its own | yes |
 | `.ai-factory/factory.local.toml` | Your personal settings | no |
 | `.ai-factory/local/tasks/ID/SPEC.md` | The one canonical specification of a task | no |
 | `.ai-factory/local/ID/` | State, agent reports, build evidence, `candidate.diff`, `REPORT.md` | no |

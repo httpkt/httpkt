@@ -10,7 +10,7 @@ import threading
 import time
 
 from .core import (Blocked, FactoryError, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity, json_sha, now, profile,
-                   read_manifest, require, safe_path, sha, snapshot, tree_signature, write_json)
+                   project_document, read_manifest, require, safe_path, sha, snapshot, tree_signature, write_json)
 from . import prompts
 from .display import effort_text
 from .metrics import engine_identity
@@ -362,7 +362,7 @@ class Workflow(Rules):
         """The prompt of one model call. The wording is in the engine's prompts folder; this chooses the parts."""
         instructions = profile(self.cfg, assigned_role(self.cfg, self.pipeline, role))["instructions"]
         parts = [self.wording("task", task=self.task["id"], stage=stage, role=role), self.wording("rules"),
-                 safe_path(self.root, f".ai-factory/{instructions}").read_text(),
+                 project_document(self.root, instructions)[1].read_text(),
                  self.wording("identity", binding=json.dumps(binding)),
                  self.wording("verdict", verdicts=" or ".join(sorted(stage_verdicts(stage)))),
                  self.wording("specification", specification=self.spec_path.read_text())]

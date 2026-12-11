@@ -200,6 +200,23 @@ def safe_path(root, name):
     return current
 
 
+DOCUMENTS = ENGINE / "defaults"
+POLICY_DOCUMENTS = ("PROJECT.md", "WORKFLOW.md", *(f"policies/{name}.md" for name in
+                                                  ("architecture", "quality", "security", "cost")))
+
+
+def project_document(root, name):
+    """A document under .ai-factory/, such as policies/security.md or a role's agents/tester.md: the project's own
+    file when it has one, otherwise the engine's default of the same name. Returns the name an approval records
+    for it, which says where it came from, and the file to read."""
+    own = safe_path(root, f".ai-factory/{name}")
+    if own.is_file():
+        return f".ai-factory/{name}", own
+    default = DOCUMENTS / relative_path(name)
+    require(default.is_file(), f"Missing .ai-factory/{name}: the project has no such file and the engine no default")
+    return f"engine:defaults/{name}", default
+
+
 def atomic_write(path, data, mode=0o600):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as sink:

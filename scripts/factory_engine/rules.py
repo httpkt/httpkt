@@ -9,7 +9,8 @@ import json
 from pathlib import Path
 import re
 
-from .core import INTERRUPTED, Blocked, identity, json_sha, now, profile, require, safe_path, sha
+from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, identity, json_sha, now, profile, project_document, require,
+                   safe_path, sha)
 from .intake import validate_scope
 from .prompts import prompt_hashes
 from .providers import SCHEMA, redact
@@ -70,10 +71,10 @@ class Rules:
         controller modules that enforce them (GUARDED). Outside: stage sequencing, the CLI, which
         provider or model runs a role, and operational settings such as timeouts.
         """
-        paths = [".ai-factory/PROJECT.md", ".ai-factory/WORKFLOW.md"]
-        paths += [f".ai-factory/policies/{name}.md" for name in ("architecture", "quality", "security", "cost")]
-        paths += sorted({f".ai-factory/{profile(self.cfg, role)['instructions']}"
-                         for role in self.cfg["roles"]})
+        names = [*POLICY_DOCUMENTS, *sorted({profile(self.cfg, role)["instructions"] for role in self.cfg["roles"]})]
+        # A project's own document is recorded under its path, as it always was; an engine default under a name
+        # that says so. Replacing a default with a project file, or the other way round, changes the identity.
+        documents = dict(project_document(self.root, name) for name in names)
         pipeline = self.cfg["pipelines"][self.pipeline]
         policy = {
             "budget": self.cfg["budget"],
@@ -87,7 +88,7 @@ class Rules:
         # The project's files are read from the repository of the task; the prompt files and the guarded
         # modules from the engine that runs it, which may be another checkout.
         return json_sha([policy, self.pipeline, guarded_sources(),
-                         {name: sha(safe_path(self.root, name).read_bytes()) for name in paths}, prompt_hashes()])
+                         {name: sha(path.read_bytes()) for name, path in documents.items()}, prompt_hashes()])
 
     def planned(self):
         """False for a pipeline without a plan stage. The approved specification, its acceptance criteria and
