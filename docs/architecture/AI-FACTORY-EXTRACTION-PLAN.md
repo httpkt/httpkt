@@ -129,22 +129,60 @@ Done when: the suite is green in a folder that contains only the engine, its tes
 Done when: `pipx install <path-to-wheel>` gives a working command with the source tree deleted, and the smoke check
 of phase 2 passes with the installed command.
 
-### Phase 5: move
+### Phase 5: move (prepared, waits for the owner's approval)
 
-- Moves: the engine package, its tests and fixtures, the self-hosting profile, the Factory guide and the
-  architecture documents. Stays in httpkt: its own `factory.toml`, `PROJECT.md`, `WORKFLOW.md`, `policies/`,
-  `agents/`, `BACKLOG.md` and `runs/pilot/`.
-- Create the repository; move with history; httpkt removes the engine in the same week and documents the installed
-  tool in its `.ai-factory/README.md` (short: what httpkt configures).
-- Versioning starts at `0.1.0` and is the tool's own. httpkt stops saying Factory follows the library's version.
-- CI in the new repository: suite on Python 3.11 and newest, on Linux and macOS.
+Nothing is published and nothing is removed from httpkt before the owner approves. The procedure below was run
+on 2026-12-11 against a scratch clone of the branch `feat/verrun-extraction`: 141 commits became 54, every one by
+the original author, the resulting tree equals `verrun/` plus `profiles/`, no path in the new history holds
+personal settings, local task state, `BACKLOG.md` of httpkt or `runs/pilot/`, and the suite passed in the result
+(640 tests) as a Git checkout.
 
-### Phase 6: distribution
+Needs `git-filter-repo` (`brew install git-filter-repo`) and a decided `OWNER` (the organization `verrun` cannot
+be created: the name belongs to a user account).
 
-- GitHub release `v0.1.0` (preview) from a tag.
-- Homebrew tap with one formula on the release tarball, `depends_on "python@3.13"`.
-- PyPI after the name is settled and the owner approves; `pipx` and `uv tool` work from the Git URL before that.
-- Not now: APT, Docker, a server, a plugin system.
+```sh
+git clone --no-local https://github.com/httpkt/httpkt.git verrun && cd verrun
+git filter-repo \
+  --path verrun/ --path scripts/factory_engine/ --path scripts/factory_tests/ --path scripts/factory.py --path factory \
+  --path .ai-factory/README.md --path .ai-factory/profiles/ --path .verrun/profiles/ \
+  --path-rename scripts/factory_engine/:src/verrun/ --path-rename scripts/factory_tests/:tests/ \
+  --path-rename scripts/factory.py:src/verrun/main.py --path-rename factory:verrun \
+  --path-rename .ai-factory/README.md:docs/guide.md \
+  --path-rename .ai-factory/profiles/factory-engine/:profiles/verrun-engine/ \
+  --path-rename .verrun/profiles/verrun-engine/:profiles/verrun-engine/ \
+  --path-rename verrun/:
+git branch -m main
+git log --all --format= --name-only | sort -u | grep -i 'local\.toml\|/runs/\|pilot\|HANDOVER'   # must print nothing
+python3 -B -m unittest discover -s tests                                                         # must pass
+```
+
+One commit in the new repository before the first push: in `profiles/verrun-engine/` replace `engine/verrun/` with
+`engine/` and the copy command in its README with `cp -R engine/profiles/verrun-engine .verrun`; in `README.md`,
+`docs/guide.md` and `docs/RELEASING.md` replace `OWNER` and the links that point into httpkt; move the
+architecture document over if it should follow (it still says Factory). Then, after approval only:
+
+```sh
+gh repo create OWNER/verrun --public --source . --description "Automate the work. Keep the control."
+git push -u origin main
+```
+
+What moves: the package, its tests and fixtures, the guide, the self-hosting profile, license, packaging files.
+What stays in httpkt: `.verrun/verrun.toml`, `PROJECT.md`, `WORKFLOW.md`, `policies/`, `agents/`, `BACKLOG.md`,
+`runs/pilot/`, `scripts/httpkt_tests/`. History that moves still mentions httpkt in old commits and old test
+files; that is history, not content of the tip.
+
+httpkt afterwards, in one commit, once `OWNER/verrun` is public: `git rm -r verrun .verrun/profiles
+.github/workflows/verrun-tests.yml`; `scripts/httpkt_tests/test_httpkt_settings.py` imports the installed
+`verrun` instead of `verrun/src`; the README section says `pipx install verrun` (or the Git URL) and
+`verrun init`; a small workflow installs Verrun and runs `scripts/httpkt_tests`.
+
+### Phase 6: distribution (prepared)
+
+The steps are in `verrun/docs/RELEASING.md`: tag and GitHub release `v0.1.0` (preview), PyPI with a trusted
+publisher, a Homebrew tap from `verrun/packaging/homebrew/verrun.rb`. `verrun/.github/workflows/ci.yml` runs the
+suite and the wheel check on Python 3.11 and the newest, on Linux and macOS, once the folder is its own
+repository. Not verified locally: Python 3.11 and 3.12 (this machine has 3.13 and 3.14) and Linux; `brew install`
+of the formula. Not now: APT, Docker, a server, a plugin system.
 
 ## Order and size
 
