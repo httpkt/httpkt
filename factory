@@ -1,5 +1,14 @@
 #!/bin/sh
-# Run the local AI factory from the repository root: ./factory resume F001 --provider claude
+# Run the local AI factory: ./factory status from this checkout, or from any repository through its full path,
+# an alias or a symbolic link on your PATH, such as: ln -s "$PWD/factory" ~/.local/bin/factory
 set -eu
-root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+self=$0
+while [ -L "$self" ]; do  # a link on PATH: find the checkout the link points into
+  target=$(readlink -- "$self")
+  case $target in
+    /*) self=$target ;;
+    *) self=$(dirname -- "$self")/$target ;;
+  esac
+done
+root=$(CDPATH='' cd -- "$(dirname -- "$self")" && pwd)
 exec "$root/scripts/factory" "$@"

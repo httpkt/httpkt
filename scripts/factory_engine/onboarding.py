@@ -182,6 +182,14 @@ def healthy(found):
                 and any(item["ok"] for item in found["providers"].values()))
 
 
+def missing_sections(found):
+    """The doctor sections that keep this machine from being healthy, by their headings."""
+    return [name for name, missing in (
+        ("Required", not found["required"]["git"]),
+        ("AI providers (one is enough)", not any(item["ok"] for item in found["providers"].values())),
+        ("Build checks", not all(path for name, path in found["build"].items() if name != "java"))) if missing]
+
+
 def setup_problems(found):
     """What keeps this machine from running a task, once sign-ins were checked (doctor --auth, setup).
 
@@ -270,8 +278,8 @@ def doctor_text(root, found, next_step=True):
         lines += ["", "Status: " + ("SETUP REQUIRED · " + "; ".join(problems) if problems else "READY"),
                   "  A valid sign-in does not show that paid overages are off; that is checked in each account."]
     else:
-        lines += ["", "Ready." if healthy(found) else "Not ready: install what is marked MISSING under Required, "
-                  "AI providers (one is enough) and Build checks.",
+        lines += ["", "Ready." if healthy(found) else "Not ready: install what is marked MISSING under "
+                  + " and ".join(missing_sections(found)) + ".",
                   "Sign-ins were not checked: ./factory doctor --auth asks each configured CLI."]
     return "\n".join([*lines, *(["", "Next", *("  " + line for line in next_steps(found))] if next_step else [])])
 

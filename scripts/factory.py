@@ -4,11 +4,13 @@
 import sys
 
 if sys.version_info < (3, 11):
-    sys.exit(f"The factory needs Python 3.11 or newer. This is Python {sys.version.split()[0]}.")
+    sys.exit(f"The factory needs Python 3.11 or newer. This is Python {sys.version.split()[0]}, the first python3 "
+             "on your PATH. Install a newer one (on macOS: brew install python@3.13) and put it first on PATH.")
 
 import argparse
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -927,6 +929,10 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
     # working on Factory's own checkout for its own repository and its worktrees, as before.
     standing = (initialize.git_root(Path.cwd()) if args.command in {"init", "setup"}
                 else initialize.target_root(Path.cwd(), ROOT)) if root is None else root
+    # Outside any Git repository only Factory's own folder is a place to work in (a candidate copy of the engine
+    # has no .git): anywhere else a command would quietly work on Factory's checkout instead of the owner's.
+    require(standing is not None or Path.cwd().resolve().is_relative_to(ROOT.resolve()),
+            f"{args.command} works on a Git repository. Run it from inside one, or run git init first.")
     root = standing or ROOT
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     if args.command == "init":
@@ -942,8 +948,11 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
         if args.command == "setup":
             return initialize.context_setup(root, ROOT, ask=input if interactive else None)
         cmd = initialize.command(root, ROOT)
-        raise Blocked(f"Factory cannot run {args.command} in this repository yet: build and test verification is not "
-                      f"supported for this project. What works here: {cmd} init and {cmd} setup.")
+        raise Blocked(f"Factory cannot run {args.command} in this repository yet: .ai-factory/factory.toml does not "
+                      "say how to build and test it. What works here now: "
+                      f"{cmd} init and {cmd} setup. To run tasks, replace that file with one that has [quality], "
+                      "[workspace] and [classification], as the Python example in Factory's .ai-factory/README.md "
+                      "shows.")
     cfg = load_config(root / ".ai-factory/factory.toml")
     load_tasks(root, cfg)
     command = args.command
@@ -1278,6 +1287,9 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("\n[FACTORY] Interrupted.", file=sys.stderr)
         sys.exit(130)
+    except BrokenPipeError:  # the reader went away, as in ./factory backlog | head
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(0)
     except (FactoryError, OSError, ValueError, KeyError, TypeError, tomllib.TOMLDecodeError,
             subprocess.SubprocessError) as error:
         print(f"[FACTORY] {error}", file=sys.stderr)

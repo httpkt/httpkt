@@ -117,6 +117,8 @@ class TargetRepositoryTest(Repositories):
         code, out, err = self.factory(repo, "status")
         self.assertEqual(code, 1)
         self.assertIn("cannot run status in this repository yet", err)
+        self.assertIn("To run tasks, replace that file with one that has [quality], [workspace] and [classification]",
+                      err)
         self.assertIn(f"{FACTORY} init and {FACTORY} setup", err)
         self.assertNotIn("factory new", out + err)
 
@@ -127,6 +129,19 @@ class TargetRepositoryTest(Repositories):
         self.assertIn(f"Start with: {FACTORY} init", err)
         self.assertFalse((repo / ".ai-factory").exists())
 
+    def test_factory_on_the_path_through_a_link_works_on_the_repository_it_is_run_in(self):
+        repo = python_repository(self.folder / "calc")
+        links = self.folder / "links"
+        links.mkdir()
+        (self.bin / "factory").symlink_to(FACTORY)               # ln -s .../factory ~/.local/bin/factory
+        (links / "factory").symlink_to(Path("../bin/factory"))  # and a relative link to that link
+        for folder in (self.bin, links):
+            with self.subTest(folder=folder.name):
+                done = subprocess.run(["factory", "init"], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True,
+                                      text=True, timeout=120, env={**self.env, "PATH": f"{folder}:{self.env['PATH']}"})
+                self.assertIn(f"Factory init · {repo}", done.stdout, done.stdout + done.stderr)
+        self.assertEqual(calls(self.bin), [])
+
     def test_init_outside_a_git_repository_is_refused(self):
         plain = self.folder / "plain"
         plain.mkdir()
@@ -134,6 +149,18 @@ class TargetRepositoryTest(Repositories):
         self.assertEqual(code, 1)
         self.assertIn("init works on a Git repository", err)
         self.assertEqual(list(plain.iterdir()), [])
+
+    def test_no_command_works_on_factorys_own_checkout_from_outside_any_git_repository(self):
+        plain = self.folder / "plain"
+        plain.mkdir()
+        for command in ("doctor", "status", "models", "backlog"):
+            with self.subTest(command=command):
+                code, out, err = self.factory(plain, command)
+                self.assertEqual(code, 1, out + err)
+                self.assertIn(f"{command} works on a Git repository", err)
+                self.assertNotIn(str(ROOT), out + err, "nothing is said about Factory's own checkout")
+        self.assertEqual(list(plain.iterdir()), [])
+        self.assertEqual(calls(self.bin), [])
 
     def test_a_task_command_works_on_the_checkout_the_owner_stands_in(self):
         if CHECKOUT:  # a candidate copy lies inside the repository of its task, which is then what Git finds

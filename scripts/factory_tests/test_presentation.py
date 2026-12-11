@@ -1904,7 +1904,8 @@ class OnboardingTest(Presentation):
         self.assertIn("\nReady.\n", text, "one provider and no display tools is a working setup")
         self.assertTrue(text.endswith("Next\n  ./factory setup"), "no subscription consent is saved yet")
         self.assertFalse(onboarding.healthy(machine(providers=())))
-        self.assertIn("Not ready", onboarding.doctor_text(self.root, machine(providers=())))
+        self.assertIn("Not ready: install what is marked MISSING under AI providers (one is enough).\n",
+                      onboarding.doctor_text(self.root, machine(providers=())), "only the section that lacks something")
 
     def test_doctor_json_is_the_same_survey(self):
         found = machine()

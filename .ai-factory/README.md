@@ -2,15 +2,15 @@
 
 AI Software Factory is a command-line tool that turns a short change request into a tested Git commit on a dedicated local branch. It was developed in the [httpkt repository](../README.md), where contributors use it to make changes to a published Kotlin library.
 
-For example, a request to support HTTP HEAD can involve a new client method, tests for requests without a body, and an update to the user guide. Factory proposes which files may change. Agents write the tests and implementation within that scope. Factory runs the project's Maven checks and gives the resulting diff and build evidence to an independent reviewer.
+For example, a request to support HTTP HEAD can involve a new client method, tests for requests without a body, and an update to the user guide. Factory proposes which files may change. Agents write the tests and implementation within that scope. Factory runs the project's own build and test checks (Maven for httpkt) and gives the resulting diff and build evidence to an independent reviewer.
 
-With `--auto`, an eligible task can go from the initial description to a local commit in one command. In interactive mode, you can approve the scope and inspect the final candidate yourself. The current preview runs in a configured httpkt checkout. Its Python engine uses the standard library, with project settings, role instructions and prompt files kept in the repository.
+With `--auto`, an eligible task can go from the initial description to a local commit in one command. In interactive mode, you can approve the scope and inspect the final candidate yourself. The preview is used day to day in httpkt, and a Python project with `unittest` is tested end to end as well. Its Python engine uses the standard library, with project settings, role instructions and prompt files kept in the repository.
 
 [Quick start](#quick-start) · [Fast and Standard workflows](#how-a-request-becomes-a-commit) · [Architecture](../docs/architecture/AI-FACTORY-ARCHITECTURE.md) · [Apache 2.0 license](../LICENSE)
 
 ## Quick start
 
-From the root of a fresh httpkt checkout, run init in your terminal. When init is done it offers to go straight on to setup; Enter says yes. You need Python 3.11+, Git, Maven, JDK 11 and 21, and access to a supported provider CLI (`codex`, `claude` or `agy`).
+From the root of a fresh httpkt checkout, run init in your terminal. When init is done it offers to go straight on to setup; Enter says yes. You need Python 3.11+, Git, Maven, JDK 11 and 21, and at least one supported provider CLI, installed and signed in: `codex` (OpenAI Codex CLI), `claude` (Claude Code) or `agy` (Google Antigravity, the `gemini` provider). `./factory doctor` shows which of them it finds; it calls no model.
 
 ```sh
 ./factory init     # ends with: Continue to setup now? [Y/n]
@@ -19,14 +19,15 @@ From the root of a fresh httpkt checkout, run init in your terminal. When init i
 
 Init reads the checkout and creates your personal settings file, which Git ignores. httpkt already has README.md and AGENTS.md, so init calls no model and needs no sign-in. Setup checks your tools, guides you through provider sign-in and saves your choices for this checkout.
 
-To try Factory in another repository, stand in it and start Factory by its full path:
+To use Factory in another repository, stand in it and start Factory by its full path, or put it on your PATH once with a link (an alias works too):
 
 ```sh
+ln -s ~/git/httpkt/factory ~/.local/bin/factory   # any folder on your PATH; use where you cloned httpkt
 cd ~/git/my-project
-~/git/httpkt/factory init
+factory init
 ```
 
-Init and the setup it leads on to work on the repository you stand in, a linked worktree included. In a repository other than httpkt, Factory can so far only run init and setup: a complete task needs build and test verification Factory supports, and today that is httpkt's Maven build.
+Every command works on the Git repository you stand in, a linked worktree included, and refuses to run outside one. In another repository, init writes a `.ai-factory/factory.toml` for reading, drafting documents and setup only. Before Factory can run a task there, that file must say how to build and test the project: `[quality]`, `[workspace]` and `[classification]`, about 25 lines. The [Python example](#the-build-checks-are-configuration) is a complete one to copy; everything else has defaults.
 
 Start with a small change whose outcome you can describe in one sentence. This example starts an automatic run and can use your model subscription.
 
@@ -266,7 +267,7 @@ It lists what the repository holds and which files show it: languages, build fil
 
 When README.md and AGENTS.md exist, that is all: no provider, model or sign-in is involved. In a terminal, init then asks `Continue to setup now? [Y/n]`: Enter or `y` starts the same setup as `./factory setup` in that repository, and anything else stops there with the command for later. The question comes only when both documents are in place, and never without a terminal. When one is missing or empty, init offers two ways on, drafting it now or writing it yourself and running init again. Drafting means one model call for both documents. You choose the provider when more than one supported CLI is installed (with one, init names it and goes on) and the model, from the CLI's own model list where it has one (Codex, agy) or as a model ID (Claude), sign in with the official CLI if needed, and see the provider, the model, the files sent and that it uses your subscription before you answer. That yes covers this call only. The drafts are shown before anything is written, rendered as Factory shows other Markdown (Glow on a terminal that has it, the source otherwise), and a document someone wrote in the meantime is kept. Ctrl-C during the call stops the provider's process and writes nothing; the next init asks for your yes again before any new call. A draft you did not save is offered again by the next init, without a new call, as long as the repository is unchanged. Without a terminal, init only reports what is missing.
 
-In a repository without Factory settings, init also writes a minimal shared `.ai-factory/factory.toml` that belongs in version control and says that build and test verification is not supported there yet. Such a repository gets documentation and personal setup (`setup` chooses your provider and model and saves your consents), and no complete task: Factory says so rather than offering one.
+In a repository without Factory settings, init also writes a minimal shared `.ai-factory/factory.toml` that belongs in version control and says that build and test verification is not set up there yet. Such a repository gets documentation and personal setup (`setup` chooses your provider and model and saves your consents), and no complete task: Factory says so rather than offering one.
 
 ## Personal settings
 
@@ -303,9 +304,13 @@ reports = { httpkt-dsl = "httpkt-dsl/target/surefire-reports/TEST-*.xml" }
 
 RED passes only when the command ends with exit code 1 (`exit_code` changes that), at least one test passed, every failure is an assertion failure in the task's suite that carries the task's marker, and nothing is in error or skipped. `failure_types` narrows which failure types count and `output` adds texts the build tool must print; httpkt uses both.
 
-A Python project tested with `unittest` needs no Maven and no Java. `scripts/factory_tests/fixtures/python-project/` is a complete, small example, and `test_python_project.py` takes it from a sentence to a local commit with real test runs. Its whole `.ai-factory/` is a `.gitignore` and a `factory.toml` with `schema_version`, `project`, `[quality]`, `[workspace]` and `[classification]`; the checks look like this:
+A Python project tested with `unittest` needs no Maven and no Java. `scripts/factory_tests/fixtures/python-project/` is a complete, small example, and `test_python_project.py` takes it from a sentence to a local commit with real test runs. Its whole `.ai-factory/` is a `.gitignore` and a `factory.toml` with `schema_version`, `project`, `[quality]`, `[workspace]` and `[classification]`; this is the whole file:
 
 ```toml
+schema_version = 2
+project = "calc"
+default_pipeline = "fast"
+
 [quality]
 diff = ["git", "diff", "--check"]
 build_directories = ["build", "__pycache__"]
@@ -315,14 +320,28 @@ argv = ["python3", "-B", "{engine_unittest_junit}", "--path", "src", "--output",
 reports = "build/red.xml"
 failure_types = ["AssertionError"]
 suite = "the name of the test file without .py"
+assertion = "a unittest assert method"
+example = 'self.assertEqual(0, count, "{marker} reason")'
 
 [[quality.checks]]
 name = "UNITTEST"
 argv = ["python3", "-B", "{engine_unittest_junit}", "--path", "src", "--output", "build/tests.xml", "--discover", "tests"]
 reports = { tests = "build/tests.xml" }
+
+[workspace]
+files = ["README.md", ".gitignore"]
+prefixes = ["src/", "tests/"]
+
+[classification]
+source_extensions = [".py"]
+production_directories = ["src"]
+test_directories = ["tests"]
+documentation_extensions = [".md"]
+documentation_files = ["README.md"]
+documentation_directories = []
 ```
 
-Such a project brings `factory.toml`, and in it only what the engine cannot know: `[quality]` (its checks), `[workspace]` (the files a task may read and change; a candidate is built from these files alone, so the build files belong there too) and `[classification]`. Providers, roles, pipelines, `[budget]` and `[factory]` come from the engine's `scripts/factory_engine/defaults/factory.toml`; the project's file is laid over them table by table, so `[roles.developer]` with only `model = "..."` changes that one value, and `factory.local.toml` is laid over both as before. Its role instructions (`agents/`), `PROJECT.md`, `WORKFLOW.md` and `policies/` are optional: the engine has a generic default of each in `scripts/factory_engine/defaults/`, and a project file with the same path under `.ai-factory/` replaces the default of that one file. The defaults name no language or build tool; they send the agents to the project's own `AGENTS.md` and `README.md` for its facts. An approval records which documents came from the project and which from the engine, so adding, changing or removing a project document, or changing a default the project uses, asks for a new approval. A project brings no prompt file and no Factory code. `init` does not write `factory.toml` yet: it prepares a repository for reading and drafting only.
+Such a project brings `factory.toml`, and in it only what the engine cannot know: `[quality]` (its checks), `[workspace]` (the files a task may read and change; a candidate is built from these files alone, so the build files belong there too) and `[classification]`. Providers, roles, pipelines, `[budget]` and `[factory]` come from the engine's `scripts/factory_engine/defaults/factory.toml`; the project's file is laid over them table by table, so `[roles.developer]` with only `model = "..."` changes that one value, and `factory.local.toml` is laid over both as before. Its role instructions (`agents/`), `PROJECT.md`, `WORKFLOW.md` and `policies/` are optional: the engine has a generic default of each in `scripts/factory_engine/defaults/`, and a project file with the same path under `.ai-factory/` replaces the default of that one file. The defaults name no language or build tool; they send the agents to the project's own `AGENTS.md` and `README.md` for its facts. An approval records which documents came from the project and which from the engine, so adding, changing or removing a project document, or changing a default the project uses, asks for a new approval. A project brings no prompt file and no Factory code. The `factory.toml` that `init` writes prepares a repository for reading and drafting only; replace it with one like the example above to run tasks.
 
 Factory's own engine is such a project too. `.ai-factory/profiles/factory-engine/` holds its profile and says how a stable checkout of Factory runs a task on a candidate copy of itself.
 
@@ -499,7 +518,7 @@ documentation_directories = ["docs"]
 
 A category is not a permission. The report counts every file under `src/main` as production, a resource file included, but a writer may change only a source file in a production or test folder, a named documentation file or one in a documentation folder, and only inside `[workspace]`. A Markdown file anywhere else stays closed, and `CHANGELOG.md` joins a change to production code only when these rules allow it. The rules are shared: `factory.local.toml` cannot change them, and a contradiction is refused with the setting to correct: one folder named as both production and tests, `.` or a blank folder name, or a source extension and a documentation extension where one is the ending of the other (`.ts` and `.test.ts`). A change to them or to `classification.py` invalidates approvals like any other scope change. `approve --baseline` then reuses the saved refinement only while every file in its scope is still allowed by the current rules and `[workspace]`; otherwise it says which file and why, approves nothing and the task needs `./factory refine ID` again.
 
-This is the first step towards other projects, not support for them. Tests, builds and verification still run through Maven, so a complete task still needs this project's Maven setup. Python, Gradle and Node projects cannot run a task yet.
+The checks themselves are configuration too: httpkt runs Maven, and the Python example runs `unittest`. Gradle and Node projects have no tested example yet.
 
 ## Where things are
 
