@@ -1,4 +1,0 @@
-include verrun
-graft tests
-graft docs
-global-exclude __pycache__/* *.py[cod] .DS_Store

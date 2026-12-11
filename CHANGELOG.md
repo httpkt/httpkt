@@ -5,6 +5,13 @@ patch release (the last number) never changes a public signature.
 
 ## Unreleased
 
+### Changed
+
+- **Verrun has moved out.** The development tool introduced with 1.1.2 as AI Software Factory is now
+  [Verrun](https://github.com/verrun-dev/verrun), in a repository of its own, and its code is no longer
+  here. This repository keeps its Verrun settings in `.verrun/`. The published jars never contained
+  the tool and are not affected.
+
 ### Added
 
 - **`options()`** in `httpkt-dsl` sends an OPTIONS request, written like `get()`:

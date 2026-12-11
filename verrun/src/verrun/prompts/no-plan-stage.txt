@@ -1,1 +1,0 @@
-This pipeline has no plan stage. Where your instructions refer to an approved plan, follow the canonical specification: its requirements, acceptance criteria and scope.

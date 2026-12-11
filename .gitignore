@@ -34,5 +34,5 @@ hs_err_pid*
 # Local review draft
 /HTTPKT-INDEPENDENT-TECHNICAL-REVIEW.md
 
-# Leftovers from before the tool was renamed to Verrun: personal settings and local task state. See verrun/docs/MIGRATING.md.
+# Leftovers from before the tool was renamed to Verrun: personal settings and local task state. See https://github.com/verrun-dev/verrun/blob/main/docs/MIGRATING.md.
 /.ai-factory/

@@ -1,1 +1,0 @@
-Edit only: ${allowed}. Return small changes as {path,before,after}, with exact unique anchors. At most ${max_hunks} changes. A new file is one change with empty before and at most ${max_new_file_chars} characters. For existing files, before and after together may contain at most ${max_edit_chars} characters per change. No trailing whitespace: git diff --check must pass.

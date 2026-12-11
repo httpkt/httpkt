@@ -1,5 +1,7 @@
 # Local factory architecture
 
+> History. The tool described here is now [Verrun](https://github.com/verrun-dev/verrun) and has its own repository. This document describes it as it was inside httpkt, under its earlier name and paths.
+
 The AI Software Factory is a development tool in this repository. It is a preview, introduced with httpkt 1.1.2. It follows the library's version, has no release of its own and is not part of the published jars.
 
 `./factory` in the repository root forwards to `scripts/factory`, which starts a standard-library Python controller (Python 3.11+). There is no service and no database: configuration is TOML, and task state is JSON under the ignored `.ai-factory/local/`.

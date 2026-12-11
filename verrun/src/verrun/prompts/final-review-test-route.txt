@@ -1,1 +1,0 @@
-Set test_changes_required to true only when a required change must be made in a test file (${test_files}): the implementation writer cannot edit tests, so those changes return to the test writer, the production changes are kept, and the checks and the final review run again. Set it to false in every other case.

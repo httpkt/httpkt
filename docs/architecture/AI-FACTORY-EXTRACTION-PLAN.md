@@ -1,6 +1,6 @@
 # Plan: Factory as its own repository and installable tool
 
-Status: proposal for review, 2026-12-11. Nothing in this plan is done unless the "Where we are" section says so.
+Status: phases 1 to 5 are done. Since 2026-12-11 the tool is [verrun-dev/verrun](https://github.com/verrun-dev/verrun), and the engine is no longer in this repository: paths below that start with `verrun/` or `scripts/factory` are in that repository or in this one's history. Phase 6, the first release, is described in that repository's `docs/RELEASING.md`. This document is kept as the record of the move.
 Facts below were read from the code on `master` at `65f83d4` plus the branch `fix/factory-first-use`.
 
 ## Goal
@@ -32,6 +32,7 @@ prompts, default settings, approval rules and the test runner intact, and the sa
 | Test suite independent of httpkt | done (phase 3) | the suite reads `scripts/factory_tests/fixtures/` only and runs in a folder holding just the engine, its tests and fixtures; CI does that on every push. httpkt's own checks are in `scripts/httpkt_tests/` |
 | Layout assumptions in code | done (phase 4) | the engine is the package `verrun/src/verrun`; identity and guarded hashes follow file content, and a test runs the same files from another folder |
 | Installable package | done (phase 4) | `verrun/pyproject.toml`, command `verrun`, Python 3.11+, no runtime dependencies; wheel and sdist build, and the wheel runs a whole task outside the source tree. Homebrew: formula prepared, not published |
+| Its own repository | done (phase 5) | `verrun-dev/verrun`, history and authorship kept; its CI passes on Linux and macOS, Python 3.11 and the newest, at `2330619`. This repository keeps `.verrun/` and a workflow that loads those settings in an installed Verrun |
 | A real model run by someone other than the author | open | first self-hosted run not authorized yet |
 
 The engine is about 8 300 lines of standard-library Python with no third-party dependency. The four mentions of

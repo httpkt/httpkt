@@ -137,10 +137,10 @@ syntax_highlighting = "auto"  # auto | never
 theme = "auto"                # auto | light | dark
 width = "auto"                # auto | number of columns
 # Where you review a candidate before the final approval. A personal choice: set it with
-# ./verrun config diff-viewer terminal|intellij|vscode|manual, or custom with your own command.
+# verrun config diff-viewer terminal|intellij|vscode|manual, or custom with your own command.
 diff_viewer = "terminal"
 # "on" also writes each task's candidate to a Git worktree beside the repository, so an IDE shows it as
-# local changes while Verrun works. A personal choice: ./verrun config worktree on|off.
+# local changes while Verrun works. A personal choice: verrun config worktree on|off.
 worktree = "off"
 
 # The local checks. RED runs [quality.red] on the tests alone; GREEN runs every [[quality.checks]] entry in

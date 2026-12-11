@@ -1,0 +1,42 @@
+name: Verrun Settings
+
+# httpkt uses Verrun (https://github.com/verrun-dev/verrun) for some of its changes. This checks that
+# the settings in .verrun load in a released state of that tool, and runs the tests of the scripts.
+# No model is called, no credentials are needed and Maven is not run.
+on:
+  push:
+    branches:
+      - master
+      - main
+      - 'releases/*'
+    paths:
+      - 'scripts/**'
+      - '.verrun/**'
+      - '.github/workflows/verrun-settings.yml'
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - '.verrun/**'
+      - '.github/workflows/verrun-settings.yml'
+
+permissions:
+  contents: read
+
+env:
+  # The Verrun commit these settings were last checked against. Move it when Verrun is upgraded.
+  VERRUN_REF: 23306194474cefb9f0bcc32673ed17d05518082d
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Install Verrun
+        run: python3 -m pip install --quiet "git+https://github.com/verrun-dev/verrun.git@${VERRUN_REF}"
+      - name: Run httpkt's own tests of its scripts and its Verrun settings
+        run: python3 -B -m unittest discover -s scripts/httpkt_tests
+      - name: Verrun reads this repository
+        run: verrun --version && verrun status

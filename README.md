@@ -6,7 +6,7 @@
 
 httpkt is a Kotlin library for calling HTTP APIs. It builds on the HTTP client included in Java 11 and uses Jackson to map JSON to Kotlin data classes. Choose one module per client: **httpkt-dsl** gives you the HTTP response so you can inspect its status and headers, and **httpkt-functions** lets you request a Kotlin return type directly.
 
-The library is published on [Maven Central](https://central.sonatype.com/artifact/io.github.httpkt/httpkt-dsl). This repository also hosts [Verrun](verrun/README.md), earlier called AI Software Factory, the development tool used to prepare and verify changes to httpkt.
+The library is published on [Maven Central](https://central.sonatype.com/artifact/io.github.httpkt/httpkt-dsl). Several of its features were [developed with Verrun](#developed-with-verrun), a tool that grew up in this repository and now lives in [its own](https://github.com/verrun-dev/verrun).
 
 ## Get started
 
@@ -646,11 +646,24 @@ For low-level wire diagnostics from the JDK itself, pass `-Djdk.httpclient.HttpC
 
 ---
 
-## Verrun (preview)
+## Developed with Verrun
 
-Verrun, earlier called AI Software Factory, is a Python CLI developed alongside httpkt and on its way to a repository of its own. It takes a change request, proposes a scope, and coordinates agents that write tests and code. The project's own build verifies the candidate, here Maven on Java 11 and 21. A separate reviewer examines the diff and build results before Verrun can create a local commit on a dedicated branch.
+[Verrun](https://github.com/verrun-dev/verrun) is a command-line tool that takes a change request, proposes a scope, and coordinates AI agents that write the tests and the code. The project's own build verifies the candidate, here Maven on Java 11 and 21, an independent reviewer examines the diff and the build results, and the owner approves before a local commit is made. It was developed in this repository as "AI Software Factory" and moved to a repository of its own in December 2026.
 
-The two projects have different entry points. Application developers install httpkt from Maven Central. Verrun is in [`verrun/`](verrun/README.md): see its [guide and workflow diagrams](verrun/docs/guide.md), [architecture](docs/architecture/AI-FACTORY-ARCHITECTURE.md) and [extraction plan](docs/architecture/AI-FACTORY-EXTRACTION-PLAN.md). The architecture document predates the rename and still says Factory.
+These changes to httpkt were developed that way from request to commit: tests, implementation, documentation and changelog entry. Each commit carries a `Factory-Task` trailer and the hash of the exact candidate that was verified and approved.
+
+| Change | Module | Version | Commit |
+| --- | --- | --- | --- |
+| `HttpKt` as the name for `RequestConfig` | `httpkt-functions` | 1.2.0 | [`ea88a01`](https://github.com/httpkt/httpkt/commit/ea88a01) |
+| `head()` | `httpkt-dsl` | 1.2.0 | [`f3c5e3f`](https://github.com/httpkt/httpkt/commit/f3c5e3f) |
+| Response headers on `HttpException`, kept binary compatible | `httpkt-functions` | 1.2.0 | [`ba283f0`](https://github.com/httpkt/httpkt/commit/ba283f0), [`7d874ec`](https://github.com/httpkt/httpkt/commit/7d874ec) |
+| `options()` | `httpkt-dsl` | next | [`37631f5`](https://github.com/httpkt/httpkt/commit/37631f5) |
+| `headerValues(name)` | `httpkt-dsl` | next | [`18ce92c`](https://github.com/httpkt/httpkt/commit/18ce92c) |
+| Response headers on `HttpStatusException` | `httpkt-dsl` | next | [`81ca81a`](https://github.com/httpkt/httpkt/commit/81ca81a) |
+
+The last one is the largest: 65 lines of production code and a test class of 308 lines, with the public constructors' JVM signatures kept.
+
+To work on httpkt the same way, install Verrun as [its README](https://github.com/verrun-dev/verrun#install) describes and run `verrun doctor` in a clone of this repository. The settings are in [`.verrun/`](.verrun/verrun.toml). The [architecture](docs/architecture/AI-FACTORY-ARCHITECTURE.md) and [extraction plan](docs/architecture/AI-FACTORY-EXTRACTION-PLAN.md) here are history from before the move.
 
 ---
 
