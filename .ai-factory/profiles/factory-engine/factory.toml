@@ -148,7 +148,9 @@ diff_viewer = "terminal"
 worktree = "off"
 
 # The engine's own code and tests, checked by the engine's own unittest runner. RED runs the task's one test
-# file; GREEN runs every Factory test (about six minutes) and stops the task on any failure, error or skip.
+# file; GREEN runs every Factory test, each test file in a process of its own and as many at a time as the machine
+# has processors (about a minute and a half on six cores, six minutes on one), and stops the task on any failure,
+# error or skip.
 [quality]
 diff = ["git", "diff", "--check"]
 build_directories = ["build", "__pycache__"]
@@ -163,7 +165,7 @@ example = 'self.assertEqual(expected, actual, "{marker} reason")'
 
 [[quality.checks]]
 name = "FACTORY-TESTS"
-argv = ["python3", "-B", "{engine_unittest_junit}", "--output", "build/tests.xml", "--discover", "engine/scripts/factory_tests"]
+argv = ["python3", "-B", "{engine_unittest_junit}", "--output", "build/tests.xml", "--jobs", "0", "--discover", "engine/scripts/factory_tests"]
 reports = { tests = "build/tests.xml" }
 
 # The tests read the whole copy: its httpkt profile, documents and modules are fixtures to them.

@@ -156,6 +156,110 @@ class RunnerTest(Project):
         self.assertEqual(sorted(names), ["test_calc", "unit.test_more"])
 
 
+class JobsTest(Project):
+    """--jobs N: one process per test file, N at a time, and the same report as one process gives."""
+
+    def several_files(self):
+        self.write_tests(HEAD + KEPT + REGRESSION)
+        self.write_tests(HEAD.replace("CalcTest", "OtherTest") + KEPT + body("""
+            def test_explodes(self):
+                raise RuntimeError("boom")
+
+            @unittest.skip("later")
+            def test_skipped(self):
+                pass
+        """), "test_other.py")
+        (self.root / "tests/unit").mkdir()
+        (self.root / "tests/unit/__init__.py").write_text("")
+        self.write_tests(HEAD.replace("CalcTest", "UnitTest") + KEPT, "unit/test_calc.py")  # the same file name again
+        (self.root / "tests/data").mkdir()  # not a package: discovery does not look inside
+        self.write_tests("raise SystemExit('never imported')\n", "data/test_fixture.py")
+
+    def cases(self):
+        """Every test in the report with its suite, kind, type and message: all but the times."""
+        found = []
+        for suite in ET.parse(self.root / "build/report.xml").getroot():
+            for case in suite:
+                kind = next((child for child in case), None)
+                found.append((suite.attrib["name"], case.attrib["name"], getattr(kind, "tag", "passed"),
+                              getattr(kind, "attrib", {}).get("type"), getattr(kind, "attrib", {}).get("message")))
+        return found
+
+    def test_the_report_is_the_same_as_from_one_process(self):
+        self.several_files()
+        alone, (counts, failures) = self.run_runner("--discover", "tests")
+        expected = self.cases()
+        self.assertEqual((alone.returncode, counts), (1, {"tests": 6, "failures": 1, "errors": 1, "skipped": 1}))
+        for jobs in ("2", "0"):
+            with self.subTest(jobs=jobs):
+                (self.root / "build/report.xml").unlink()
+                together, (counts_together, failures_together) = self.run_runner("--discover", "tests", "--jobs", jobs)
+                self.assertEqual((together.returncode, counts_together), (alone.returncode, counts), together.stderr)
+                self.assertEqual(sorted(self.cases()), sorted(expected))
+                self.assertEqual(sorted(map(str, failures_together)), sorted(map(str, failures)))
+                self.assertIn("Ran 6 tests: 2 failed or in error, 1 skipped.", together.stdout)
+                self.assertIn("--- test_other.py (exit code 1)", together.stderr, "what a failing file printed is kept")
+
+    def test_nothing_but_the_report_is_written_in_the_project_and_only_when_the_tests_are_done(self):
+        # The Factory tests read their repository's Git status: parts of the report that came and went in the
+        # project made tests in another process fail, though nothing they tested had changed.
+        self.write_tests(HEAD + KEPT)
+        self.write_tests(textwrap.dedent("""
+            import os
+            import unittest
+
+
+            class SeenTest(unittest.TestCase):
+                def test_the_report_folder_is_empty_while_tests_run(self):
+                    self.assertEqual(os.listdir("build"), [])
+        """), "test_seen.py")
+        result, (counts, failures) = self.run_runner("--discover", "tests", "--jobs", "2")
+        self.assertEqual((result.returncode, counts["tests"], failures), (0, 2, []), result.stderr)
+        self.assertEqual([path.name for path in (self.root / "build").iterdir()], ["report.xml"])
+
+    def test_a_package_that_chooses_its_own_tests_is_not_split(self):
+        # Split by file, the tests such a package adds from elsewhere would run in no process, and pass unseen.
+        self.write_tests(HEAD + KEPT)
+        (self.root / "tests/unit").mkdir()
+        self.write_tests("import unittest\n\n\nclass ChosenTest(unittest.TestCase):\n"
+                         "    def test_chosen(self):\n        self.assertTrue(True)\n", "unit/chosen.py")
+        (self.root / "tests/unit/__init__.py").write_text(
+            "import unittest\nfrom . import chosen\n\n\ndef load_tests(loader, tests, pattern):\n"
+            "    return loader.loadTestsFromModule(chosen)\n")
+        alone, (counts, _) = self.run_runner("--discover", "tests")
+        together, (counts_together, _) = self.run_runner("--discover", "tests", "--jobs", "2")
+        self.assertEqual((alone.returncode, counts["tests"]), (0, 2))
+        self.assertEqual((together.returncode, counts_together), (0, counts))
+        self.assertIn("defines load_tests: every test runs in this process", together.stdout)
+
+    def test_a_file_whose_process_ends_without_a_report_is_an_error_of_that_file(self):
+        # In one process such a file ends the whole run with no report at all. Here the other files still count.
+        self.write_tests(HEAD + KEPT)
+        self.write_tests("import os\nos._exit(3)\n", "test_gone.py")
+        result, (counts, failures) = self.run_runner("--discover", "tests", "--jobs", "2")
+        self.assertEqual((result.returncode, counts), (1, {"tests": 2, "failures": 0, "errors": 1, "skipped": 0}))
+        (failure,) = failures
+        self.assertEqual((failure["suite"], failure["type"], failure["message"]),
+                         ("test_gone", "ProcessEnded", "exit code 3"))
+        self.assertIn("ERROR: test_gone · (the test process ended without a report): exit code 3", result.stdout)
+
+    def test_no_test_at_all_is_never_a_success_with_jobs_either(self):
+        self.write_tests("import unittest\n")
+        for arguments in (["--discover", "tests"], ["--discover", "tests", "--pattern", "none*.py"]):
+            with self.subTest(arguments):
+                result, (counts, _) = self.run_runner(*arguments, "--jobs", "2")
+                self.assertEqual((result.returncode, counts["tests"]), (5, 0))
+                self.assertIn("NO TESTS RAN", result.stdout)
+
+    def test_jobs_go_with_a_folder_and_are_not_negative(self):
+        self.write_tests(HEAD + KEPT)
+        for arguments in (["--jobs", "2", "tests/test_calc.py"], ["--discover", "tests", "--jobs", "-1"]):
+            with self.subTest(arguments):
+                result, report = self.run_runner(*arguments)
+                self.assertEqual((result.returncode, report), (2, None))
+                self.assertIn("--jobs N goes with --discover DIR", result.stderr)
+
+
 class EnginePathTest(unittest.TestCase):
     """{engine_unittest_junit} is the runner of the engine that runs the task, wherever the project is."""
 
