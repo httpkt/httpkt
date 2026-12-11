@@ -1,7 +1,7 @@
-"""httpkt's own use of the engine: its settings and the self-hosting profile load, and say every value themselves.
+"""httpkt's own use of Verrun: its settings and the self-hosting profile load, and say every value themselves.
 
-These tests read this repository's .ai-factory folder, so they stay with httpkt. The engine's own suite in
-scripts/factory_tests uses the fixture projects there and runs without this repository.
+These tests read this repository's .verrun folder, so they stay with httpkt. Verrun's own suite in
+verrun/tests uses the fixture projects there and runs without this repository.
 """
 from pathlib import Path
 import sys
@@ -10,12 +10,12 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
-sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(ROOT / "verrun/src"))
 
-from factory_engine.core import load_config
+from verrun.core import load_config
 
-ENGINE_SECTIONS = ("default_pipeline", "budget", "factory", "providers", "roles", "pipelines")
-SETTINGS = (ROOT / ".ai-factory/factory.toml", ROOT / ".ai-factory/profiles/factory-engine/factory.toml")
+ENGINE_SECTIONS = ("default_pipeline", "budget", "verrun", "providers", "roles", "pipelines")
+SETTINGS = (ROOT / ".verrun/verrun.toml", ROOT / ".verrun/profiles/verrun-engine/verrun.toml")
 
 
 class HttpktSettingsTest(unittest.TestCase):

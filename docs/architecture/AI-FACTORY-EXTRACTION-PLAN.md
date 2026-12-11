@@ -30,8 +30,8 @@ prompts, default settings, approval rules and the test runner intact, and the sa
 | Hints name the command as it was started; `doctor` and `models` work after `init` | done (phase 1) | `factory_engine/cli.py`, tests in `test_init.py` |
 | `init` proposes a runnable `factory.toml`, written after a yes at a terminal | done (phase 2) | `factory_engine/proposal.py`, `test_proposal.py`; smoke-checked on a fresh clone of `httpkt-spring-boot-demo` |
 | Test suite independent of httpkt | done (phase 3) | the suite reads `scripts/factory_tests/fixtures/` only and runs in a folder holding just the engine, its tests and fixtures; CI does that on every push. httpkt's own checks are in `scripts/httpkt_tests/` |
-| Layout assumptions in code | open | `factory.py`: `ROOT = parents[1]`; `initialize.py`: `ENGINE = parents[2]`. Provider interfaces now come from the engine's defaults (phase 3) |
-| Installable package, Homebrew | open | no `pyproject.toml` |
+| Layout assumptions in code | done (phase 4) | the engine is the package `verrun/src/verrun`; identity and guarded hashes follow file content, and a test runs the same files from another folder |
+| Installable package | done (phase 4) | `verrun/pyproject.toml`, command `verrun`, Python 3.11+, no runtime dependencies; wheel and sdist build, and the wheel runs a whole task outside the source tree. Homebrew: formula prepared, not published |
 | A real model run by someone other than the author | open | first self-hosted run not authorized yet |
 
 The engine is about 8 300 lines of standard-library Python with no third-party dependency. The four mentions of
@@ -112,7 +112,7 @@ owner's authorization.
 
 Done when: the suite is green in a folder that contains only the engine, its tests and fixtures.
 
-### Phase 4: an installable package
+### Phase 4: an installable package (done)
 
 - Package layout with the engine, `prompts/`, `defaults/` and `unittest_junit.py` as package data; one console
   script entry. Resources are located from the package (`Path(__file__)`), which already holds for `core.ENGINE`.

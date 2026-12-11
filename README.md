@@ -6,7 +6,7 @@
 
 httpkt is a Kotlin library for calling HTTP APIs. It builds on the HTTP client included in Java 11 and uses Jackson to map JSON to Kotlin data classes. Choose one module per client: **httpkt-dsl** gives you the HTTP response so you can inspect its status and headers, and **httpkt-functions** lets you request a Kotlin return type directly.
 
-The library is published on [Maven Central](https://central.sonatype.com/artifact/io.github.httpkt/httpkt-dsl). This repository also hosts [AI Software Factory](.ai-factory/README.md), the development tool used to prepare and verify changes to httpkt.
+The library is published on [Maven Central](https://central.sonatype.com/artifact/io.github.httpkt/httpkt-dsl). This repository also hosts [Verrun](verrun/README.md), earlier called AI Software Factory, the development tool used to prepare and verify changes to httpkt.
 
 ## Get started
 
@@ -646,11 +646,11 @@ For low-level wire diagnostics from the JDK itself, pass `-Djdk.httpclient.HttpC
 
 ---
 
-## AI Software Factory (preview)
+## Verrun (preview)
 
-AI Software Factory is a Python CLI developed alongside httpkt. It takes a change request, proposes a scope, and coordinates agents that write tests and code. Maven verifies the candidate on Java 11 and 21. A separate reviewer examines the diff and build results before Factory can create a local commit on a dedicated branch.
+Verrun, earlier called AI Software Factory, is a Python CLI developed alongside httpkt and on its way to a repository of its own. It takes a change request, proposes a scope, and coordinates agents that write tests and code. The project's own build verifies the candidate, here Maven on Java 11 and 21. A separate reviewer examines the diff and build results before Verrun can create a local commit on a dedicated branch.
 
-The two projects have different entry points. Application developers install httpkt from Maven Central. Contributors run Factory from a repository checkout. See the [Factory quick start and workflow diagrams](.ai-factory/README.md), [architecture](docs/architecture/AI-FACTORY-ARCHITECTURE.md) and [implementation assessment](docs/assessments/AI-FACTORY-IMPLEMENTATION-REPORT.md).
+The two projects have different entry points. Application developers install httpkt from Maven Central. Verrun is in [`verrun/`](verrun/README.md): see its [guide and workflow diagrams](verrun/docs/guide.md), [architecture](docs/architecture/AI-FACTORY-ARCHITECTURE.md) and [extraction plan](docs/architecture/AI-FACTORY-EXTRACTION-PLAN.md). The architecture document predates the rename and still says Factory.
 
 ---
 

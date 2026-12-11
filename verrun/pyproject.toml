@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "verrun"
+dynamic = ["version"]
+description = "Local-first AI software engineering orchestration: human governance, bounded model calls, verified tests, independent reviews and Git-native delivery."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Thomas Andersen" }]
+keywords = ["ai", "cli", "code-review", "testing", "git", "automation"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development",
+]
+dependencies = []  # the standard library only
+
+[project.scripts]
+verrun = "verrun.main:run"
+
+[tool.setuptools.dynamic]
+version = { attr = "verrun.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+verrun = ["prompts/**/*", "defaults/**/*"]  # every file, at any depth: prompts/init/ too

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Run Verrun from this source checkout: ./verrun status here, or from any repository through this file's full
+# path, an alias or a symbolic link on your PATH. An installed Verrun (pipx, uv, Homebrew) needs none of this.
+set -eu
+self=$0
+while [ -L "$self" ]; do  # a link on PATH: find the checkout the link points into
+  target=$(readlink -- "$self")
+  case $target in
+    /*) self=$target ;;
+    *) self=$(dirname -- "$self")/$target ;;
+  esac
+done
+VERRUN_STARTED_AS=$0
+export VERRUN_STARTED_AS
+root=$(CDPATH='' cd -- "$(dirname -- "$self")" && pwd)
+PYTHONPATH=$root/src${PYTHONPATH:+:$PYTHONPATH}
+export PYTHONPATH
+# -P: the folder you stand in is never searched for code, so a repository cannot stand in for the engine.
+exec python3 -B -P -m verrun "$@"

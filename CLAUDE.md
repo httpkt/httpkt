@@ -1,4 +1,4 @@
 # httpkt
 
 @AGENTS.md
-@.ai-factory/PROJECT.md
+@.verrun/PROJECT.md
