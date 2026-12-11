@@ -183,6 +183,8 @@ What to notice:
 
 This is runnable: [`ShopExampleTest.kt`](httpkt-dsl/src/test/kotlin/io/github/httpkt/dsl/examples/ShopExampleTest.kt) runs every method against WireMock.
 
+**Using Spring Boot?** [httpkt-spring-boot-demo](https://github.com/httpkt/httpkt-spring-boot-demo) is a standalone Spring Boot 3 + Kotlin + WireMock showcase that uses `httpkt-dsl` 1.2.0 through plain `@Bean`s. httpkt itself has zero Spring dependencies.
+
 ---
 
 ## The web shop with httpkt-functions
