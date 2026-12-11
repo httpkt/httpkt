@@ -30,7 +30,7 @@ class Committing(presentation.Presentation):
         self.git("config", "user.name", "Owner")
         self.git("config", "user.email", "owner@example.invalid")
         if self.committed:
-            self.git("add", "--", "httpkt-dsl", "consumer-tests")
+            self.git("add", "--", "shop-dsl", "consumer-tests")
             self.git("commit", "-qm", "the owner's own work")
         self.look = "y\n"  # the owner's answer to: create this branch and commit?
 
@@ -109,15 +109,15 @@ class CommitTest(Committing):
         self.assertEqual(self.git("log", "-1", "--format=%s", BRANCH), "fix(dsl): preserve path encoding")
 
     def test_the_first_line_follows_the_kind_of_task_and_the_one_module_it_changes(self):
-        cases = [("bug", "Keep it", ["httpkt-dsl/src/main/A.kt", "CHANGELOG.md"], "fix(dsl): Keep it"),
-                 ("feature", "Add HEAD support", ["httpkt-functions/src/main/A.kt"],
+        cases = [("bug", "Keep it", ["shop-dsl/src/main/A.kt", "CHANGELOG.md"], "fix(dsl): Keep it"),
+                 ("feature", "Add HEAD support", ["shop-functions/src/main/A.kt"],
                   "feat(functions): Add HEAD support"),
-                 ("security", "Redact headers", ["httpkt-dsl/a", "httpkt-functions/b"], "fix: Redact headers"),
+                 ("security", "Redact headers", ["shop-dsl/a", "shop-functions/b"], "fix: Redact headers"),
                  ("docs", "Document HEAD", ["README.md"], "docs: Document HEAD"),
                  (None, "Update guide", ["docs/a.md"], "chore(docs): Update guide")]
         for kind, title, names, expected in cases:
-            self.assertEqual(commit.header(kind, names, title), expected)
-        long = commit.header("feature", ["httpkt-functions/a"], "Add " + "word " * 10 + "words")
+            self.assertEqual(commit.header(kind, names, title, project="shop"), expected)
+        long = commit.header("feature", ["shop-functions/a"], "Add " + "word " * 10 + "words", project="shop")
         self.assertLessEqual(len(long), 72)
         self.assertTrue(long.endswith("word…"), long)
 
@@ -126,7 +126,7 @@ class CommitTest(Committing):
         (self.root / "AGENTS.md").write_text("the owner's unfinished note\n")
         self.git("add", "AGENTS.md")
         (self.root / legacy.PROD_PATH).write_text("something else entirely\n")
-        (self.root / "httpkt-dsl/src/main/kotlin/New.kt").write_text("untracked\n")
+        (self.root / "shop-dsl/src/main/kotlin/New.kt").write_text("untracked\n")
         before = self.everything()
         self.ok("commit", "F001")
         base, edits = self.state()["baseline"]["commit"], self.state()["edits"]
@@ -530,13 +530,13 @@ class ReviewFindingsTest(Committing):
         base = self.git("rev-parse", "HEAD")
         planned = {"base": base, "branch": "factory/modes", "message": "test\n",
                    "edits": {"scripts/release.sh": "#!/bin/sh\necho changed\n",
-                             "httpkt-dsl/src/main/kotlin/Brand New.kt": "class New\n"}}
+                             "shop-dsl/src/main/kotlin/Brand New.kt": "class New\n"}}
         made = commit.create(self.root, planned)
         listed = dict(line.split("\t")[::-1] for line in self.git("ls-tree", "-r", made).splitlines())
         self.assertTrue(listed["scripts/release.sh"].startswith("100755 blob"))
-        self.assertTrue(listed["httpkt-dsl/src/main/kotlin/Brand New.kt"].startswith("100644 blob"))
-        self.assertEqual(self.git("show", f"{made}:httpkt-dsl/src/main/kotlin/Brand New.kt"), "class New")
-        self.assertEqual(self.git("status", "--porcelain", "--", "scripts", "httpkt-dsl"), "")
+        self.assertTrue(listed["shop-dsl/src/main/kotlin/Brand New.kt"].startswith("100644 blob"))
+        self.assertEqual(self.git("show", f"{made}:shop-dsl/src/main/kotlin/Brand New.kt"), "class New")
+        self.assertEqual(self.git("status", "--porcelain", "--", "scripts", "shop-dsl"), "")
 
     def test_a_commit_never_runs_beside_another_controller_of_the_same_task(self):
         self.completed()

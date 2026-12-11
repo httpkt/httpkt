@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Terminal entry point for the local HTTPKT factory."""
+"""Terminal entry point for the local factory."""
 
 import sys
 
@@ -1004,7 +1004,9 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
         emit({"tasks": entries}) if args.json else print(views.list_text(entries))
         return 0
     if command == "backlog":
-        screen.markdown((root / ".ai-factory/BACKLOG.md").read_text())
+        backlog = root / ".ai-factory/BACKLOG.md"  # optional: a project's own list of recommendations
+        if backlog.is_file():
+            screen.markdown(backlog.read_text())
         print("\n" + views.list_text([e for e in views.task_list(root, cfg, local)]))
         return 0
     if command == "run-all":
@@ -1062,8 +1064,8 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
         return 0
     task = find(args.task)
     if not task and command == "show" and re.fullmatch(r"R(?:[1-9]|1[0-2])", args.task):
-        backlog = (root / ".ai-factory/BACKLOG.md").read_text()
-        for section in re.split(r"(?=^## R\d+\b)", backlog, flags=re.M):
+        backlog = root / ".ai-factory/BACKLOG.md"
+        for section in re.split(r"(?=^## R\d+\b)", backlog.read_text() if backlog.is_file() else "", flags=re.M):
             if section.startswith("## " + args.task + " "):
                 screen.markdown(section.strip())
                 return 0

@@ -18,6 +18,7 @@ import tempfile
 import unittest
 
 import test_factory as legacy
+from init_support import PROJECT
 import test_intake as intake_suite
 from factory_engine import metrics, rules
 from factory_engine.classification import FileRules, file_rules
@@ -49,8 +50,8 @@ def scope(tests=(), production=(), **extra):
             "findings": [], "red_suite": None, **extra}
 
 
-class HttpktCategoryTest(unittest.TestCase):
-    """The categories the httpkt configuration gives, and why a category is not a permission."""
+class MavenCategoryTest(unittest.TestCase):
+    """The categories the Maven fixture configuration gives, and why a category is not a permission."""
 
     rules = legacy.CFG["file_rules"]
 
@@ -61,10 +62,10 @@ class HttpktCategoryTest(unittest.TestCase):
 
     def test_the_project_files(self):
         self.categories({
-            "httpkt-dsl/src/main/kotlin/Client.kt": "production",
-            "httpkt-functions/src/main/java/Client.java": "production",
-            "httpkt-dsl/src/test/kotlin/ClientTest.kt": "test",
-            "httpkt-functions/src/test/java/ClientTest.java": "test",
+            "shop-dsl/src/main/kotlin/Client.kt": "production",
+            "shop-functions/src/main/java/Client.java": "production",
+            "shop-dsl/src/test/kotlin/ClientTest.kt": "test",
+            "shop-functions/src/test/java/ClientTest.java": "test",
             "README.md": "documentation",
             "AGENTS.md": "documentation",
             "CHANGELOG.md": "documentation",
@@ -76,10 +77,10 @@ class HttpktCategoryTest(unittest.TestCase):
 
     def test_directories_decide_before_extensions(self):
         self.categories({
-            "httpkt-dsl/src/main/resources/app.properties": "production",
-            "httpkt-dsl/src/test/resources/response.json": "test",
-            "httpkt-dsl/src/main/kotlin/notes.md": "production",
-            "httpkt-dsl/src/main/kotlin/a/b/c/My Client.kt": "production",
+            "shop-dsl/src/main/resources/app.properties": "production",
+            "shop-dsl/src/test/resources/response.json": "test",
+            "shop-dsl/src/main/kotlin/notes.md": "production",
+            "shop-dsl/src/main/kotlin/a/b/c/My Client.kt": "production",
             "consumer-tests/src/main/kotlin/Consumer.kt": "production",
             "consumer-tests/src/test/kotlin/ConsumerTest.kt": "test",
             "consumer-tests/pom.xml": "other",
@@ -87,30 +88,30 @@ class HttpktCategoryTest(unittest.TestCase):
 
     def test_near_names_case_and_root_folders_do_not_match(self):
         self.categories({
-            "httpkt-dsl/src/mainly/Client.kt": "other",
-            "httpkt-dsl/src/main-backup/Client.kt": "other",
-            "httpkt-dsl/src/testing/ClientTest.kt": "other",
-            "httpkt-dsl/src/test-data/response.json": "other",
-            "httpkt-dsl/src/Main/kotlin/Client.kt": "other",
+            "shop-dsl/src/mainly/Client.kt": "other",
+            "shop-dsl/src/main-backup/Client.kt": "other",
+            "shop-dsl/src/testing/ClientTest.kt": "other",
+            "shop-dsl/src/test-data/response.json": "other",
+            "shop-dsl/src/Main/kotlin/Client.kt": "other",
             "src/main/kotlin/Client.kt": "other",
             "README.MD": "other",
-            "httpkt-dsl/src/main/kotlin/build.gradle.kts": "production",
+            "shop-dsl/src/main/kotlin/build.gradle.kts": "production",
         })
 
     def test_writable_files_are_narrower_than_their_category(self):
         rules = self.rules
-        self.assertTrue(rules.writable_production("httpkt-dsl/src/main/kotlin/a/Client.kt"))
-        self.assertTrue(rules.writable_test("httpkt-functions/src/test/java/ClientTest.java"))
-        for path in ("httpkt-dsl/src/main/resources/app.properties", "httpkt-dsl/src/main/kotlin/Client.KT",
-                     "httpkt-dsl/src/main/kotlin/build.gradle.kts", "httpkt-dsl/src/test/kotlin/ClientTest.kt"):
+        self.assertTrue(rules.writable_production("shop-dsl/src/main/kotlin/a/Client.kt"))
+        self.assertTrue(rules.writable_test("shop-functions/src/test/java/ClientTest.java"))
+        for path in ("shop-dsl/src/main/resources/app.properties", "shop-dsl/src/main/kotlin/Client.KT",
+                     "shop-dsl/src/main/kotlin/build.gradle.kts", "shop-dsl/src/test/kotlin/ClientTest.kt"):
             with self.subTest(path=path):
                 self.assertFalse(rules.writable_production(path))
-        self.assertFalse(rules.writable_test("httpkt-dsl/src/main/kotlin/Client.kt"))
+        self.assertFalse(rules.writable_test("shop-dsl/src/main/kotlin/Client.kt"))
         for path in ("README.md", "AGENTS.md", "CHANGELOG.md", "docs/a/b.md"):
             with self.subTest(path=path):
                 self.assertTrue(rules.writable_documentation(path))
-        closed = {"httpkt-dsl/README.md": "documentation", ".ai-factory/README.md": "documentation",
-                  "httpkt-dsl/src/main/kotlin/notes.md": "production", "docs/diagram.png": "other",
+        closed = {"shop-dsl/README.md": "documentation", ".ai-factory/README.md": "documentation",
+                  "shop-dsl/src/main/kotlin/notes.md": "production", "docs/diagram.png": "other",
                   "LICENSE": "other", "README.MD": "other"}
         for path, category in closed.items():
             with self.subTest(path=path):
@@ -121,7 +122,7 @@ class HttpktCategoryTest(unittest.TestCase):
         found = "consumer-tests/src/fixture.kt"
         self.assertTrue(self.rules.is_source(found))
         self.assertFalse(self.rules.writable_production(found) or self.rules.writable_test(found))
-        self.assertFalse(self.rules.is_source("httpkt-dsl/src/main/resources/app.properties"))
+        self.assertFalse(self.rules.is_source("shop-dsl/src/main/resources/app.properties"))
 
 
 class PythonProjectTest(unittest.TestCase):
@@ -160,7 +161,7 @@ class PythonProjectTest(unittest.TestCase):
         self.assertFalse(nested.writable_production("src/tests/test_calculator.py"))
 
     def test_the_engine_takes_a_python_scope_from_configuration_alone(self):
-        shared = (legacy.ROOT / ".ai-factory/factory.toml").read_text()
+        shared = (PROJECT / ".ai-factory/factory.toml").read_text()
         table = "[classification]\n" + "".join(f"{key} = {value!r}\n".replace("'", '"') for key, value in PYTHON.items())
         shared = re.sub(r"\[classification\]\n(?:\w+ = .*\n)+", table, shared)
         shared = re.sub(r"\[workspace\]\n(?:\w+ = .*\n)+",
@@ -261,7 +262,7 @@ class ConfigurationTest(unittest.TestCase):
         self.refused("LICENSE has no documentation extension", documentation_files=["README.md", "LICENSE"])
 
     def test_the_configuration_flow_reports_the_problem_and_keeps_it_shared(self):
-        shared = (legacy.ROOT / ".ai-factory/factory.toml").read_text()
+        shared = (PROJECT / ".ai-factory/factory.toml").read_text()
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "factory.toml"
             file.write_text(shared.replace('test_directories = ["*/src/test"]', 'test_directories = ["*/src/main"]'))
@@ -281,8 +282,8 @@ class ConfigurationTest(unittest.TestCase):
         self.assertIsInstance(legacy.CFG["file_rules"], FileRules)
 
 
-class HttpktScopeTest(unittest.TestCase):
-    """What the httpkt configuration lets each writer change. The files need not exist yet."""
+class MavenScopeTest(unittest.TestCase):
+    """What the Maven fixture configuration lets each writer change. The files need not exist yet."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -298,11 +299,11 @@ class HttpktScopeTest(unittest.TestCase):
             self.validate(scope(**files))
 
     def test_source_files_in_test_and_production_directories_are_writable(self):
-        tests = ["httpkt-dsl/src/test/kotlin/example/ClientTest.kt",
-                 "httpkt-functions/src/test/java/example/deeper/ClientTest.java"]
-        production = ["httpkt-dsl/src/main/kotlin/example/Client.kt",
-                      "httpkt-functions/src/main/java/example/a/b/c/Client.java",
-                      "httpkt-dsl/src/main/kotlin/example/My Client.kt"]
+        tests = ["shop-dsl/src/test/kotlin/example/ClientTest.kt",
+                 "shop-functions/src/test/java/example/deeper/ClientTest.java"]
+        production = ["shop-dsl/src/main/kotlin/example/Client.kt",
+                      "shop-functions/src/main/java/example/a/b/c/Client.java",
+                      "shop-dsl/src/main/kotlin/example/My Client.kt"]
         result = self.validate(scope(tests, production))
         self.assertEqual((result["test_files"], result["implementation_files"]), (tests, production))
 
@@ -311,30 +312,30 @@ class HttpktScopeTest(unittest.TestCase):
         self.assertEqual(self.validate(scope(production=production))["implementation_files"], production)
 
     def test_production_code_is_never_a_test_file_and_tests_are_never_production(self):
-        self.refused(SEPARATE, tests=["httpkt-dsl/src/main/kotlin/Client.kt"], production=["README.md"])
-        self.refused(SEPARATE, production=["httpkt-dsl/src/test/kotlin/ClientTest.kt"])
-        self.refused(SEPARATE, tests=["httpkt-dsl/src/test/kotlin/T.kt"], production=["httpkt-dsl/src/test/kotlin/T.kt"])
+        self.refused(SEPARATE, tests=["shop-dsl/src/main/kotlin/Client.kt"], production=["README.md"])
+        self.refused(SEPARATE, production=["shop-dsl/src/test/kotlin/ClientTest.kt"])
+        self.refused(SEPARATE, tests=["shop-dsl/src/test/kotlin/T.kt"], production=["shop-dsl/src/test/kotlin/T.kt"])
 
     def test_resources_count_as_production_or_tests_but_are_not_writable(self):
-        self.refused(SEPARATE, production=["httpkt-dsl/src/main/resources/app.properties"])
-        self.refused(SEPARATE, tests=["httpkt-dsl/src/test/resources/response.json"], production=["README.md"])
+        self.refused(SEPARATE, production=["shop-dsl/src/main/resources/app.properties"])
+        self.refused(SEPARATE, tests=["shop-dsl/src/test/resources/response.json"], production=["README.md"])
 
     def test_directory_names_match_whole_segments_only(self):
         for name in ("mainly", "main-backup"):
             with self.subTest(name=name):
-                self.refused(SEPARATE, production=[f"httpkt-dsl/src/{name}/kotlin/Client.kt"])
+                self.refused(SEPARATE, production=[f"shop-dsl/src/{name}/kotlin/Client.kt"])
         for name in ("testing", "test-data"):
             with self.subTest(name=name):
-                self.refused(SEPARATE, tests=[f"httpkt-dsl/src/{name}/kotlin/ClientTest.kt"], production=["README.md"])
+                self.refused(SEPARATE, tests=[f"shop-dsl/src/{name}/kotlin/ClientTest.kt"], production=["README.md"])
 
     def test_names_are_case_sensitive(self):
-        self.refused(SEPARATE, production=["httpkt-dsl/src/main/kotlin/Client.KT"])
-        self.refused(SEPARATE, production=["httpkt-dsl/src/Main/kotlin/Client.kt"])
+        self.refused(SEPARATE, production=["shop-dsl/src/main/kotlin/Client.KT"])
+        self.refused(SEPARATE, production=["shop-dsl/src/Main/kotlin/Client.kt"])
         self.refused(SEPARATE, production=["docs/Guide.MD"])
 
     def test_markdown_alone_gives_no_write_access(self):
-        self.refused(SEPARATE, production=["httpkt-dsl/src/notes.md"])
-        self.refused(SEPARATE, production=["httpkt-dsl/src/main/kotlin/notes.md"])
+        self.refused(SEPARATE, production=["shop-dsl/src/notes.md"])
+        self.refused(SEPARATE, production=["shop-dsl/src/main/kotlin/notes.md"])
         self.refused(SEPARATE, production=["docs/diagram.png"])
         self.refused(OUTSIDE, production=[".ai-factory/README.md"])
 
@@ -361,25 +362,25 @@ class HttpktScopeTest(unittest.TestCase):
                      production=production)
 
     def test_unsafe_paths_are_refused_before_any_classification(self):
-        self.refused("Invalid repository path", production=["../httpkt-dsl/src/main/kotlin/Client.kt"])
-        self.refused("Invalid repository path", production=["/httpkt-dsl/src/main/kotlin/Client.kt"])
+        self.refused("Invalid repository path", production=["../shop-dsl/src/main/kotlin/Client.kt"])
+        self.refused("Invalid repository path", production=["/shop-dsl/src/main/kotlin/Client.kt"])
         outside = tempfile.TemporaryDirectory()
         self.addCleanup(outside.cleanup)
-        os.symlink(outside.name, self.root / "httpkt-dsl")
-        self.refused("Symlink", production=["httpkt-dsl/src/main/kotlin/Client.kt"])
+        os.symlink(outside.name, self.root / "shop-dsl")
+        self.refused("Symlink", production=["shop-dsl/src/main/kotlin/Client.kt"])
 
     def test_red_still_needs_one_configured_module_and_the_test_class_name(self):
-        tests = ["httpkt-dsl/src/test/kotlin/example/ClientTest.kt"]
-        production = ["httpkt-dsl/src/main/kotlin/example/Client.kt"]
+        tests = ["shop-dsl/src/test/kotlin/example/ClientTest.kt"]
+        production = ["shop-dsl/src/main/kotlin/example/Client.kt"]
         red = scope(tests, production, verification="red", red_suite="example.ClientTest")
         self.assertEqual(self.validate(red)["red_suite"], "example.ClientTest")
         with self.assertRaisesRegex(Blocked, "exactly one approved test file that holds the suite example.OtherTest"):
             self.validate({**red, "red_suite": "example.OtherTest"})
         with self.assertRaisesRegex(Blocked, "RED requires"):
-            self.validate({**red, "test_files": [*tests, "httpkt-functions/src/test/java/ClientTest.java"]})
+            self.validate({**red, "test_files": [*tests, "shop-functions/src/test/java/ClientTest.java"]})
         with self.assertRaisesRegex(Blocked, "exactly one approved test file"):  # two files could hold the suite
-            self.validate({**red, "test_files": [*tests, "httpkt-dsl/src/test/java/example/ClientTest.java"]})
-        (self.root / "httpkt-dsl/src/test/kotlin/example").mkdir(parents=True)
+            self.validate({**red, "test_files": [*tests, "shop-dsl/src/test/java/example/ClientTest.java"]})
+        (self.root / "shop-dsl/src/test/kotlin/example").mkdir(parents=True)
         (self.root / tests[0]).write_text("package io.example\n\nclass ClientTest\n")
         with self.assertRaisesRegex(Blocked, "io.example.ClientTest"):
             self.validate(red)
@@ -404,21 +405,21 @@ class HttpktScopeTest(unittest.TestCase):
 
     def test_the_changelog_joins_a_change_to_production_code_only(self):
         (self.root / "CHANGELOG.md").write_text("# Changelog\n")
-        code = ["httpkt-dsl/src/main/kotlin/Client.kt"]
+        code = ["shop-dsl/src/main/kotlin/Client.kt"]
         self.assertEqual(self.validate(scope(production=code))["implementation_files"], [*code, "CHANGELOG.md"])
         self.assertEqual(self.validate(scope(production=["README.md"]))["implementation_files"], ["README.md"])
-        tests_only = scope(["httpkt-dsl/src/test/kotlin/ClientTest.kt"], ["docs/usage.md"])
+        tests_only = scope(["shop-dsl/src/test/kotlin/ClientTest.kt"], ["docs/usage.md"])
         self.assertEqual(self.validate(tests_only)["implementation_files"], ["docs/usage.md"])
 
     def test_security_work_still_needs_tests(self):
         with self.assertRaisesRegex(Blocked, "adversarial tests"):
-            self.validate(scope(production=["httpkt-dsl/src/main/kotlin/Client.kt"]), {**TASK, "kind": "security"})
+            self.validate(scope(production=["shop-dsl/src/main/kotlin/Client.kt"]), {**TASK, "kind": "security"})
 
 
 class ChangelogScopeRulesTest(unittest.TestCase):
     """CHANGELOG.md joins a change to production code only where a writer could have named it itself."""
 
-    CODE = ["httpkt-dsl/src/main/kotlin/Client.kt"]
+    CODE = ["shop-dsl/src/main/kotlin/Client.kt"]
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -460,7 +461,7 @@ class ChangelogScopeRulesTest(unittest.TestCase):
         self.assertEqual(self.scope_of(["README.md", "docs/usage.md"]), ["README.md", "docs/usage.md"])
 
     def test_the_file_limit_is_kept(self):
-        full = [f"httpkt-dsl/src/main/kotlin/File{index}.kt" for index in range(16)]
+        full = [f"shop-dsl/src/main/kotlin/File{index}.kt" for index in range(16)]
         self.assertEqual(self.scope_of(full), full)
 
     def test_a_changelog_the_rules_forbid_is_refused_when_named(self):
@@ -503,8 +504,8 @@ class ReportTest(unittest.TestCase):
 
     def test_files_by_category(self):
         diff = "".join(f"diff --git a/{path} b/{path}\n" for path in (
-            "httpkt-dsl/src/main/kotlin/A.kt", "httpkt-dsl/src/main/resources/app.properties",
-            "httpkt-dsl/src/test/kotlin/ATest.kt", "httpkt-dsl/src/main/kotlin/A.kt", "README.md",
+            "shop-dsl/src/main/kotlin/A.kt", "shop-dsl/src/main/resources/app.properties",
+            "shop-dsl/src/test/kotlin/ATest.kt", "shop-dsl/src/main/kotlin/A.kt", "README.md",
             ".ai-factory/notes.md", "pom.xml"))
         changes = lambda text: [{"path": line.split(" b/", 1)[1]} for line in text.splitlines()]
         found = metrics.files({"verified": True, "diff": diff}, changes, legacy.CFG["file_rules"])
@@ -596,7 +597,7 @@ class SavedScopeTest(unittest.TestCase):
         self.assertEqual(len(self.suite.providers.calls), calls)
 
     def test_a_production_file_whose_extension_is_no_longer_source(self):
-        java = "httpkt-dsl/src/main/java/example/Client.java"
+        java = "shop-dsl/src/main/java/example/Client.java"
         key = self.approved(implementation_files=[java])
         self.change_config('source_extensions = [".kt", ".java"]', 'source_extensions = [".kt"]')
         self.assert_refused(key, java)

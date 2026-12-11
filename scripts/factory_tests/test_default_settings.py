@@ -17,7 +17,7 @@ ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
 from factory_engine.core import CONSENTS, Blocked, load_config
-from init_support import FACTORY, calls, tools
+from init_support import PROJECT, FACTORY, calls, tools
 
 DEFAULTS = SCRIPTS / "factory_engine/defaults/factory.toml"
 FIXTURE = Path(__file__).resolve().parent / "fixtures/python-project"
@@ -60,8 +60,8 @@ class DefaultSettingsTest(Settings):
                 self.assertEqual(cfg[section], engine[section])
         self.assertEqual((cfg["default_pipeline"], cfg["project"]), ("fast", "calc"), "the project's own values win")
 
-    def test_httpkts_settings_are_exactly_the_ones_its_own_file_names(self):
-        for path in (ROOT / ".ai-factory/factory.toml", ROOT / ".ai-factory/profiles/factory-engine/factory.toml"):
+    def test_a_projects_settings_are_exactly_the_ones_its_own_file_names(self):
+        for path in (PROJECT / ".ai-factory/factory.toml",):
             own, cfg = parsed(path), load_config(path, include_local=False)
             for section in ENGINE_SECTIONS:
                 with self.subTest(path=path.parent.name, section=section):

@@ -1,0 +1,215 @@
+schema_version = 2
+project = "shop"
+default_pipeline = "standard"
+
+[budget]
+currency = "USD"
+additional_api_budget = 0
+allow_api_keys = false
+allow_paid_apis = false
+allow_overages = false
+allow_new_subscriptions = false
+
+[factory]
+parallel_reviews = true
+timeout_seconds = 1800
+heartbeat_seconds = 15
+max_correction_iterations = 2
+resume = "checkpoint"
+local_directory = ".ai-factory/local"
+require_human_approval = true
+interactive = true
+context_budget_bytes = 10240
+
+[factory.context_budgets]
+refine = 12288
+implement = 10240
+tests = 8192
+
+[providers.codex]
+executable = "codex"
+arguments = ["exec"]
+permissions = "read-only"
+authentication = "chatgpt"
+# Used when setup or --provider moves a role here without a model. The effort is the cost lever here.
+default_model = "gpt-6.2-sol"
+
+[providers.claude]
+executable = "claude"
+arguments = ["-p"]
+permissions = "read-only"
+authentication = "claude.ai"
+# The model a role gets when setup or --provider moves it here without naming one: a middle model.
+# The review roles below name their own, heavier model.
+default_model = "claude-sonnet-5-5"
+requires_explicit_authorization = true
+
+[providers.gemini]
+executable = "agy"
+arguments = []
+permissions = "isolated-plan"
+authentication = "google-subscription"
+default_model = "gemini-4-carbon-medium"
+
+[roles.refiner]
+provider = "codex"
+model = "gpt-6.2-sol"
+effort = "high"
+instructions = "agents/refiner.md"
+
+[roles.test_writer]
+provider = "gemini"
+model = "gemini-4-hydrogen-medium"
+instructions = "agents/tester.md"
+
+[roles.documentation]
+provider = "gemini"
+model = "gemini-4-hydrogen-medium"
+instructions = "agents/developer.md"
+
+[roles.orchestrator]
+provider = "codex"
+model = "gpt-6.2-sol"
+effort = "high"
+instructions = "agents/orchestrator.md"
+
+[roles.planner]
+provider = "codex"
+model = "gpt-6.2-sol"
+effort = "high"
+instructions = "agents/orchestrator.md"
+
+[roles.developer]
+provider = "codex"
+model = "gpt-6.2-sol"
+effort = "medium"
+instructions = "agents/developer.md"
+
+[roles.architect]
+provider = "claude"
+model = "claude-fable-5-2"
+effort = "high"
+instructions = "agents/architect.md"
+
+[roles.security_reviewer]
+provider = "claude"
+model = "claude-fable-5-2"
+effort = "high"
+instructions = "agents/security-reviewer.md"
+
+[roles.tester]
+provider = "gemini"
+model = "gemini-4-carbon-medium"
+instructions = "agents/tester.md"
+
+[roles.code_reviewer]
+provider = "claude"
+model = "claude-fable-5-2"
+effort = "high"
+instructions = "agents/reviewer.md"
+
+# A pipeline is the steps a task goes through. There are two: fast and standard.
+# Which provider, model and effort runs a role is set once per role under [roles.NAME] above, and is
+# the same in both. A pipeline never changes it.
+#
+# Standard: plan, two independent plan reviews and your plan approval before tests and code.
+# Work with security or deep risk also gets an independent security review of the plan and of the
+# final candidate. That follows the task's risk, so it needs no pipeline of its own.
+[pipelines.standard]
+workflow = "tdd"
+independence = "provider"
+
+# Fast: no plan stage. After you approve the specification: test writer, implementation writer and an
+# independent final review, with the same build checks and the same final approval. Low risk only.
+[pipelines.fast]
+workflow = "tdd"
+independence = "provider"
+plan = false
+
+# How output looks on an interactive terminal. Nothing here affects a task or an approval.
+# Glow, Delta and Bat are optional: without them, and whenever output is redirected, text is plain.
+# "auto" leaves theme and width to the tool and the terminal. Use theme = "light" or "dark" when the
+# automatic choice gives poor contrast, or FACTORY_THEME=light for one shell.
+[display]
+markdown = "auto"             # auto | glow | plain
+diff = "auto"                 # auto | delta | plain
+syntax_highlighting = "auto"  # auto | never
+theme = "auto"                # auto | light | dark
+width = "auto"                # auto | number of columns
+# Where you review a candidate before the final approval. A personal choice: set it with
+# ./factory config diff-viewer terminal|intellij|vscode|manual, or custom with your own command.
+diff_viewer = "terminal"
+# "on" also writes each task's candidate to a Git worktree beside the repository, so an IDE shows it as
+# local changes while the factory works. A personal choice: ./factory config worktree on|off.
+worktree = "off"
+
+# The local checks. RED runs [quality.red] on the tests alone; GREEN runs every [[quality.checks]] entry in
+# this order and stops at the first that fails. Each is a program with its arguments, never a shell line, and
+# must leave JUnit XML: a group of reports without one run test never passes. A task cannot change them.
+[quality]
+diff = ["git", "diff", "--check"]
+# The top folders a test file may be in. {module} in the RED command is the one the task's test is in.
+modules = ["shop-dsl", "shop-functions"]
+# Discover installed Java runtimes automatically. Missing required runtimes block completion.
+require_all_java_versions = true
+# The folders a check may write in, at any depth. A file a check leaves anywhere else stops the task.
+build_directories = ["target"]
+# The consumer script keeps released third-party dependencies in the folder this variable names.
+cache_env = "SHOP_CONSUMER_CACHE"
+
+[quality.red]
+argv = ["mvn", "-B", "-ntp", "-pl", "{module}", "clean", "test", "-Dtest={class}"]
+reports = "{module}/target/surefire-reports/TEST-*.xml"
+java = 21
+uses = ["maven"]
+# Only a failed assertion is a RED, and only when Maven itself says the tests failed.
+failure_types = ["org.opentest4j.AssertionFailedError"]
+output = ["BUILD FAILURE", "There are test failures"]
+# What the models are told about this project's tests. The engine's prompts name no language or test framework.
+suite = "the fully qualified test class, package.ClassName"
+assertion = "a kotlin.test or JUnit assertion"
+example = 'assertEquals(0, count, "{marker} reason")'
+
+[[quality.checks]]
+name = "MAVEN-JAVA-21"
+argv = ["mvn", "-B", "-ntp", "clean", "verify"]
+java = 21
+uses = ["maven"]
+reports = { shop-dsl = "shop-dsl/target/surefire-reports/TEST-*.xml", shop-functions = "shop-functions/target/surefire-reports/TEST-*.xml" }
+
+# The packaged jars as a consumer gets them. needs: it uses the jars MAVEN-JAVA-21 has just built, so it starts
+# when that build passed, and the checks after it build a copy of the candidate meanwhile.
+[[quality.checks]]
+name = "CONSUMERS"
+argv = ["scripts/test-consumers.sh"]
+java = 21
+uses = ["maven"]
+needs = "MAVEN-JAVA-21"
+when = "production"
+output = ["Kotlin 1.9.25 rejected the published 1.1.0 Kotlin metadata as expected."]
+reports = { kotlin19 = "target/consumer-tests/kotlin19/surefire-reports/TEST-*.xml", kotlin21 = "target/consumer-tests/kotlin21/surefire-reports/TEST-*.xml", legacy-abi = "target/consumer-tests/legacy-abi/surefire-reports/TEST-*.xml" }
+
+[[quality.checks]]
+name = "MAVEN-JAVA-11"
+argv = ["mvn", "-B", "-ntp", "clean", "verify"]
+java = 11
+uses = ["maven"]
+reports = { shop-dsl = "shop-dsl/target/surefire-reports/TEST-*.xml", shop-functions = "shop-functions/target/surefire-reports/TEST-*.xml" }
+
+# The workspace allowlist defines the source files covered by the task baseline.
+[workspace]
+files = ["AGENTS.md", "README.md", "CHANGELOG.md", "LICENSE", "pom.xml", ".gitignore", "qodana.yaml", ".github/dependabot.yml", "scripts/release.sh", "scripts/test-consumers.sh", "shop-dsl/pom.xml", "shop-functions/pom.xml", "consumer-tests/pom.xml"]
+prefixes = ["docs/", ".github/workflows/", "shop-dsl/src/", "shop-functions/src/", "consumer-tests/src/"]
+
+# Which files are production code, tests and documentation. The controller knows no language or layout:
+# this section says it. Directories are paths from the repository root, and * stands for any one folder
+# name, here each Maven module. A test directory wins over a production directory that contains it.
+# A category grants nothing by itself: writers may only change source files in these directories, the
+# documentation named here, and only within [workspace]. Part of the policy hash, like [workspace].
+[classification]
+source_extensions = [".kt", ".java"]
+production_directories = ["*/src/main"]
+test_directories = ["*/src/test"]
+documentation_extensions = [".md"]
+documentation_files = ["README.md", "CHANGELOG.md", "AGENTS.md"]
+documentation_directories = ["docs"]

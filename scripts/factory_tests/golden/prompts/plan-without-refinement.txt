@@ -19,6 +19,6 @@ Canonical specification:
 A synthetic specification.
 
 
-Approved context paths (inspect targeted ranges): httpkt-dsl/src/test/kotlin/io/github/httpkt/dsl/PathTest.kt, httpkt-dsl/src/main/kotlin/io/github/httpkt/dsl/Path.kt
+Approved context paths (inspect targeted ranges): shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt, shop-dsl/src/main/kotlin/com/example/shop/dsl/Path.kt
 
 Provide a focused plan and concise criteria-to-verification mapping. Do not change scope.

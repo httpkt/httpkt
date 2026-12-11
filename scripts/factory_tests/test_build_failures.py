@@ -15,8 +15,8 @@ from factory_engine.providers import ProcessResult
 from factory_engine.quality import Quality, expected_red, junit
 
 CLASS_INIT_ERROR = """<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="io.github.httpkt.dsl.DslTest" tests="1" failures="0" errors="1" skipped="0">
-  <testcase name="" classname="io.github.httpkt.dsl.DslTest" time="0.026">
+<testsuite name="com.example.shop.dsl.DslTest" tests="1" failures="0" errors="1" skipped="0">
+  <testcase name="" classname="com.example.shop.dsl.DslTest" time="0.026">
     <error message="org/eclipse/jetty/util/thread/ThreadPool" type="java.lang.NoClassDefFoundError">trace</error>
   </testcase>
 </testsuite>
@@ -48,12 +48,12 @@ class SurefireTest(unittest.TestCase):
     def test_an_error_while_a_test_class_loads_is_collected_with_its_class_and_message(self):
         counts, failed = self.report(CLASS_INIT_ERROR)
         self.assertEqual(counts, {"tests": 1, "failures": 0, "errors": 1, "skipped": 0})
-        self.assertEqual(failed, [{"suite": "io.github.httpkt.dsl.DslTest", "test": "io.github.httpkt.dsl.DslTest",
+        self.assertEqual(failed, [{"suite": "com.example.shop.dsl.DslTest", "test": "com.example.shop.dsl.DslTest",
                                    "type": "java.lang.NoClassDefFoundError", "kind": "error",
                                    "message": "org/eclipse/jetty/util/thread/ThreadPool"}])
 
     def test_red_still_takes_only_assertion_failures(self):
-        task = {"red_suite": "io.github.httpkt.dsl.DslTest", "red_marker": "[F001 regression]"}
+        task = {"red_suite": "com.example.shop.dsl.DslTest", "red_marker": "[F001 regression]"}
         run = ProcessResult(["mvn"], 1, 1.0, "BUILD FAILURE\nThere are test failures", "")
         counts, failed = self.report(CLASS_INIT_ERROR)
         self.assertFalse(expected_red(run, counts, failed, task, legacy.RED))

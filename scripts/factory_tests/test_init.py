@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 import init_support as support
-from init_support import FACTORY, INTERRUPT, ROOT, calls, python_repository, tools
+from init_support import FACTORY, INTERRUPT, PROJECT, ROOT, calls, python_repository, tools
 from factory_engine import initialize, onboarding
 from factory_engine.core import Blocked, load_config
 
@@ -63,15 +63,13 @@ def engine_state():
         status = sorted((path.relative_to(ROOT).as_posix(), path.stat().st_size, path.stat().st_mtime_ns)
                         for path in ROOT.rglob("*")
                         if path.is_file() and not {"build", "__pycache__"} & set(path.relative_to(ROOT).parts))
-    return status, sorted(path.name for path in (ROOT / ".ai-factory").iterdir())
+    own = ROOT / ".ai-factory"  # the engine's repository may use the engine itself, or not
+    return status, sorted(path.name for path in own.iterdir()) if own.is_dir() else []
 
 
-def httpkt_copy(path):
+def project_copy(path):
     """The files of this repository that init and setup read, as a repository of their own."""
-    names = engine_files("README.md", "AGENTS.md", "pom.xml", ".ai-factory")
-    for name in names:
-        (path / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / name, path / name)
+    shutil.copytree(PROJECT, path)
     subprocess.run(["git", "init", "-q", str(path)], check=True)
     return path
 
@@ -222,8 +220,8 @@ class TargetRepositoryTest(Repositories):
         # Regression: init and setup run by full path from a linked worktree of Factory's own repository
         # prepared the checkout Factory was started from instead of the one the owner stood in.
         engine = self.folder / "engine"
-        names = engine_files("factory", "scripts", ".ai-factory", "README.md", "AGENTS.md", "pom.xml", ".gitignore")
-        for name in names:
+        shutil.copytree(PROJECT, engine)  # the engine's repository is itself a project that uses the engine
+        for name in engine_files("factory", "scripts"):
             if name.startswith("scripts/factory_tests/"):
                 continue
             (engine / name).parent.mkdir(parents=True, exist_ok=True)
@@ -263,9 +261,9 @@ class TargetRepositoryTest(Repositories):
         self.assertEqual(calls(self.bin, "model") + calls(self.bin, "login"), [])
 
 
-class HttpktTest(Repositories):
+class MavenProjectTest(Repositories):
     def test_init_keeps_the_documents_and_shared_settings_and_creates_ignored_personal_settings(self):
-        repo = httpkt_copy(self.folder / "httpkt")
+        repo = project_copy(self.folder / "shop")
         kept = ("README.md", "AGENTS.md", ".ai-factory/factory.toml", ".ai-factory/.gitignore")
         before = self.snapshot(repo, *kept)
         code, out, err = self.factory(repo, "init")
@@ -301,7 +299,7 @@ class SettingsTest(Repositories):
         shared = (repo / ".ai-factory/factory.toml").read_text()
         local = (repo / ".ai-factory/factory.local.toml").read_text()
         for text in (shared, local):
-            for foreign in ("gpt-", "gemini-4", "claude-fable", "mvn", "java", "httpkt-dsl", "F001"):
+            for foreign in ("gpt-", "gemini-4", "claude-fable", "mvn", "java", "shop-dsl", "F001"):
                 self.assertNotIn(foreign, text)
         cfg = initialize.load_project(repo)
         self.assertTrue(cfg["context_only"])
@@ -645,7 +643,7 @@ class InitToSetupTest(Repositories):
         self.assertEqual(calls(self.bin, "model"), [], "existing documents and setup need no model")
 
     def test_yes_goes_on_to_the_ordinary_setup_of_a_configured_repository(self):
-        repo = httpkt_copy(self.folder / "httpkt")
+        repo = project_copy(self.folder / "shop")
         code, out = converse([str(FACTORY), "init"], repo, self.env, [
             ("Continue to setup now? [Y/n]", "y"), ("Which signed-in providers do you want to use?", ""),
             ("Use your existing subscriptions", "y"), (f"Write {onboarding.LOCAL_FILE}?", "y"),
@@ -794,7 +792,7 @@ class ProviderChoiceTest(Repositories):
 
 class SetupAfterInitTest(Repositories):
     def test_setup_after_init_asks_as_the_first_time_and_keeps_the_starter_lines(self):
-        repo = httpkt_copy(self.folder / "httpkt")
+        repo = project_copy(self.folder / "shop")
         self.factory(repo, "init")
         local = repo / onboarding.LOCAL_FILE
         starter = local.read_text()
@@ -822,7 +820,7 @@ class SetupAfterInitTest(Repositories):
         self.assertEqual(code, 0, text[-600:])
 
     def test_setup_shows_and_keeps_settings_the_owner_already_made(self):
-        repo = httpkt_copy(self.folder / "httpkt")
+        repo = project_copy(self.folder / "shop")
         self.factory(repo, "init")
         local = repo / onboarding.LOCAL_FILE
         local.write_text(local.read_text() + '\n# mine\n[roles.test_writer]\nmodel = "gemini-4-carbon-medium"\n')

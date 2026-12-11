@@ -1177,7 +1177,7 @@ class Workflow(Rules):
                                    f"Refused proposal {attempt} of {attempts}. {error}"}
             if failing and not result["changes"]:
                 report, names = self.read_artifact(result["artifact"]), ", ".join(test["test"] for test in failing)
-                # Surefire can report an internal Kotlin method with its JVM module suffix, such as $httpkt_dsl.
+                # Surefire can report an internal Kotlin method with its JVM module suffix, such as $shop_dsl.
                 reported_names = (test["test"].split("(", 1)[0] for test in failing)
                 require(any(re.sub(r"\$[A-Za-z_][A-Za-z0-9_]*$", "", name) in report for name in reported_names),
                         f"The implementation writer changed nothing and its report names none of the failing tests "

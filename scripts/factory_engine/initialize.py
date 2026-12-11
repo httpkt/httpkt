@@ -121,13 +121,14 @@ def shared_text(root):
 
 def load_context(root, engine=ENGINE, *, include_local=True):
     """The settings of a context-only repository: its own minimal shared file, the provider interfaces of
-    Factory's checkout without their model IDs, and the owner's personal settings."""
+    the engine's defaults without their model IDs, and the owner's personal settings."""
     with (root / SHARED).open("rb") as source:
         shared = tomllib.load(source)
     require(shared.get("schema_version") == 2 and shared.get("build_verification") == CONTEXT_ONLY
             and set(shared) <= {"schema_version", "project", "build_verification"},
             f"Unsupported {SHARED}: this repository's shared settings hold more than init can read")
-    base = load_config(engine / SHARED, include_local=False)
+    with SETTINGS.open("rb") as source:  # the engine's own defaults: no project's settings are read for this
+        base = tomllib.load(source)
     cfg = {"project": shared.get("project"), "context_only": True, "tasks": {}, "display": {}, "init": {},
            "providers": {name: {k: v for k, v in spec.items() if k != "default_model"}
                          for name, spec in base["providers"].items()},

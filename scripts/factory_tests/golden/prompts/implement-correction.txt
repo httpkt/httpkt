@@ -19,7 +19,7 @@ Canonical specification:
 A synthetic specification.
 
 
-Approved context paths (inspect targeted ranges): README.md, httpkt-dsl/src/main/kotlin/io/github/httpkt/dsl/Path.kt, httpkt-dsl/src/test/kotlin/io/github/httpkt/dsl/PathTest.kt
+Approved context paths (inspect targeted ranges): README.md, shop-dsl/src/main/kotlin/com/example/shop/dsl/Path.kt, shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt
 
 Refinement evidence: Path.kt:12 encodes spaces as +; PathTest.kt:30 covers only ASCII
 
@@ -30,7 +30,7 @@ Current plan:
 2. Fix the encoder.
 
 
-Edit only: httpkt-dsl/src/main/kotlin/io/github/httpkt/dsl/Path.kt. Return small changes as {path,before,after}, with exact unique anchors. At most 24 changes. A new file is one change with empty before and at most 32768 characters. For existing files, before and after together may contain at most 16000 characters per change. No trailing whitespace: git diff --check must pass.
+Edit only: shop-dsl/src/main/kotlin/com/example/shop/dsl/Path.kt. Return small changes as {path,before,after}, with exact unique anchors. At most 24 changes. A new file is one change with empty before and at most 32768 characters. For existing files, before and after together may contain at most 16000 characters per change. No trailing whitespace: git diff --check must pass.
 
 Implement production or documentation only. Preserve approved tests. For corrections address only current failed evidence.
 

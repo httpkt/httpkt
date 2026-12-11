@@ -19,7 +19,7 @@ Canonical specification:
 A synthetic specification.
 
 
-Approved context paths (inspect targeted ranges): README.md, httpkt-dsl/src/main/kotlin/io/github/httpkt/dsl/Path.kt
+Approved context paths (inspect targeted ranges): README.md, shop-dsl/src/main/kotlin/com/example/shop/dsl/Path.kt
 
 Refinement evidence: Path.kt:12 encodes spaces as +; PathTest.kt:30 covers only ASCII
 

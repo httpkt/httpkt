@@ -2,7 +2,7 @@
 
 Every test here starts the runner as its own process with this Python, in a small project in a scratch
 folder: no model, no network, no fake report. The verdict tests then give the report to the same
-Quality code that judges httpkt's Maven runs.
+Quality code that judges Maven runs.
 """
 from contextlib import redirect_stdout
 from io import StringIO

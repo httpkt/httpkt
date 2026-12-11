@@ -2,7 +2,7 @@
 
 The controller holds them to a form it can run and to evidence it can read: a program with its arguments,
 never a shell line, and JUnit XML with at least one run test in every group of reports. What is proved here
-is that form, the reader, and that a project without Maven and Java runs through the same code as httpkt.
+is that form, the reader, and that a project without Maven and Java runs through the same code as a Maven project.
 No program starts: the process runner is replaced.
 """
 from contextlib import redirect_stdout
@@ -36,7 +36,7 @@ def python_project():
                         "reports": {"tests": "build/tests.xml"}}]}
 
 
-def httpkt():
+def maven_project():
     return copy.deepcopy({key: value for key, value in legacy.CFG["quality"].items() if key != "java_versions"})
 
 
@@ -44,13 +44,13 @@ class ContractTest(unittest.TestCase):
     """What [quality] may say. Every refusal is made when the settings are read, before anything runs."""
 
     def refused(self, message, change, quality=None):
-        quality = quality or httpkt()
+        quality = quality or maven_project()
         change(quality)
         with self.assertRaisesRegex(FactoryError, message):
             quality_checks(quality)
 
     def test_the_projects_own_settings_and_a_project_without_java_are_both_accepted(self):
-        self.assertEqual([check["name"] for check in quality_checks(httpkt())],
+        self.assertEqual([check["name"] for check in quality_checks(maven_project())],
                          ["MAVEN-JAVA-21", "CONSUMERS", "MAVEN-JAVA-11"])
         self.assertEqual([check["name"] for check in quality_checks(python_project())], ["TESTS"])
 
@@ -124,7 +124,7 @@ class ContractTest(unittest.TestCase):
                      lambda q: q["checks"][0]["reports"].update(again="build/tests.xml"), python_project())
 
     def test_doctor_looks_for_the_programs_the_checks_start_by_name(self):
-        self.assertEqual(check_programs(httpkt()), ["mvn"], "the consumer script is a file of the repository")
+        self.assertEqual(check_programs(maven_project()), ["mvn"], "the consumer script is a file of the repository")
         self.assertEqual(check_programs(python_project()), ["python3"])
 
 
@@ -200,7 +200,7 @@ class Runs(unittest.TestCase):
 
 
 class OtherProjectTest(Runs):
-    """A Python project goes through the same runner as httpkt, with no Maven and no JDK."""
+    """A Python project goes through the same runner as a Maven project, with no Maven and no JDK."""
 
     def test_green_runs_the_configured_command_and_reads_its_report(self):
         records = self.green(python_project(), lambda argv: {"build/tests.xml": PASSED} if argv[0] == "python3" else None)
@@ -263,12 +263,12 @@ class OtherProjectTest(Runs):
             with self.subTest(name):
                 self.assertFalse(expected_red(*arguments, task, rule))
 
-    def test_the_red_command_of_httpkt_is_the_one_the_controller_built_before(self):
-        task = {"test_files": ["httpkt-dsl/src/test/kotlin/io/github/httpkt/dsl/DslTest.kt"],
-                "red_suite": "io.github.httpkt.dsl.DslTest"}
+    def test_the_red_command_of_the_maven_project_is_the_one_the_controller_built_before(self):
+        task = {"test_files": ["shop-dsl/src/test/kotlin/com/example/shop/dsl/DslTest.kt"],
+                "red_suite": "com.example.shop.dsl.DslTest"}
         self.assertEqual(red_command(task, legacy.CFG["quality"]["red"]),
-                         (["mvn", "-B", "-ntp", "-pl", "httpkt-dsl", "clean", "test", "-Dtest=DslTest"],
-                          "httpkt-dsl/target/surefire-reports/TEST-*.xml"))
+                         (["mvn", "-B", "-ntp", "-pl", "shop-dsl", "clean", "test", "-Dtest=DslTest"],
+                          "shop-dsl/target/surefire-reports/TEST-*.xml"))
 
 
 class ReportIntegrityTest(Runs):
@@ -424,8 +424,8 @@ class BuildFolderTest(Runs):
         self.assertEqual(seen, [(True, False)], "the lint ran in a copy that held no earlier build output")
 
 
-class HttpktProfileTest(Runs):
-    """What httpkt required before the checks were configuration, it still requires."""
+class MavenProfileTest(Runs):
+    """What the Maven project required before the checks were configuration, it still requires."""
 
     RUNTIMES = {21: (Path("/fake/21"), "JDK 21"), 11: (Path("/fake/11"), "JDK 11")}
     REJECTION = "Kotlin 1.9.25 rejected the published 1.1.0 Kotlin metadata as expected."
@@ -433,13 +433,13 @@ class HttpktProfileTest(Runs):
     def writes(self, argv, without=()):
         if argv[0] == "mvn" and "-version" not in argv:
             return {f"{module}/target/surefire-reports/TEST-s.xml": PASSED
-                    for module in ("httpkt-dsl", "httpkt-functions") if module not in without}
+                    for module in ("shop-dsl", "shop-functions") if module not in without}
         if argv[0].endswith("test-consumers.sh"):
             return {f"target/consumer-tests/{mode}/surefire-reports/TEST-s.xml": PASSED
                     for mode in ("kotlin19", "kotlin21", "legacy-abi") if mode not in without}
 
     def run_green(self, without=(), output=REJECTION, **options):
-        return self.green(httpkt(), lambda argv: self.writes(argv, without), output=output,
+        return self.green(maven_project(), lambda argv: self.writes(argv, without), output=output,
                           runtimes=self.RUNTIMES, **options)
 
     def test_both_java_versions_both_modules_and_all_three_consumers_are_required(self):
@@ -449,14 +449,14 @@ class HttpktProfileTest(Runs):
         self.assertTrue(all(record["passed"] for record in records.values()))
         self.assertEqual((records["MAVEN-JAVA-21"]["jdk"], records["MAVEN-JAVA-11"]["jdk"]), ("JDK 21", "JDK 11"))
         for name in ("MAVEN-JAVA-21", "MAVEN-JAVA-11"):
-            self.assertEqual(sorted(records[name]["reports"]), ["httpkt-dsl", "httpkt-functions"])
+            self.assertEqual(sorted(records[name]["reports"]), ["shop-dsl", "shop-functions"])
         self.assertEqual(sorted(records["CONSUMERS"]["reports"]), ["kotlin19", "kotlin21", "legacy-abi"])
         self.assertIs(records["CONSUMERS"]["expected_output"], True)
         self.assertEqual(records["CONSUMERS"]["maven_settings"], "empty user settings")
         self.assertEqual(legacy.CFG["quality"]["build_directories"], ["target"])
 
     def test_a_module_or_a_consumer_without_a_run_test_fails_its_check(self):
-        for missing, gate in (("httpkt-functions", "MAVEN-JAVA-21"), ("legacy-abi", "CONSUMERS")):
+        for missing, gate in (("shop-functions", "MAVEN-JAVA-21"), ("legacy-abi", "CONSUMERS")):
             with self.subTest(missing):
                 records = {r["gate"]: r for r in self.run_green(without=(missing,))}
                 self.assertFalse(records[gate]["passed"])
@@ -472,7 +472,7 @@ class HttpktProfileTest(Runs):
         self.assertEqual([r["gate"] for r in records], ["DIFF-1", "MAVEN-JAVA-21", "MAVEN-JAVA-11"])
 
     def test_a_missing_jdk_is_reported_as_missing_and_fails_green(self):
-        records = {r["gate"]: r for r in self.green(httpkt(), self.writes, output=self.REJECTION,
+        records = {r["gate"]: r for r in self.green(maven_project(), self.writes, output=self.REJECTION,
                                                     runtimes={21: self.RUNTIMES[21]})}
         self.assertEqual({key: records["MAVEN-JAVA-11"].get(key) for key in ("passed", "reason", "missing")},
                          {"passed": False, "reason": "Java 11 unavailable", "missing": True})
@@ -526,7 +526,7 @@ class SourceInBuildFolderTest(fast.FastFlow):
     def test_a_source_file_outside_the_scope_but_inside_a_build_folder_stops_before_a_check_runs(self):
         # Not a file of the task, so the refinement has nothing to refuse: the workspace itself holds it.
         self.settings('["target", "generated"]')
-        extra = self.root / "httpkt-dsl/src/main/kotlin/generated/G.kt"
+        extra = self.root / "shop-dsl/src/main/kotlin/generated/G.kt"
         extra.parent.mkdir(parents=True)
         extra.write_text("generated\n")
         self.registered()

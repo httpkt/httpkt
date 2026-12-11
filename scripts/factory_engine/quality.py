@@ -81,7 +81,7 @@ def outside(task, failures):
     """The failed tests in a suite the task does not write: its change cannot be what they test.
 
     A suite belongs to a test file when the file's name without its extension is one of the parts of the
-    suite's dotted name: DslTest.kt holds io.github.httpkt.dsl.DslTest, test_calc.py holds tests.test_calc."""
+    suite's dotted name: DslTest.kt holds com.example.shop.dsl.DslTest, test_calc.py holds tests.test_calc."""
     own = {Path(name).stem for name in task.get("test_files") or []}
     return [item for item in failures if not own & set((item.get("suite") or "").split("."))]
 

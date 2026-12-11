@@ -86,7 +86,7 @@ class Checks(unittest.TestCase):
                              self.work / "before", {legacy.PROD_PATH: "edited"})
 
     def red(self, quality):
-        task = {"test_files": ["httpkt-dsl/src/test/kotlin/pkg/T.kt"], "red_suite": "pkg.T",
+        task = {"test_files": ["shop-dsl/src/test/kotlin/pkg/T.kt"], "red_suite": "pkg.T",
                 "red_marker": "[F001 regression]"}
         return quality.red(task, self.work / "candidate", self.work / "evidence")
 
@@ -147,14 +147,14 @@ class BaselineTest(Checks):
 
     def test_the_same_build_runs_with_the_same_jdk_on_a_copy_and_leaves_the_source_untouched(self):
         before = self.work / "before"
-        (before / "httpkt-dsl/target").mkdir(parents=True)
+        (before / "shop-dsl/target").mkdir(parents=True)
         (before / "pom.xml").write_text("<project/>\n")
         (self.work / "candidate/pom.xml").write_text("<project>candidate</project>\n")
-        (before / "httpkt-dsl/target/stale.txt").write_text("old build output\n")
+        (before / "shop-dsl/target/stale.txt").write_text("old build output\n")
         untouched = sorted(path.relative_to(before).as_posix() for path in before.rglob("*"))
         seen = []
         self.during = lambda argv, cwd, options: seen.append(
-            (cwd, (cwd / "pom.xml").read_text(), (cwd / "httpkt-dsl/target/stale.txt").exists(),
+            (cwd, (cwd / "pom.xml").read_text(), (cwd / "shop-dsl/target/stale.txt").exists(),
              options["env"]["JAVA_HOME"])) if argv == REACTOR else None
         task = {"production_changed": True, "test_files": [legacy.TEST_PATH]}
         records = self.checks(lambda quality: quality.green(task, self.work / "candidate", self.work / "evidence",
@@ -242,7 +242,7 @@ class SideBySideTest(Checks):
     def test_the_dependency_cache_is_named_to_the_consumer_tests_only_when_one_is_configured(self):
         named = []
         self.during = lambda argv, cwd, options: named.append(
-            (self.kind(argv, options), options["env"].get("HTTPKT_CONSUMER_CACHE")))
+            (self.kind(argv, options), options["env"].get("SHOP_CONSUMER_CACHE")))
         self.checks(self.green, PASSED, 0)
         self.assertEqual(dict(named)["consumers"], None, "without one, the script runs as it does in CI")
         named.clear()

@@ -15,7 +15,9 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from init_support import PROJECT
 from factory_engine import prompts
 from factory_engine.classification import file_rules
 from factory_engine.core import Blocked, State, load_config
@@ -30,13 +32,13 @@ CFG = {
     "roles": {role: {"provider": "fake", "model": "fake-model", "effort": "high",
                      "instructions": f"agents/golden-{role}.md"} for role in ROLES},
     "factory": {},
-    "quality": load_config(Path(__file__).resolve().parents[2] / ".ai-factory/factory.toml", include_local=False)["quality"],
+    "quality": load_config(PROJECT / ".ai-factory/factory.toml", include_local=False)["quality"],
     # The project's own rules, so a golden prompt shows what this repository's scope would give.
-    "file_rules": load_config(Path(__file__).resolve().parents[2] / ".ai-factory/factory.toml",
+    "file_rules": load_config(PROJECT / ".ai-factory/factory.toml",
                               include_local=False)["file_rules"],
 }
-TEST_FILE = "httpkt-dsl/src/test/kotlin/io/github/httpkt/dsl/PathTest.kt"
-PROD_FILE = "httpkt-dsl/src/main/kotlin/io/github/httpkt/dsl/Path.kt"
+TEST_FILE = "shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt"
+PROD_FILE = "shop-dsl/src/main/kotlin/com/example/shop/dsl/Path.kt"
 SPEC = "# F900 · Keep path encoding stable\n\n## Problem\n\nA synthetic specification.\n"
 PLAN = "# Plan\n\n1. Add a regression test.\n2. Fix the encoder.\n"
 FINDINGS = ["Path.kt:12 encodes spaces as +", "PathTest.kt:30 covers only ASCII"]
@@ -46,7 +48,7 @@ def refinement(**changes):
     detail = {"outcome": "ready", "risk": "normal", "pipeline": "standard", "verification": "red",
               "title": "Fix path encoding",
               "paths": ["README.md", PROD_FILE], "test_files": [TEST_FILE], "implementation_files": [PROD_FILE],
-              "findings": FINDINGS, "red_suite": "io.github.httpkt.dsl.PathTest"}
+              "findings": FINDINGS, "red_suite": "com.example.shop.dsl.PathTest"}
     return {**detail, **changes}
 
 
@@ -94,7 +96,7 @@ class PromptFixture(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         # The public factory files of a project: settings, role instructions and policies, and no prompt file.
-        shutil.copytree(ROOT / ".ai-factory", self.root / ".ai-factory",
+        shutil.copytree(PROJECT / ".ai-factory", self.root / ".ai-factory",
                         ignore=shutil.ignore_patterns("local", "runs", "factory.local.toml"))
         for role in ROLES:
             (self.root / f".ai-factory/agents/golden-{role}.md").write_text(f"Synthetic instructions for {role}.\n")

@@ -15,7 +15,9 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from init_support import PROJECT
 from factory_engine import core
 from factory_engine.core import Blocked, State, load_config, profile
 from factory_engine.workflow import Workflow
@@ -35,7 +37,7 @@ class Documents(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         (self.root / ".ai-factory").mkdir()
-        shutil.copyfile(ROOT / ".ai-factory/factory.toml", self.root / ".ai-factory/factory.toml")
+        shutil.copyfile(PROJECT / ".ai-factory/factory.toml", self.root / ".ai-factory/factory.toml")
         (self.root / "tasks/F900").mkdir(parents=True)
         (self.root / "tasks/F900/SPEC.md").write_text(SPEC)
         self.cfg = load_config(self.root / ".ai-factory/factory.toml", include_local=False)
@@ -55,7 +57,7 @@ class Documents(unittest.TestCase):
 
     def all_own_documents(self):
         for name in ("PROJECT.md", "WORKFLOW.md", "policies", "agents"):
-            source = ROOT / ".ai-factory" / name
+            source = PROJECT / ".ai-factory" / name
             target = self.root / ".ai-factory" / name
             shutil.copytree(source, target) if source.is_dir() else shutil.copyfile(source, target)
 
@@ -105,7 +107,7 @@ class DefaultsTest(Documents):
         before = self.flow().policy_hash()
         with patch.object(core, "DOCUMENTS", self.root / "no-defaults"):
             self.assertEqual(self.flow().policy_hash(), before)
-            self.assertIn((ROOT / ".ai-factory/agents/refiner.md").read_text(), self.prompt("refiner"))
+            self.assertIn((PROJECT / ".ai-factory/agents/refiner.md").read_text(), self.prompt("refiner"))
 
     def test_a_document_neither_the_project_nor_the_engine_has_blocks_and_is_named(self):
         self.cfg["roles"]["refiner"]["instructions"] = "agents/custom.md"
@@ -129,7 +131,7 @@ class DefaultsTest(Documents):
 
 class DefaultFilesTest(unittest.TestCase):
     def test_there_is_a_default_for_every_document_the_engine_reads(self):
-        cfg = load_config(ROOT / ".ai-factory/factory.toml", include_local=False)
+        cfg = load_config(PROJECT / ".ai-factory/factory.toml", include_local=False)
         names = {*POLICY_DOCUMENTS, *(profile(cfg, role)["instructions"] for role in cfg["roles"])}
         missing = sorted(name for name in names if not (DEFAULTS / name).is_file())
         self.assertEqual(missing, [])

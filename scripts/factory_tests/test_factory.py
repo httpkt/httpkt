@@ -16,7 +16,9 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from init_support import PROJECT
 from factory_engine import views
 from factory_engine.core import Blocked, State, identity, load_config, profile, sha
 from factory_engine.intake import HEADINGS, load_tasks, register
@@ -29,10 +31,10 @@ from factory_engine.quality import Quality, expected_red, junit, passed
 from factory_engine.workflow import LimitReached, Workflow, validate_result
 
 
-CFG = load_config(ROOT / ".ai-factory/factory.toml", include_local=False)
+CFG = load_config(PROJECT / ".ai-factory/factory.toml", include_local=False)
 RED = CFG["quality"]["red"]  # what counts as an expected failure in this project
-TEST_PATH = "httpkt-dsl/src/test/kotlin/T.kt"
-PROD_PATH = "httpkt-dsl/src/main/kotlin/P.kt"
+TEST_PATH = "shop-dsl/src/test/kotlin/T.kt"
+PROD_PATH = "shop-dsl/src/main/kotlin/P.kt"
 OLD_TEST = "class T {\n    companion object {\n    }\n}\n"
 NEW_TEST = OLD_TEST.replace("    companion", '    @Test\n    fun redaction() = assertEquals("expected", value, "[case]")\n\n    companion')
 BASE_ID = {"task_id": "F001", "stage": "review", "baseline_commit": "commit",
@@ -260,7 +262,7 @@ class ConfigAndAdaptersTest(unittest.TestCase):
             self.assertEqual(set(CFG["pipelines"][name]) - {"workflow", "independence", "plan"}, set(), name)
 
     def test_a_pipeline_cannot_carry_a_model_and_personal_settings_cannot_add_a_pipeline(self):
-        original = (ROOT / ".ai-factory/factory.toml").read_text()
+        original = (PROJECT / ".ai-factory/factory.toml").read_text()
         refused = [
             (original + '\n[pipelines.fast.overrides.developer]\neffort = "high"\n', "",
              "Unsupported pipeline setting in fast"),
@@ -288,7 +290,7 @@ class ConfigAndAdaptersTest(unittest.TestCase):
     def test_an_unknown_local_pipeline_or_role_is_named_with_the_ones_that_exist(self):
         # Regression: a typing error such as [roles.final_reviewer] was answered with "that role no longer
         # exists", as if the name had once been a role. A retired name and a mistyped one get the same help.
-        original = (ROOT / ".ai-factory/factory.toml").read_text()
+        original = (PROJECT / ".ai-factory/factory.toml").read_text()
         roles = ", ".join(sorted(CFG["roles"]))
         unknown = [
             ('[pipelines.security]\nindependence = "session"\n', "pipelines", "security", "fast, standard"),
@@ -310,7 +312,7 @@ class ConfigAndAdaptersTest(unittest.TestCase):
                 self.assertNotIn("no longer exists", str(caught.exception))
 
     def test_invalid_configuration(self):
-        original = (ROOT / ".ai-factory/factory.toml").read_text()
+        original = (PROJECT / ".ai-factory/factory.toml").read_text()
         for old, new in [("additional_api_budget = 0", "additional_api_budget = 1"),
                          ("max_correction_iterations = 2", "max_correction_iterations = -1"),
                          ('arguments = ["exec"]', 'arguments = ["exec", "--oss"]'),
@@ -530,7 +532,7 @@ class WorkflowTest(unittest.TestCase):
         (self.root / "consumer-tests/src").mkdir(parents=True)
         (self.root / "consumer-tests/src/fixture.kt").write_text("untracked original\n")
         # Only the public factory files, so the suite behaves the same in a clean checkout.
-        shutil.copytree(ROOT / ".ai-factory", self.root / ".ai-factory",
+        shutil.copytree(PROJECT / ".ai-factory", self.root / ".ai-factory",
                         ignore=shutil.ignore_patterns("local", "runs", "factory.local.toml"))
         self.providers = FakeProviders()
         self.quality = FakeQuality()

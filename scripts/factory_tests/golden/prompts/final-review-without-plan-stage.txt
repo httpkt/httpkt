@@ -19,7 +19,7 @@ Canonical specification:
 A synthetic specification.
 
 
-Approved context paths (inspect targeted ranges): README.md, httpkt-dsl/src/main/kotlin/io/github/httpkt/dsl/Path.kt, httpkt-dsl/src/test/kotlin/io/github/httpkt/dsl/PathTest.kt
+Approved context paths (inspect targeted ranges): README.md, shop-dsl/src/main/kotlin/com/example/shop/dsl/Path.kt, shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt
 
 Refinement evidence: Path.kt:12 encodes spaces as +; PathTest.kt:30 covers only ASCII
 
@@ -27,4 +27,4 @@ This pipeline has no plan stage. Where your instructions refer to an approved pl
 
 Review only this stage. Return verdict and actionable, concise findings without edits.
 
-Set test_changes_required to true only when a required change must be made in a test file (httpkt-dsl/src/test/kotlin/io/github/httpkt/dsl/PathTest.kt): the implementation writer cannot edit tests, so those changes return to the test writer, the production changes are kept, and the checks and the final review run again. Set it to false in every other case.
+Set test_changes_required to true only when a required change must be made in a test file (shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt): the implementation writer cannot edit tests, so those changes return to the test writer, the production changes are kept, and the checks and the final review run again. Set it to false in every other case.

@@ -111,10 +111,11 @@ def recorded(root, candidate):
     return found, text(root, "branch", "--all", "--contains", found, "--format=%(refname:short)").split()
 
 
-def header(kind, names, title, room=72):
-    """type(scope): title, from the kind of task and the one top-level folder its files are in, if it is one."""
+def header(kind, names, title, room=72, project=""):
+    """type(scope): title, from the kind of task and the one top-level folder its files are in, if it is one.
+    A folder named after the project, as shop-dsl in the project shop, gives the scope dsl."""
     areas = {name.split("/", 1)[0] for name in names if "/" in name}
-    start = TYPES.get(kind, "chore") + (f"({areas.pop().removeprefix('httpkt-')})" if len(areas) == 1
+    start = TYPES.get(kind, "chore") + (f"({areas.pop().removeprefix(project + '-')})" if len(areas) == 1
                                        else "") + ": "
     if len(start + title) > room:
         title = title[:room - len(start) - 1].rsplit(" ", 1)[0] + "…"
@@ -191,7 +192,7 @@ def plan(flow, first=None):
     actor = approval.get("actor", OWNER)  # an approval stored before actors were recorded was a person's
     by = "the owner" if actor == OWNER else f"an automatic run ({actor.removeprefix('automatic · ')})"
     message = "\n".join([
-        first.strip() if first else header(flow.task.get("kind"), data["edits"], title), "",
+        first.strip() if first else header(flow.task.get("kind"), data["edits"], title, project=flow.cfg.get("project") or ""), "",
         textwrap.fill(summary, 72), "",
         textwrap.fill("The exact candidate that passed the build checks and the independent final review. "
                       f"Final approval by {by}: {approval['at']}.", 72, break_long_words=False,

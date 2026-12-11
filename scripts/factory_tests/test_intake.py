@@ -8,6 +8,7 @@ from threading import Event
 from unittest.mock import patch
 
 import test_factory as legacy
+from init_support import PROJECT
 import factory
 from factory_engine.core import Blocked, State, load_config, profile, sha
 from factory_engine.intake import HEADINGS, apply_edit_contract, load_tasks, register, validate_refinement
@@ -238,7 +239,7 @@ class PhaseThreeTest(unittest.TestCase):
         with redirect_stdout(StringIO()):
             flow.refine()
         self.assertIn("fully qualified test class", self.providers.inputs[-1])
-        packaged = "httpkt-dsl/src/test/kotlin/pkg/Q.kt"
+        packaged = "shop-dsl/src/test/kotlin/pkg/Q.kt"
         (self.root / packaged).parent.mkdir(parents=True, exist_ok=True)
         (self.root / packaged).write_text("package pkg\n\nclass Q\n")
         detail = {**self.providers.detail, "paths": [legacy.PROD_PATH, packaged], "test_files": [packaged]}
@@ -285,7 +286,7 @@ class PhaseThreeTest(unittest.TestCase):
         self.assertIn("not on an exception or compile error", prompts["tests"])
         self.assertIn("every existing test must still pass", prompts["tests"])
         for role in ("developer", "tester"):
-            text = (factory.ROOT / f".ai-factory/agents/{role}.md").read_text()
+            text = (PROJECT / f".ai-factory/agents/{role}.md").read_text()
             self.assertIn("do not run builds yourself", text)
 
     def test_refinement_resumes_after_spec_write_without_another_agent(self):

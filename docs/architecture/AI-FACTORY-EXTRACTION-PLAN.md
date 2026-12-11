@@ -29,8 +29,8 @@ prompts, default settings, approval rules and the test runner intact, and the sa
 | `factory` through a link on PATH; commands refuse outside Git | done | tests in `test_init.py` |
 | Hints name the command as it was started; `doctor` and `models` work after `init` | done (phase 1) | `factory_engine/cli.py`, tests in `test_init.py` |
 | `init` proposes a runnable `factory.toml`, written after a yes at a terminal | done (phase 2) | `factory_engine/proposal.py`, `test_proposal.py`; smoke-checked on a fresh clone of `httpkt-spring-boot-demo` |
-| Test suite independent of httpkt | open, larger than it looks | 14 of 20 test files read httpkt's own `.ai-factory` or name its modules |
-| Layout assumptions in code | open | `factory.py`: `ROOT = parents[1]`; `initialize.py`: `ENGINE = parents[2]` and reads `<engine>/.ai-factory/factory.toml` for provider interfaces |
+| Test suite independent of httpkt | done (phase 3) | the suite reads `scripts/factory_tests/fixtures/` only and runs in a folder holding just the engine, its tests and fixtures; CI does that on every push. httpkt's own checks are in `scripts/httpkt_tests/` |
+| Layout assumptions in code | open | `factory.py`: `ROOT = parents[1]`; `initialize.py`: `ENGINE = parents[2]`. Provider interfaces now come from the engine's defaults (phase 3) |
 | Installable package, Homebrew | open | no `pyproject.toml` |
 | A real model run by someone other than the author | open | first self-hosted run not authorized yet |
 
@@ -101,7 +101,7 @@ proposal leaves the reading-only file. Smoke check on a real, foreign Maven repo
 `init`, the accepted proposal and `doctor`, without a model call. A whole task there with real models needs the
 owner's authorization.
 
-### Phase 3: the suite stands without httpkt (the largest phase)
+### Phase 3: the suite stands without httpkt (done)
 
 - A small Maven-shaped fixture project under `scripts/factory_tests/fixtures/` replaces httpkt's `.ai-factory` and
   module names in the 14 test files. httpkt-specific expectations (two modules, consumer checks) move to a short test

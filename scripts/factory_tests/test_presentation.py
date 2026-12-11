@@ -342,9 +342,9 @@ class ApprovalTest(Presentation):
         flow.prepare(write=False)
         self.assertEqual(binding, flow.approval_value("baseline"))
         changed = {**binding, "risk": "security", "pipeline": "fast", "review_independence": "session",
-                   "scope": {**binding["scope"], "implementation_files": ["httpkt-dsl/src/main/kotlin/Other.kt"]}}
+                   "scope": {**binding["scope"], "implementation_files": ["shop-dsl/src/main/kotlin/Other.kt"]}}
         other = views.approval_summary(flow, kind, changed)
-        self.assertIn("Implementation files: httpkt-dsl/src/main/kotlin/Other.kt", other)
+        self.assertIn("Implementation files: shop-dsl/src/main/kotlin/Other.kt", other)
         self.assertIn("Risk security · pipeline fast · reviews in separate sessions, not separate providers", other)
 
     def test_verbose_adds_the_exact_stored_identity(self):
@@ -725,7 +725,7 @@ class WorktreeTest(Presentation):
         (self.place / legacy.PROD_PATH).write_text("mine\n")
         (self.place / "notes.txt").write_text("a note\n")
         output = self.ok("approve", "F001", screen=self.screen)
-        self.assertIn(f"The IDE worktree differs from this candidate in: {legacy.PROD_PATH}, notes.txt.", output)
+        self.assertIn(f"The IDE worktree differs from this candidate in: notes.txt, {legacy.PROD_PATH}.", output)
         self.assertIn("You approve the candidate; those files are not part of it.", output)
         self.assertEqual((self.place / legacy.PROD_PATH).read_text(), "mine\n", "never overwritten")
         state = self.state()
@@ -772,7 +772,7 @@ class WorktreeTest(Presentation):
 
     def editor_output(self):
         """What an editor and a build leave in a folder they have had open."""
-        for name in (".idea/workspace.xml", "httpkt-dsl/target/classes/A.class", "httpkt-dsl/httpkt-dsl.iml"):
+        for name in (".idea/workspace.xml", "shop-dsl/target/classes/A.class", "shop-dsl/shop-dsl.iml"):
             (self.place / name).parent.mkdir(parents=True, exist_ok=True)
             (self.place / name).write_text("generated\n")
 
@@ -818,15 +818,15 @@ class WorktreeTest(Presentation):
         directory = self.root / ".ai-factory/local/F001"
         worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {legacy.TEST_PATH: "a test\n"}, ["build"])
         self.ignore("target/", "build/")
-        for name in ("httpkt-dsl/target/notes.txt", "build/lib/a.py"):
+        for name in ("shop-dsl/target/notes.txt", "build/lib/a.py"):
             (self.place / name).parent.mkdir(parents=True, exist_ok=True)
             (self.place / name).write_text("left here\n")
         (self.root / legacy.PROD_PATH).write_text("the owner went on working\n")
         kept = worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {}, ["build"])
         self.assertEqual((kept["outdated"], kept["created"]), (True, False), "the worktree is kept, not replaced")
-        self.assertEqual([name for name in kept["foreign"] if "target" in name], ["httpkt-dsl/target/"])
+        self.assertEqual([name for name in kept["foreign"] if "target" in name], ["shop-dsl/target/"])
         self.assertFalse([name for name in kept["foreign"] if name.startswith("build")], "its own build output is not")
-        self.assertEqual((self.place / "httpkt-dsl/target/notes.txt").read_text(), "left here\n")
+        self.assertEqual((self.place / "shop-dsl/target/notes.txt").read_text(), "left here\n")
 
     def test_a_new_baseline_keeps_a_worktree_that_holds_a_file_git_ignores(self):
         cfg = load_config(self.root / ".ai-factory/factory.toml")
@@ -967,7 +967,7 @@ class WorktreeTest(Presentation):
     def test_a_file_the_candidate_no_longer_changes_goes_back_to_the_baseline(self):
         cfg = load_config(self.root / ".ai-factory/factory.toml")
         directory, baseline = self.root / ".ai-factory/local/F001", identity(self.root, cfg)
-        added = "httpkt-dsl/src/test/kotlin/Added.kt"
+        added = "shop-dsl/src/test/kotlin/Added.kt"
         worktree.sync(self.root, directory, "F001", baseline, {legacy.PROD_PATH: "changed\n", added: "new\n"})
         self.assertEqual(self.local_changes(), sorted([legacy.PROD_PATH, added]))
         worktree.sync(self.root, directory, "F001", baseline, {})

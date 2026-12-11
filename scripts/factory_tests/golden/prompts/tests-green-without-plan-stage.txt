@@ -19,10 +19,10 @@ Canonical specification:
 A synthetic specification.
 
 
-Approved context paths (inspect targeted ranges): README.md, httpkt-dsl/src/main/kotlin/io/github/httpkt/dsl/Path.kt, httpkt-dsl/src/test/kotlin/io/github/httpkt/dsl/PathTest.kt
+Approved context paths (inspect targeted ranges): README.md, shop-dsl/src/main/kotlin/com/example/shop/dsl/Path.kt, shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt
 
 This pipeline has no plan stage. Where your instructions refer to an approved plan, follow the canonical specification: its requirements, acceptance criteria and scope.
 
-Edit only: httpkt-dsl/src/test/kotlin/io/github/httpkt/dsl/PathTest.kt. Return small changes as {path,before,after}, with exact unique anchors. At most 24 changes. A new file is one change with empty before and at most 32768 characters. For existing files, before and after together may contain at most 16000 characters per change. No trailing whitespace: git diff --check must pass.
+Edit only: shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt. Return small changes as {path,before,after}, with exact unique anchors. At most 24 changes. A new file is one change with empty before and at most 32768 characters. For existing files, before and after together may contain at most 16000 characters per change. No trailing whitespace: git diff --check must pass.
 
 Add independent tests without modifying existing ones: every after keeps its before text unchanged and only adds lines. This task has no RED check: the new tests need not fail or compile before the implementation, and need no RED marker. Write the tests the specification's acceptance criteria call for, through the public API as calling code uses it: name new declarations directly in source, never through reflection, compiler metadata or string lookups. Every existing test must still pass. Do not implement production.

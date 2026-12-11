@@ -804,7 +804,7 @@ class GreenFailureRouteTest(Fixture):
     def test_a_saved_correction_can_name_a_kotlin_test_without_its_jvm_suffix(self):
         name = "head sends HEAD without body or Content-Type and returns status and headers"
         self.developer_report = f"The WireMock body matcher in `{name}` rejects a request with no body.\n"
-        failure = {**FAILED_TEST, "test": name + "$httpkt_dsl"}
+        failure = {**FAILED_TEST, "test": name + "$shop_dsl"}
         flow = self.approved([[{**GREEN_FAILURE, "failure_details": [failure]}]])
         # Stop after the developer's answer is saved, then recover with the same answer.
         with patch.object(flow, "tests_back", side_effect=Blocked("interrupted before test hand-off")), \
@@ -870,7 +870,7 @@ class GreenFailureRouteTest(Fixture):
 
 MAVEN_21 = {"gate": "MAVEN-JAVA-21", "passed": True, "exit_code": 0, "tests": 412, "failures": 0, "errors": 0,
             "skipped": 0, "jdk": "21.0.5", "maven": "Apache Maven 3.9.9 (8e8579a9e76f7d015ee5ec7bfcdc97d260186937)",
-            "reports": {"httpkt-core": {"tests": 400}, "httpkt-dsl": {"tests": 12}}}
+            "reports": {"shop-core": {"tests": 400}, "shop-dsl": {"tests": 12}}}
 CONSUMER_RUN = {"gate": "CONSUMERS", "passed": True, "exit_code": 0, "expected_output": True, "tests": 22,
                 "reports": {"kotlin19": {"tests": 9}, "kotlin21": {"tests": 11}, "legacy-abi": {"tests": 2}}}
 JAVA_11 = {"gate": "MAVEN-JAVA-11", "passed": True, "reason": "Java 11 unavailable", "missing": True}
@@ -913,7 +913,7 @@ class FinalReviewEvidenceTest(Fixture):
         self.assertIn(f"GREEN of the verified candidate {candidate[:12]}, full logs in {green}:", summary)
         self.assertIn("Diff checks (git diff --check per changed file): 1 passed", summary)
         self.assertIn("MAVEN-JAVA-21 · passed · JDK 21.0.5 · Apache Maven 3.9.9 · 412 tests, 0 failed · "
-                      "httpkt-core 400 tests · httpkt-dsl 12 tests", summary)
+                      "shop-core 400 tests · shop-dsl 12 tests", summary)
         self.assertIn("CONSUMERS · passed · 22 tests, 0 failed · kotlin19 9 tests · kotlin21 11 tests · legacy-abi 2 tests", summary)
         self.assertIn("MAVEN-JAVA-11 · not run: Java 11 unavailable · allowed by policy", summary)
         self.assertIn("MAVEN-RED · expected failure verified · 14 tests · 2 failures · 0 errors · "
@@ -1042,7 +1042,7 @@ class FastPipelineTest(Fixture):
         # controller read those words in the title as a security task, refused Fast and gave no way forward.
         self.providers.detail.update(risk="low", pipeline="fast")
         self.assertEqual(self.cli("new", "In the doc: HttpClientDsl(url, authorization = Authorization.bearer(token)) "
-                                         "should say HttpKt, credentials and redirects untouched")[0], 0)
+                                         "should say Shop, credentials and redirects untouched")[0], 0)
         code, output = self.cli("refine", "F001")
         self.assertEqual(code, 0, output)
         data = self.flow().data
