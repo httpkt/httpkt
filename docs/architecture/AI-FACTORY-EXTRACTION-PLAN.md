@@ -28,7 +28,7 @@ prompts, default settings, approval rules and the test runner intact, and the sa
 | Engine and target repository are separate | done | a stable engine runs on a candidate of itself (dry runs) |
 | `factory` through a link on PATH; commands refuse outside Git | done | tests in `test_init.py` |
 | Hints name the command as it was started; `doctor` and `models` work after `init` | done (phase 1) | `factory_engine/cli.py`, tests in `test_init.py` |
-| `init` writes a runnable `factory.toml` | open | it writes a reading-only file (`build_verification = "unsupported"`) |
+| `init` proposes a runnable `factory.toml`, written after a yes at a terminal | done (phase 2) | `factory_engine/proposal.py`, `test_proposal.py`; smoke-checked on a fresh clone of `httpkt-spring-boot-demo` |
 | Test suite independent of httpkt | open, larger than it looks | 14 of 20 test files read httpkt's own `.ai-factory` or name its modules |
 | Layout assumptions in code | open | `factory.py`: `ROOT = parents[1]`; `initialize.py`: `ENGINE = parents[2]` and reads `<engine>/.ai-factory/factory.toml` for provider interfaces |
 | Installable package, Homebrew | open | no `pyproject.toml` |
@@ -36,6 +36,23 @@ prompts, default settings, approval rules and the test runner intact, and the sa
 
 The engine is about 8 300 lines of standard-library Python with no third-party dependency. The four mentions of
 httpkt left in engine code are comments or names, not behaviour.
+
+## Owner decisions, 2026-12-11
+
+The product is **Verrun** (Verified Run). Tagline: Automate the work. Keep the control.
+
+| What | Name |
+| --- | --- |
+| Command, Python package and module | `verrun` |
+| Repository | `verrun/verrun`, if the organization can be had |
+| Project folder and files | `.verrun/`, `verrun.toml`, `verrun.local.toml` |
+| Task branches | `verrun/F001` |
+| License, first release | Apache 2.0, `v0.1.0` preview |
+
+Checked 2026-12-11: `verrun` is free on PyPI and in homebrew-core. On GitHub the name `verrun` belongs to a
+user account, so the organization `verrun` cannot be created as it stands; another organization name is needed
+before phase 5. The rename happens once, in phase 4, together with the packaging. Until then the code says
+Factory. Not in scope during the extraction: Gradle, npm, pytest, APT, Docker, a server, a GUI, a plugin framework.
 
 ## Decisions the owner must make
 
@@ -67,7 +84,7 @@ so that every step is verified by the existing suite and CI. Only phase 5 moves 
 Done when: the newcomer walkthrough (fresh clone, no provider CLI, Python fixture copied into a new repository)
 shows no hint that cannot be run as printed.
 
-### Phase 2: `init` proposes a runnable `factory.toml` (design first)
+### Phase 2: `init` proposes a runnable `factory.toml` (done)
 
 Build commands must come from configuration the project owner approved, never from a guess the engine executes.
 So `init` may propose, and a person must accept:
