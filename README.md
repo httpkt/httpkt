@@ -593,7 +593,7 @@ Logger names are `io.github.httpkt.dsl` and `io.github.httpkt.functions`, so the
 
 Without a bridge, `<logger name="io.github.httpkt" level="DEBUG"/>` in `logback.xml` will not show output because `System.Logger` defaults to `java.util.logging`.
 
-A request is logged on the thread that makes the call, so the lines carry your MDC fields, such as a trace or correlation id, like any other log line from that thread *(checked under Spring Boot 3.5 and 4.2, and with the SLF4J bridge)*.
+A request is logged on the thread that makes the call, so the lines carry your MDC fields, such as a trace or correlation id, like any other log line from that thread *(checked under Spring Boot 3.5 and 4.2, and with the SLF4J bridge)*. [`MdcLoggingTest`](https://github.com/httpkt/httpkt-spring-boot-demo/blob/main/src/test/kotlin/io/github/httpkt/demo/client/MdcLoggingTest.kt) in the [Spring Boot demo](https://github.com/httpkt/httpkt-spring-boot-demo) shows it as a runnable test.
 
 For low-level wire diagnostics from the JDK itself, pass `-Djdk.httpclient.HttpClient.log=requests,errors`.
 
