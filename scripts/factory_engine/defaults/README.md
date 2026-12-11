@@ -1,6 +1,10 @@
-# Default project documents
+# Default project settings and documents
 
-The engine's own versions of the documents a project keeps under `.ai-factory/`. A project that has none of its
+`factory.toml` holds the default providers, roles, pipelines, budget and factory settings. A project's
+`.ai-factory/factory.toml` is laid over it table by table and must add only `[quality]`, `[workspace]` and
+`[classification]`, which the engine cannot know.
+
+The Markdown files are the engine's own versions of the documents a project keeps under `.ai-factory/`. A project that has none of its
 own uses these. A project file with the same path, such as `.ai-factory/policies/security.md`, replaces the default
 of that one file and nothing else.
 

@@ -201,6 +201,7 @@ def safe_path(root, name):
 
 
 DOCUMENTS = ENGINE / "defaults"
+SETTINGS = DOCUMENTS / "factory.toml"
 POLICY_DOCUMENTS = ("PROJECT.md", "WORKFLOW.md", *(f"policies/{name}.md" for name in
                                                   ("architecture", "quality", "security", "cost")))
 
@@ -300,16 +301,34 @@ def unknown_section(local, kind, name, known):
             "Rename it or remove it.")
 
 
+def merged(base, override):
+    """override laid over base: a table is merged key by key, any other value replaces the default."""
+    result = dict(base)
+    for key, value in override.items():
+        both = isinstance(value, dict) and isinstance(result.get(key), dict)
+        result[key] = merged(result[key], value) if both else value
+    return result
+
+
 def load_config(path, *, include_local=True):
+    """The engine's default settings, the project's factory.toml over them, and the owner's factory.local.toml
+    over that. Only the project says what its checks, workspace and classification are."""
     with path.open("rb") as source:
-        cfg = tomllib.load(source)
-    require(cfg.get("schema_version") == 2, "Unsupported factory.toml schema")
-    require("tasks" not in cfg, "Remove [tasks] from factory.toml: tasks are registered in .ai-factory/local/tasks.")
-    cfg["tasks"] = {}
-    cfg["init"] = {}
-    shared = sorted(set(CONSENTS) & set(cfg.get("factory", {})))
+        project = tomllib.load(source)
+    require(project.get("schema_version") == 2, "Unsupported factory.toml schema")
+    require("tasks" not in project,
+            "Remove [tasks] from factory.toml: tasks are registered in .ai-factory/local/tasks.")
+    shared = sorted(set(CONSENTS) & set(project.get("factory", {})))
     require(not shared, f"Remove {', '.join(shared)} from {path.name}: consent to use a subscription is personal "
                         "and is given with ./factory setup in factory.local.toml.")
+    # [classification] has no default either; file_rules names it, with what to put in it, when it is missing.
+    missing = [name for name in ("quality", "workspace") if name not in project]
+    require(not missing, f"Add [{'], ['.join(missing)}] to {path.name}: the engine has no default for the "
+                         "project's checks or for the files a task may read and change.")
+    with SETTINGS.open("rb") as source:
+        cfg = merged(tomllib.load(source), project)
+    cfg["tasks"] = {}
+    cfg["init"] = {}
     if include_local:
         local_overrides(cfg, path.parent)
     budget = cfg["budget"]

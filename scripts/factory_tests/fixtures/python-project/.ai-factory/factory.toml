@@ -1,111 +1,11 @@
-# Shared Factory settings of a Python project tested with unittest. The engine's prompts, its policy code and
-# the unittest runner are not in this repository: they belong to the Factory checkout that runs the task.
 schema_version = 2
 project = "calc"
 default_pipeline = "fast"
-[budget]
-currency = "USD"
-additional_api_budget = 0
-allow_api_keys = false
-allow_paid_apis = false
-allow_overages = false
-allow_new_subscriptions = false
-[factory]
-parallel_reviews = true
-timeout_seconds = 1800
-heartbeat_seconds = 15
-max_correction_iterations = 2
-resume = "checkpoint"
-local_directory = ".ai-factory/local"
-require_human_approval = true
-interactive = true
-context_budget_bytes = 10240
-[factory.context_budgets]
-refine = 12288
-implement = 10240
-tests = 8192
-[providers.codex]
-executable = "codex"
-arguments = ["exec"]
-permissions = "read-only"
-authentication = "chatgpt"
-default_model = "gpt-6.2-sol"
-[providers.claude]
-executable = "claude"
-arguments = ["-p"]
-permissions = "read-only"
-authentication = "claude.ai"
-default_model = "claude-fable-5-2"
-requires_explicit_authorization = true
-[providers.gemini]
-executable = "agy"
-arguments = []
-permissions = "isolated-plan"
-authentication = "google-subscription"
-default_model = "gemini-4-carbon-medium"
-[roles.refiner]
-provider = "codex"
-model = "gpt-6.2-sol"
-effort = "high"
-instructions = "agents/refiner.md"
-[roles.test_writer]
-provider = "gemini"
-model = "gemini-4-hydrogen-medium"
-instructions = "agents/tester.md"
-[roles.documentation]
-provider = "gemini"
-model = "gemini-4-hydrogen-medium"
-instructions = "agents/developer.md"
-[roles.orchestrator]
-provider = "codex"
-model = "gpt-6.2-sol"
-effort = "high"
-instructions = "agents/orchestrator.md"
-[roles.planner]
-provider = "codex"
-model = "gpt-6.2-sol"
-effort = "high"
-instructions = "agents/orchestrator.md"
-[roles.developer]
-provider = "codex"
-model = "gpt-6.2-sol"
-effort = "medium"
-instructions = "agents/developer.md"
-[roles.architect]
-provider = "claude"
-model = "claude-fable-5-2"
-effort = "high"
-instructions = "agents/architect.md"
-[roles.security_reviewer]
-provider = "claude"
-model = "claude-fable-5-2"
-effort = "high"
-instructions = "agents/security-reviewer.md"
-[roles.tester]
-provider = "gemini"
-model = "gemini-4-carbon-medium"
-instructions = "agents/tester.md"
-[roles.code_reviewer]
-provider = "claude"
-model = "claude-fable-5-2"
-effort = "high"
-instructions = "agents/reviewer.md"
-[pipelines.standard]
-workflow = "tdd"
-independence = "provider"
-[pipelines.fast]
-workflow = "tdd"
-independence = "provider"
-plan = false
-[display]
-markdown = "auto"             # auto | glow | plain
-diff = "auto"                 # auto | delta | plain
-syntax_highlighting = "auto"  # auto | never
-theme = "auto"                # auto | light | dark
-width = "auto"                # auto | number of columns
-# RED runs the task's one regression test file, GREEN every test. Both use the project's own python3 and the
-# engine's unittest runner, which writes the JUnit XML the engine reads. -B and the build folders keep the
-# checks from leaving anything else behind.
+
+# Providers, roles, pipelines and the cost and approval settings are the engine's defaults
+# (scripts/factory_engine/defaults/factory.toml). This project says only what the engine cannot know:
+# its checks, the files a task may read and change, and which folders hold code, tests and documentation.
+
 [quality]
 diff = ["git", "diff", "--check"]
 build_directories = ["build", "__pycache__"]

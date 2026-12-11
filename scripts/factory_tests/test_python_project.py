@@ -1,8 +1,9 @@
 """One engine, another language: a Python project goes from a sentence to a local commit.
 
-The repository is the fixture in fixtures/python-project: settings, role instructions, policies, two functions
-and their unittest tests. It holds no Factory prompt file and no Factory code. The models are fake; every
-build and test process is real: Git, python3 and the engine's unittest runner. No model is called.
+The repository is the fixture in fixtures/python-project: two functions, their unittest tests, and a factory.toml
+that names only the project's checks, workspace and classification. Providers, roles, pipelines and every
+governance document are the engine's defaults. It holds no Factory prompt file and no Factory code. The models are
+fake; every build and test process is real: Git, python3 and the engine's unittest runner. No model is called.
 """
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
