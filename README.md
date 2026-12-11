@@ -28,6 +28,25 @@ class Orders(baseUrl: String) {
 
 For example, `Orders("https://api.shop.example").find("o-42")` sends a GET request to `/orders/o-42`. A successful JSON response such as `{"id":"o-42","status":"shipped"}` becomes an `Order`. A 404 returns `null`. To handle status codes yourself, keep the response from `get()` and inspect `statusCode()` before decoding the body.
 
+**In Spring Boot**, make the client a bean that reuses Boot's `ObjectMapper`, and inject it. httpkt needs no Spring dependency for this:
+
+```kotlin
+@Configuration
+class HttpClients {
+    @Bean
+    fun shopHttp(objectMapper: ObjectMapper): HttpKt =
+        HttpKt("https://api.shop.example", objectMapper = objectMapper)
+}
+
+@Service
+class Orders(private val http: HttpKt) {
+    fun find(id: String): Order? =
+        http.get("/orders/{id}", id).bodyAsOrNull<Order>()
+}
+```
+
+[httpkt-spring-boot-demo](https://github.com/httpkt/httpkt-spring-boot-demo) is a complete Spring Boot 3 project with configuration properties, error handling, logging and WireMock tests.
+
 **Jump to:** [Two styles](#two-styles-pick-one) · [Installation](#installation) · [The web shop with httpkt-dsl](#the-web-shop-with-httpkt-dsl) · [The web shop with httpkt-functions](#the-web-shop-with-httpkt-functions) · [Someone else's API](#calling-someone-elses-api) · [Authentication and Maskinporten](#authentication) · [Reference](#reference) · [Changelog](CHANGELOG.md)
 
 ---
