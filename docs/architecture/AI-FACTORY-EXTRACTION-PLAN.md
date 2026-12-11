@@ -184,6 +184,36 @@ suite and the wheel check on Python 3.11 and the newest, on Linux and macOS, onc
 repository. Not verified locally: Python 3.11 and 3.12 (this machine has 3.13 and 3.14) and Linux; `brew install`
 of the formula. Not now: APT, Docker, a server, a plugin system.
 
+## Verification, 2026-12-11
+
+Every result belongs to the commit named, tested in a clean clone of it. Fake providers throughout; no model call.
+
+| Phase | Commit | Suite, parallel | Suite, as CI runs it | Other evidence |
+| --- | --- | --- | --- | --- |
+| 2 | `a853869` | 642 passed, 95 s | 642 passed, 452 s | terminal smoke check on a fresh clone of `httpkt-spring-boot-demo` |
+| 3 | `8c50931` | 635 passed | 635 passed, 416 s; httpkt's own 8 passed | 635 passed, none skipped, in a folder of 124 files: engine, tests and fixtures, no Git, no httpkt |
+| 4 | `34df9a1` | 640 passed | 640 passed, 391 s; httpkt's own 8 passed | 640 passed in a copy of `verrun/` alone; 640 passed on Python 3.14; wheel and sdist built and installed, see below |
+
+The suite of phase 3 is smaller than that of phase 2 because seven consumer-cache tests moved to `scripts/httpkt_tests`.
+An earlier run on `b16acb9` was stopped by hand: init tests waited for an answer to the new proposal question. The
+answers were added and the commit became `a853869`. A first CI-style run of `34df9a1` showed three failures in
+Ctrl-C tests; it had been started as a shell background job, which ignores SIGINT. Rerun normally: passed.
+
+Installed package, from the wheel of `34df9a1` in a clean virtual environment, run from outside the source tree
+with `PATH` holding only that environment, a fake `codex` and the system tools:
+
+- The 60 files of the installed package are byte-identical to `verrun/src/verrun`: 22 modules, 23 prompts, 15
+  default documents and settings. The first build lacked `prompts/init/documents.txt`; the package data was
+  corrected and CI now compares the two file lists.
+- `verrun --version`, `--help`, `init` (proposal accepted at a terminal), `setup`, `doctor`, `models`, `status`.
+- A whole task in an external Python repository on the settings init wrote: refine, tests, implement, final
+  review; RED 3 tests with 1 expected failure, GREEN 3 passed, both through the packaged unittest runner; local
+  commit on `verrun/F001` with the owner's `HEAD` untouched; then `verrun status` and `verrun diff F001`.
+- Engine identity `63c8831f7af6` and the task's policy hash are equal for the installed package, the source
+  checkout and an installation from the sdist on Python 3.14.
+- Fresh clone of `httpkt-spring-boot-demo`: `init` proposes Maven on JDK 21 and writes it after a yes; `doctor`
+  finds `mvn` and Java 21; `models` and `status` run. No whole task was run there: it needs a real Maven build.
+
 ## Order and size
 
 | Phase | Depends on | Size | Risk |
