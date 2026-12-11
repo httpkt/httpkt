@@ -37,7 +37,10 @@ prompts, default settings, approval rules and the test runner intact, and the sa
 The engine is about 8 300 lines of standard-library Python with no third-party dependency. The four mentions of
 httpkt left in engine code are comments or names, not behaviour.
 
-## Decisions the owner must make first
+## Decisions the owner must make
+
+Phases 1 to 3 need none of them. The name must be settled before phase 4; timing, home, history and what httpkt
+keeps before phase 5.
 
 1. **Name.** `factory` is too generic for PATH, PyPI and Homebrew. The command, package and repository need one
    distinctive name. It is hard to change after the first release.
@@ -69,14 +72,17 @@ shows no hint that cannot be run as printed.
 Build commands must come from configuration the project owner approved, never from a guess the engine executes.
 So `init` may propose, and a person must accept:
 
-- Detect a known shape (Maven, Python `unittest` or `pytest` with JUnit XML). Show the proposed `[quality]`,
+- Detect a known shape: Maven or Python `unittest`, the two that are verified end to end. Other shapes, `pytest`
+  included, wait until after the extraction. Show the proposed `[quality]`,
   `[workspace]` and `[classification]` and the evidence for each line.
 - Write the file only after a yes at the terminal. Without a terminal, print the proposal and write the reading-only
   file as today.
 - Unknown shape: keep today's behaviour and point to the example.
 
 Done when: a new Python repository goes from `init` to a completed task with fake models in a test, and a declined
-proposal leaves the reading-only file.
+proposal leaves the reading-only file. Smoke check on a real, foreign Maven repository, `httpkt-spring-boot-demo`:
+`init`, the accepted proposal and `doctor`, without a model call. A whole task there with real models needs the
+owner's authorization.
 
 ### Phase 3: the suite stands without httpkt (the largest phase)
 
@@ -93,16 +99,24 @@ Done when: the suite is green in a folder that contains only the engine, its tes
 
 - Package layout with the engine, `prompts/`, `defaults/` and `unittest_junit.py` as package data; one console
   script entry. Resources are located from the package (`Path(__file__)`), which already holds for `core.ENGINE`.
+- `factory.py` moves into the package. Today `factory.py` (`ROOT = parents[1]`) and `metrics.engine_identity()`
+  (which hashes the engine's `*.py` and `factory.py` in the folder above) assume it lies beside the package. The
+  identity stays a hash of the package's own files, not a version number: it must change when the code does.
+- The layout is final here, before the move, so the history moved in phase 5 already has it.
 - `pyproject.toml`, standard library only, Python 3.11+.
 - Tests: build a wheel, install it into a clean virtual environment, run `doctor`, `init` and one whole fake-model
   task from the installed command in a repository outside the source tree; assert the policy hash equals the one
   from the source checkout for the same project.
 - `{engine_unittest_junit}` must resolve to a real file on disk in an installed package (no zip install).
 
-Done when: `pipx install <path-to-wheel>` gives a working command with the source tree deleted.
+Done when: `pipx install <path-to-wheel>` gives a working command with the source tree deleted, and the smoke check
+of phase 2 passes with the installed command.
 
 ### Phase 5: move
 
+- Moves: the engine package, its tests and fixtures, the self-hosting profile, the Factory guide and the
+  architecture documents. Stays in httpkt: its own `factory.toml`, `PROJECT.md`, `WORKFLOW.md`, `policies/`,
+  `agents/`, `BACKLOG.md` and `runs/pilot/`.
 - Create the repository; move with history; httpkt removes the engine in the same week and documents the installed
   tool in its `.ai-factory/README.md` (short: what httpkt configures).
 - Versioning starts at `0.1.0` and is the tool's own. httpkt stops saying Factory follows the library's version.
