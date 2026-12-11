@@ -1,5 +1,7 @@
 # Factory implementation and evidence
 
+> Historical document. For the current Factory, read [AI-FACTORY-ARCHITECTURE.md](../architecture/AI-FACTORY-ARCHITECTURE.md) and [.ai-factory/README.md](../../.ai-factory/README.md).
+
 The AI Software Factory is introduced as a preview with httpkt 1.1.2. This report states what was built, what was verified and how, and what is not verified yet. Task state, approval records and candidates stay local and are not part of the repository.
 
 ## What was built

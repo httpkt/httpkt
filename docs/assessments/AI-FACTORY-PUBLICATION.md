@@ -1,5 +1,7 @@
 # Publication: what is public and what stays local
 
+> Historical document. For the current Factory, read [AI-FACTORY-ARCHITECTURE.md](../architecture/AI-FACTORY-ARCHITECTURE.md) and [.ai-factory/README.md](../../.ai-factory/README.md).
+
 ## Strategy
 
 The factory lives in the same repository as the library and follows its version. It is introduced as **AI Software Factory Preview in httpkt 1.1.2**. There is no separate factory version, no separate Git tag and no separate release. It is a development tool: it is not a Maven module, adds no dependency to either library module, and nothing from it is packaged into the published jars. Maven Central receives the two library artifacts only.
