@@ -10,6 +10,7 @@ from tempfile import TemporaryFile
 from threading import Event, Lock
 import time
 
+from .cli import cli
 from .core import Blocked, FactoryError, require
 
 
@@ -71,7 +72,7 @@ class SignInRequired(Blocked):
     """The provider's CLI is not signed in. Only ./factory setup offers its official sign-in."""
 
     def __init__(self, provider):
-        super().__init__(f"{NAMES.get(provider, provider)} sign-in required. Run ./factory setup to sign in. "
+        super().__init__(f"{NAMES.get(provider, provider)} sign-in required. Run {cli()} setup to sign in. "
                          "No model call was started.")
         self.provider = provider
 
@@ -475,10 +476,10 @@ def executable_for(provider):
 
 
 SUBSCRIPTION_MISSING = ("Factory setup required: this project has no saved confirmation that your subscriptions may be "
-                        "used with paid overages and additional API spending disabled. Run ./factory setup, or add "
+                        f"used with paid overages and additional API spending disabled. Run {cli()} setup, or add "
                         "--subscription-only to this one command.")
 CLAUDE_MISSING = ("Factory setup required: Claude is configured for this task, but this project has no saved "
-                  "authorization to use your Claude subscription. Run ./factory setup, or add --authorize-claude "
+                  f"authorization to use your Claude subscription. Run {cli()} setup, or add --authorize-claude "
                   "to this one command.")
 
 

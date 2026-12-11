@@ -14,13 +14,14 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import tempfile
 import tomllib
 
 from . import prompts
-from .core import FactoryError, Blocked, atomic_write, init_choice, load_config, require, safe_path, write_json
+from .cli import LOCAL, cli, started_as
+from .core import (SETTINGS, FactoryError, Blocked, atomic_write, init_choice, load_config, require, safe_path,
+                   write_json)
 from .display import Display
 from .onboarding import (CONSENTS, LOCAL_FILE, capabilities, check_sign_in, offer_sign_in, override_lines,
                          starter_text, untouched, with_setting)
@@ -89,8 +90,7 @@ def target_root(cwd, engine=ENGINE):
 def command(root, engine=ENGINE, cwd=None):
     """How the owner starts Factory from where they stand: ./factory at the top of Factory's own checkout,
     its full path anywhere else, a subfolder or another worktree included, so a Next line runs as shown."""
-    here = Path.cwd() if cwd is None else Path(cwd)
-    return "./factory" if here.resolve() == engine.resolve() else shlex.quote(str(engine / "factory"))
+    return cli() if cwd is None and cli() != LOCAL else started_as(LOCAL, engine, cwd)
 
 
 # ---------------------------------------------------------------- configuration
@@ -152,6 +152,22 @@ def load_context(root, engine=ENGINE, *, include_local=True):
     cfg["init"] = init_choice(cfg, overrides.get("init", {}))
     cfg["display"] = dict(overrides.get("display", {}))
     return cfg
+
+
+def context_report(root, engine=ENGINE):
+    """Settings for the commands that only read, doctor and models, in a context-only repository: the owner's
+    providers and consents, the engine's default roles and pipelines, and no build checks, since the project has
+    not said what they are."""
+    with SETTINGS.open("rb") as source:
+        defaults = tomllib.load(source)
+    cfg = load_context(root, engine)
+    return {**cfg, "roles": defaults["roles"], "pipelines": defaults["pipelines"],
+            "providers": {name: {**defaults["providers"][name], **spec} for name, spec in cfg["providers"].items()},
+            "quality": {"java_versions": [], "checks": [], "red": {"argv": ["/not-configured"]}}}
+
+
+NO_CHECKS = ("To run tasks here, replace .ai-factory/factory.toml with one that has [quality], [workspace] and "
+             "[classification], as the Python example in Factory's .ai-factory/README.md shows.")
 
 
 def load_project(root, engine=ENGINE):

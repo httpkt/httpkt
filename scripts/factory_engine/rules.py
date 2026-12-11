@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 
+from .cli import cli
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, identity, json_sha, now, profile, project_document, require,
                    safe_path, sha)
 from .intake import validate_scope
@@ -290,7 +291,7 @@ class Rules:
         self.state.save()
         print(f"[FACTORY] BACKLOG · {note}", flush=True)
         if reason:
-            print(f"[FACTORY] {reason}\nA new refinement is required.\n\nNext:\n  ./factory refine {self.task['id']}",
+            print(f"[FACTORY] {reason}\nA new refinement is required.\n\nNext:\n  {cli()} refine {self.task['id']}",
                   flush=True)
 
     def apply(self, result, *, tests):

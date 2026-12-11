@@ -10,6 +10,7 @@ import re
 import subprocess
 
 from . import commit
+from .cli import cli
 from .core import Blocked, FactoryError, INTERRUPTED, State, identity
 from .display import effort_text
 from .providers import effort_of
@@ -201,7 +202,6 @@ def live_flags(flow, provider=None):
     return flags
 
 
-SETUP = "./factory setup"
 LIVE = {"refine", "plan", "review-plan", "run", "resume"}
 
 
@@ -215,7 +215,7 @@ def command(flow, verb, *extra, live=False):
     Other commands, refine included, have no --auto: a person decides on them.
     """
     more = getattr(flow, "auto_flags", None) if live and verb in AUTOMATIC else None
-    return " ".join(["./factory", verb, flow.task["id"], *extra, *(more() if more else [])])
+    return " ".join([cli(), verb, flow.task["id"], *extra, *(more() if more else [])])
 
 
 def stopped_reason(data, attention=None):
@@ -237,8 +237,8 @@ def next_step(flow, attention=None):
     """
     step = following(flow, attention)
     if live_flags(flow) and any(item.split()[1] in LIVE for item in step["commands"]):
-        step = {"text": step["text"] + " First give this project your consent: ./factory setup.",
-                "commands": [SETUP, *step["commands"]]}
+        step = {"text": step["text"] + f" First give this project your consent: {cli()} setup.",
+                "commands": [f"{cli()} setup", *step["commands"]]}
     return step
 
 
@@ -481,7 +481,7 @@ def task_list(root, cfg, local):
 
 def list_text(entries):
     if not entries:
-        return 'No tasks yet. Add one: ./factory new "What you want"'
+        return f'No tasks yet. Add one: {cli()} new "What you want"'
     table = [("ID", "STATUS", "PRI", "KIND", "TITLE")]
     table += [(e["id"], e["status"], e["priority"] or "-", e["kind"] or "-", e["title"]) for e in entries]
     widths = [max(len(row[i]) for row in table) for i in range(4)]

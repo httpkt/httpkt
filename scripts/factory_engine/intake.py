@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 
+from .cli import cli
 from .core import (atomic_write, build_output, enumerate_source, git_read, relative_path, require, safe_path, selected,
                    sha, write_json)
 from .providers import redact
@@ -183,7 +184,7 @@ def unplanned_refusal(cfg, task, detail):
     """Why a pipeline without a plan stage is refused for this task, and the command that goes on."""
     planned = planned_pipeline(cfg)
     onward = (f" Leave out --pipeline, or name one with a plan stage. The saved answer is judged again without "
-              f"a new model call: ./factory refine {task['id']} --pipeline {planned}") if planned else ""
+              f"a new model call: {cli()} refine {task['id']} --pipeline {planned}") if planned else ""
     return (f"Selected pipeline does not satisfy the task risk: {detail['pipeline']} has no plan stage and takes "
             f"low risk only, and {risk_source(task, detail)}.{onward}")
 

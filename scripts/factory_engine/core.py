@@ -11,6 +11,7 @@ import tempfile
 import tomllib
 from datetime import datetime, timezone
 
+from .cli import cli
 from .classification import file_rules
 
 
@@ -320,7 +321,7 @@ def load_config(path, *, include_local=True):
             "Remove [tasks] from factory.toml: tasks are registered in .ai-factory/local/tasks.")
     shared = sorted(set(CONSENTS) & set(project.get("factory", {})))
     require(not shared, f"Remove {', '.join(shared)} from {path.name}: consent to use a subscription is personal "
-                        "and is given with ./factory setup in factory.local.toml.")
+                        f"and is given with {cli()} setup in factory.local.toml.")
     # [classification] has no default either; file_rules names it, with what to put in it, when it is missing.
     missing = [name for name in ("quality", "workspace") if name not in project]
     require(not missing, f"Add [{'], ['.join(missing)}] to {path.name}: the engine has no default for the "

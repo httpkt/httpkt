@@ -26,8 +26,8 @@ prompts, default settings, approval rules and the test runner intact, and the sa
 | Checks are configuration (`[quality]`), Maven and Python `unittest` | done | httpkt and the Python fixture run whole tasks in tests |
 | Engine-owned prompts, default documents, default settings | done | `scripts/factory_engine/prompts/`, `defaults/` |
 | Engine and target repository are separate | done | a stable engine runs on a candidate of itself (dry runs) |
-| `factory` through a link on PATH; commands refuse outside Git | on `fix/factory-first-use`, not on master | test in `test_init.py` |
-| Hints say `./factory` everywhere | open | 57 literal `./factory` in `factory.py` and the engine |
+| `factory` through a link on PATH; commands refuse outside Git | done | tests in `test_init.py` |
+| Hints name the command as it was started; `doctor` and `models` work after `init` | done (phase 1) | `factory_engine/cli.py`, tests in `test_init.py` |
 | `init` writes a runnable `factory.toml` | open | it writes a reading-only file (`build_verification = "unsupported"`) |
 | Test suite independent of httpkt | open, larger than it looks | 14 of 20 test files read httpkt's own `.ai-factory` or name its modules |
 | Layout assumptions in code | open | `factory.py`: `ROOT = parents[1]`; `initialize.py`: `ENGINE = parents[2]` and reads `<engine>/.ai-factory/factory.toml` for provider interfaces |
@@ -57,7 +57,7 @@ keeps before phase 5.
 Each phase ends on `master` green, in httpkt, before the next starts. Phases 1 to 4 happen in the httpkt repository
 so that every step is verified by the existing suite and CI. Only phase 5 moves anything.
 
-### Phase 1: first use without knowing the layout (small)
+### Phase 1: first use without knowing the layout (done)
 
 - One function gives the command name for every hint: `./factory` in Factory's own checkout, the name it was started
   as otherwise. Replace the 57 literals. `--help` uses the same name.

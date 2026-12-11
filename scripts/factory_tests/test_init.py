@@ -117,9 +117,9 @@ class TargetRepositoryTest(Repositories):
         code, out, err = self.factory(repo, "status")
         self.assertEqual(code, 1)
         self.assertIn("cannot run status in this repository yet", err)
-        self.assertIn("To run tasks, replace that file with one that has [quality], [workspace] and [classification]",
-                      err)
-        self.assertIn(f"{FACTORY} init and {FACTORY} setup", err)
+        self.assertIn("To run tasks here, replace .ai-factory/factory.toml with one that has [quality], [workspace] "
+                      "and [classification]", err)
+        self.assertIn(f"{FACTORY} init, {FACTORY} setup, {FACTORY} doctor and {FACTORY} models", err)
         self.assertNotIn("factory new", out + err)
 
     def test_a_repository_without_factory_settings_starts_with_init(self):
@@ -140,7 +140,44 @@ class TargetRepositoryTest(Repositories):
                 done = subprocess.run(["factory", "init"], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True,
                                       text=True, timeout=120, env={**self.env, "PATH": f"{folder}:{self.env['PATH']}"})
                 self.assertIn(f"Factory init · {repo}", done.stdout, done.stdout + done.stderr)
+                self.assertIn("then: factory init", done.stdout, "the next command is the name on PATH")
+                self.assertNotIn(str(FACTORY), done.stdout + done.stderr)
+                self.assertNotIn("./factory", done.stdout + done.stderr, "which does not exist in this repository")
         self.assertEqual(calls(self.bin), [])
+
+    def test_every_hint_names_the_command_as_it_was_started(self):
+        repo = python_repository(self.folder / "calc", readme="# calc\n", agents="# Agents\n")
+        (self.bin / "factory").symlink_to(FACTORY)
+        on_path = lambda *argv, cwd=repo: subprocess.run(["factory", *argv], cwd=cwd, env=self.env, text=True,
+                                                         stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        self.assertIn("usage: factory COMMAND", on_path("--help").stdout)
+        self.assertIn("Start with: factory init", on_path("status").stderr)
+        on_path("init")
+        for argv in (("doctor",), ("models",), ("status",), ("setup",)):
+            with self.subTest(argv=argv):
+                done = on_path(*argv)
+                self.assertNotIn("./factory", done.stdout + done.stderr)
+                self.assertNotIn(str(FACTORY), done.stdout + done.stderr)
+        code, out, err = self.factory(ROOT, "--help")
+        self.assertIn("usage: ./factory COMMAND", out, "at the top of Factory's own checkout")
+
+    def test_doctor_and_models_read_a_repository_init_prepared_and_say_what_tasks_need(self):
+        repo = python_repository(self.folder / "calc", readme="# calc\n", agents="# Agents\n")
+        self.factory(repo, "init")
+        code, out, err = self.factory(repo, "doctor")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(f"Factory check · {repo}", out)
+        self.assertIn("codex    0.200.0 · ", out)
+        self.assertIn(f"{FACTORY} setup saves it", out, "started by full path: the full path")
+        self.assertNotIn("./factory", out + err)
+        self.assertIn("none configured: this project's factory.toml does not say how to build and test it", out)
+        self.assertIn("replace .ai-factory/factory.toml with one that has [quality], [workspace] and [classification]", out)
+        self.assertNotIn(" new ", out, "no task is offered")
+        code, out, err = self.factory(repo, "models")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("developer", out)
+        self.assertIn("These are the engine's defaults.", out)
+        self.assertEqual(calls(self.bin, "model"), [])
 
     def test_init_outside_a_git_repository_is_refused(self):
         plain = self.folder / "plain"

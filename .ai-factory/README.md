@@ -27,7 +27,7 @@ cd ~/git/my-project
 factory init
 ```
 
-Every command works on the Git repository you stand in, a linked worktree included, and refuses to run outside one. In another repository, init writes a `.ai-factory/factory.toml` for reading, drafting documents and setup only. Before Factory can run a task there, that file must say how to build and test the project: `[quality]`, `[workspace]` and `[classification]`, about 25 lines. The [Python example](#the-build-checks-are-configuration) is a complete one to copy; everything else has defaults.
+Every command works on the Git repository you stand in, a linked worktree included, and refuses to run outside one. Hints and Next lines show the command as you started it: `factory` through a link on PATH, the full path otherwise, `./factory` only at the top of Factory's own checkout. In another repository, init writes a `.ai-factory/factory.toml` for reading, drafting documents and setup only; `doctor` and `models` work there too and say what tasks still need. Before Factory can run a task there, that file must say how to build and test the project: `[quality]`, `[workspace]` and `[classification]`, about 25 lines. The [Python example](#the-build-checks-are-configuration) is a complete one to copy; everything else has defaults.
 
 Start with a small change whose outcome you can describe in one sentence. This example starts an automatic run and can use your model subscription.
 

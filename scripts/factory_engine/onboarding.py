@@ -13,6 +13,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+from .cli import cli
 from .core import (STAGE_ROLES, Blocked, FactoryError, assigned_role, atomic_write, cross_provider,
                    independent_reviewers, load_config, profile, require, safe_path)
 from .display import PURPOSE, TOOLS, VIEWERS, find_tool, install_hint, settings
@@ -224,14 +225,14 @@ def next_steps(found):
     states = {found["providers"][name].get("sign_in", {}).get("state") for name in found.get("used", [])}
     gemini = found["providers"].get("gemini", {}).get("sign_in", {}).get("state")
     if not healthy(found) or any(problem.startswith("java") for problem in setup_problems(found)):
-        return ["Install what is marked MISSING, then: ./factory doctor --auth"]
+        return [f"Install what is marked MISSING, then: {cli()} doctor --auth"]
     if UNVERIFIED in states:
-        return ["./factory doctor --auth"]
+        return [f"{cli()} doctor --auth"]
     if "gemini" in found.get("used", []) and gemini in {SIGN_IN_REQUIRED, INVALID_MODE}:
-        return ["agy", "./factory setup"]
+        return ["agy", f"{cli()} setup"]
     if setup_problems(found) or not found["subscription_confirmed"]:
-        return ["./factory setup"]
-    return ['./factory new "Describe your change" --auto']
+        return [f"{cli()} setup"]
+    return [f'{cli()} new "Describe your change" --auto']
 
 
 def doctor_text(root, found, next_step=True):
@@ -248,8 +249,10 @@ def doctor_text(root, found, next_step=True):
                           item.get("detail", "")) + sign_in_text(item))
     working = [name for name, item in found["providers"].items() if item["ok"]]
     if working and len(working) < len(found["providers"]):
-        lines.append("  Not every provider is installed. `./factory setup` moves their roles to one you have.")
+        lines.append(f"  Not every provider is installed. `{cli()} setup` moves their roles to one you have.")
     lines += ["", "Build checks (needed for RED and GREEN)"]
+    if not found["build"]["java"] and len(found["build"]) == 1:
+        lines.append("  none configured: this project's factory.toml does not say how to build and test it")
     lines += [line(name, path, INSTALL.get(name, f"install {name}; a configured check starts it"))
               for name, path in found["build"].items() if name != "java"]
     lines += [line(f"java {version}", detail, "install this JDK; a candidate cannot complete without it")
@@ -261,16 +264,16 @@ def doctor_text(root, found, next_step=True):
         lines.append(f"  Install: {found['install_hint']}")
     lines += ["", "Project authorization",
               "  Subscription use confirmed: " + ("yes" if found["subscription_confirmed"]
-                                                    else "no · ./factory setup saves it for this project"),
+                                                    else f"no · {cli()} setup saves it for this project"),
               "  Claude authorized for this project: " + ("yes" if found["claude_authorized"]
-                                                            else "no · ./factory setup saves it, if Claude runs a role"),
+                                                            else f"no · {cli()} setup saves it, if Claude runs a role"),
               "  A sign-in is not a consent, and a consent is not an approval.",
               "", "Configuration",
               f"  Personal settings: {LOCAL_FILE} " + ("(present)" if found["local_configuration"]
-                                                        else "(none yet · ./factory setup creates it)")]
+                                                        else f"(none yet · {cli()} setup creates it)")]
     lines += [f"  Display setting ignored: {problem}" for problem in found["display_problems"]]
     lines += [f"  Pipelines, the steps a task goes through: {', '.join(found['pipelines'])}",
-              "  Models, who runs each role (provider, model, effort), the same in every pipeline: ./factory models"]
+              f"  Models, who runs each role (provider, model, effort), the same in every pipeline: {cli()} models"]
     lines.append("  Credential variables kept away from agents: "
                  + (", ".join(found["credential_names_excluded"]) or "none detected"))
     if found.get("auth_checked"):
@@ -280,7 +283,7 @@ def doctor_text(root, found, next_step=True):
     else:
         lines += ["", "Ready." if healthy(found) else "Not ready: install what is marked MISSING under "
                   + " and ".join(missing_sections(found)) + ".",
-                  "Sign-ins were not checked: ./factory doctor --auth asks each configured CLI."]
+                  f"Sign-ins were not checked: {cli()} doctor --auth asks each configured CLI."]
     return "\n".join([*lines, *(["", "Next", *("  " + line for line in next_steps(found))] if next_step else [])])
 
 
@@ -288,7 +291,7 @@ def sign_in_text(item):
     if not item["ok"]:
         return ""
     if "sign_in" not in item:
-        return " · sign-in not checked (./factory doctor --auth)"
+        return f" · sign-in not checked ({cli()} doctor --auth)"
     return f" · {item['sign_in']['state']} ({item['sign_in']['detail']})"
 
 
@@ -341,7 +344,7 @@ def models_text(cfg, names):
               "[FACTORY] Pipelines · the steps a task goes through. Chosen per task, never changes a model or its effort."]
     width = max(len(name) for name in names)
     lines += [f"  {name.ljust(width)}  {pipeline_steps(cfg['pipelines'][name])}" for name in names]
-    lines.append("  Choose one: the refinement recommends per task, and ./factory refine ID --pipeline "
+    lines.append(f"  Choose one: the refinement recommends per task, and {cli()} refine ID --pipeline "
                  + "|".join(sorted(cfg["pipelines"])) + " decides.")
     return lines
 
@@ -470,9 +473,9 @@ def with_setting(text, section, key, value):
 def configure(root, cfg, words, out=print):
     """Show the personal settings, or change one: ./factory config diff-viewer intellij."""
     local = root / LOCAL_FILE
-    usage = ["  ./factory config diff-viewer " + "|".join(name for name in VIEWERS if name != "custom"),
-             "  ./factory config diff-viewer custom <command> [{before} {after}]"]
-    follow = "  ./factory config worktree on|off"
+    usage = [f"  {cli()} config diff-viewer " + "|".join(name for name in VIEWERS if name != "custom"),
+             f"  {cli()} config diff-viewer custom <command> [{{before}} {{after}}]"]
+    follow = f"  {cli()} config worktree on|off"
     current = local.read_text() if local.is_file() else "\n".join(LOCAL_HEADER) + "\n"
     if not words:
         display, _ = settings(cfg.get("display"))
@@ -485,12 +488,12 @@ def configure(root, cfg, words, out=print):
             if display["worktree"] == "on" else "a candidate is shown only when you ask for it"))
         pipelines = sorted(cfg["pipelines"])
         out(f"  pipelines    {', '.join(pipelines)} · the steps a task goes through, chosen per task")
-        out("  models       provider, model and effort per role, the same in every pipeline · ./factory models")
+        out(f"  models       provider, model and effort per role, the same in every pipeline · {cli()} models")
         out("\n".join(["", "Change where you review a candidate before the final approval:", *usage,
                        "Without {before} and {after}, a custom command gets the two folders as its last arguments.",
                        "", "Follow a task as local changes in your IDE while the factory works:", follow,
                        "", "Change who runs a role: edit [roles.NAME] (provider, model, effort) in " + LOCAL_FILE + ".",
-                       "Choose a pipeline for a task: ./factory refine ID --pipeline " + "|".join(pipelines)]))
+                       f"Choose a pipeline for a task: {cli()} refine ID --pipeline " + "|".join(pipelines)]))
         return 0
     setting, choice, command = words[0], (words[1] if len(words) > 1 else None), list(words[2:])
     before = local.read_text() if local.is_file() else None
@@ -499,7 +502,7 @@ def configure(root, cfg, words, out=print):
         out(f"IDE worktree: {choice}. Saved in {LOCAL_FILE}; no task or approval is affected."
             + ("\nFrom the next run, each task's candidate is also written to a Git worktree beside this "
                "repository. Existing worktrees stay until you remove them." if choice == "on" else
-               "\nExisting worktrees stay until you remove them with ./factory worktree ID --remove."))
+               f"\nExisting worktrees stay until you remove them with {cli()} worktree ID --remove."))
         return 0
     if setting != "diff-viewer" or choice not in VIEWERS or bool(command) != (choice == "custom"):
         out("\n".join(["Nothing was changed. Use one of:", *usage, follow]))
@@ -512,7 +515,7 @@ def configure(root, cfg, words, out=print):
     return 0
 
 
-def offer_sign_in(root, found, yes, run, out, then="./factory setup"):
+def offer_sign_in(root, found, yes, run, out, then=None):
     """For each CLI a role uses that is not signed in: its official sign-in, after an explicit yes.
 
     The CLI opens the browser and keeps its own tokens; the factory only asks its status again afterwards.
@@ -524,7 +527,7 @@ def offer_sign_in(root, found, yes, run, out, then="./factory setup"):
         login = ADAPTERS[name].login
         if login is None:
             out(f"{NAMES[name]}: run `agy` in a terminal and sign in with Google OAuth, using your personal Google "
-                f"account. Then run {then} again.")
+                f"account. Then run {then or cli() + ' setup'} again.")
         elif yes(f"Sign in to {NAMES[name]} using your browser?"):
             try:  # the terminal stays the owner's; only the environment is narrowed to what a sign-in needs
                 done = run([item["path"], *login], env=sign_in_environment())
@@ -548,7 +551,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
     try:
         offer_sign_in(root, found, yes, run, out)
     except KeyboardInterrupt:
-        out("\nSign-in interrupted. Nothing was saved. Run ./factory setup again when you are ready.")
+        out(f"\nSign-in interrupted. Nothing was saved. Run {cli()} setup again when you are ready.")
         return 130
     working = [name for name, item in found["providers"].items() if item["ok"]]
     local = root / LOCAL_FILE
@@ -573,11 +576,11 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         else:
             out("Consents unchanged. Nothing was written.")
     elif existing is not None and not starter:
-        out(f"Personal settings: {LOCAL_FILE} exists. Run ./factory setup in a terminal to change its consents.")
+        out(f"Personal settings: {LOCAL_FILE} exists. Run {cli()} setup in a terminal to change its consents.")
     elif not working:
         out("Install and sign in to at least one of the official CLIs (codex, claude, agy), then run setup again.")
     elif ask is None:
-        out(f"No personal settings yet. Run ./factory setup in a terminal to "
+        out(f"No personal settings yet. Run {cli()} setup in a terminal to "
             + (f"fill in the {LOCAL_FILE} init created." if starter else f"create {LOCAL_FILE}."))
     else:
         out("The project's roles: " + "; ".join(
@@ -624,9 +627,9 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         if answer in names and answer != "terminal":
             configure(root, cfg, ["diff-viewer", answer], out)
         elif answer and answer != "terminal":
-            out("Kept the terminal. Change it later with ./factory config diff-viewer, which also takes your own command.")
+            out(f"Kept the terminal. Change it later with {cli()} config diff-viewer, which also takes your own command.")
         else:  # Enter is an answer too, and the owner sees that it was taken
-            out("Reviewing in the terminal. Change it later with ./factory config diff-viewer.")
+            out(f"Reviewing in the terminal. Change it later with {cli()} config diff-viewer.")
     saved = load_config(root / ".ai-factory/factory.toml")  # what setup saved, not what it started with
     found.update(subscription_confirmed=saved["factory"].get("subscription_confirmed", False),
                  claude_authorized=saved["factory"].get("claude_authorized", False), used=used_providers(saved))

@@ -10,5 +10,7 @@ while [ -L "$self" ]; do  # a link on PATH: find the checkout the link points in
     *) self=$(dirname -- "$self")/$target ;;
   esac
 done
+FACTORY_STARTED_AS=$0
+export FACTORY_STARTED_AS
 root=$(CDPATH='' cd -- "$(dirname -- "$self")" && pwd)
 exec "$root/scripts/factory" "$@"

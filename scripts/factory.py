@@ -20,6 +20,7 @@ import termios
 import tomllib
 
 from factory_engine import commit, initialize, views, worktree
+from factory_engine.cli import cli, started_as, use
 from factory_engine.core import (Blocked, FactoryError, INTERRUPTED, State, atomic_write, load_config, require,
                                  safe_path)
 from factory_engine.display import Display, VIEWERS
@@ -232,7 +233,7 @@ def ask_for_more(flow):
 
 def setup_required(reason, then):
     """No model call starts without the project's consent: which one is missing, and the two commands that go on."""
-    print("\n".join(["", "[FACTORY] Factory setup required", "", reason, "", "Run:", "  ./factory setup", "",
+    print("\n".join(["", "[FACTORY] Factory setup required", "", reason, "", "Run:", f"  {cli()} setup", "",
                      "Then:", f"  {then}", "", "No model call was started."]), flush=True)
 
 
@@ -265,7 +266,7 @@ def sign_in_required(flow, provider):
     print("\n".join(["", "[FACTORY] Authentication required", "", f"  Provider   {NAMES.get(provider, provider)}",
                      f"  Task       {flow.task['id']}", f"  Stage      {step_name(flow)}", "",
                      "The task, its approvals, the candidate and earlier build results are saved. Nothing "
-                     "switches to paid usage or to another provider.", "", "Run:", "  ./factory setup", "",
+                     "switches to paid usage or to another provider.", "", "Run:", f"  {cli()} setup", "",
                      "Continue:", f"  {views.command(flow, 'resume', live=True)}"]), flush=True)
 
 
@@ -293,7 +294,7 @@ def claude_unauthorized(flow, calls):
 
 def claude_note(roles, also="also "):
     return (f"Claude is the model for {', '.join(roles)}. Your yes {also}authorizes this Claude account for "
-            "this command. Nothing is saved: ./factory setup saves it for this project.")
+            f"this command. Nothing is saved: {cli()} setup saves it for this project.")
 
 
 def authorize_claude(flow, roles):
@@ -608,9 +609,9 @@ def describe(flow, *, attention=None, verbose=False, full=False, gap=True):
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog="./factory", usage="./factory COMMAND [options]", description=HELP,
+    parser = argparse.ArgumentParser(prog=cli(), usage=f"{cli()} COMMAND [options]", description=HELP,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND", prog="./factory",
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND", prog=cli(),
                                      help=argparse.SUPPRESS)
     technical = "also show hashes, paths and timings"
     machine = "print one JSON document instead of text"
@@ -635,7 +636,7 @@ def build_parser():
     models.add_argument("--pipeline")
     models.add_argument("--catalog", action="store_true", help="official non-inference catalog/auth probes")
     for name in ("new", "intake"):
-        sub = commands.add_parser(name, usage='./factory new [KIND] "DESCRIPTION" [options]' if name == "new" else None)
+        sub = commands.add_parser(name, usage=f'{cli()} new [KIND] "DESCRIPTION" [options]' if name == "new" else None)
         if name == "new":
             sub.add_argument("words", nargs="+", metavar='[KIND] "DESCRIPTION"',
                              help=f"what you want, in quotes; KIND is feature unless you name one of: "
@@ -670,10 +671,10 @@ def build_parser():
             sub.add_argument("--side-by-side", action="store_true", help="two columns; needs delta")
             sub.add_argument("--stat", action="store_true", help="only the changed files and line counts")
             sub.add_argument("--open", action="store_true",
-                             help="show the changes in your preferred diff viewer (./factory config)")
+                             help=f"show the changes in your preferred diff viewer ({cli()} config)")
             sub.add_argument("--viewer", choices=sorted(VIEWERS), help="use this viewer for this one command")
         if name == "worktree":
-            sub.add_argument("--open", action="store_true", help="open the worktree in your editor (./factory config)")
+            sub.add_argument("--open", action="store_true", help=f"open the worktree in your editor ({cli()} config)")
             sub.add_argument("--remove", action="store_true",
                              help="remove the worktree, unless it holds changes the factory did not write")
         if name == "commit":
@@ -708,7 +709,7 @@ def build_parser():
 
 def new_request(words):
     """The kind and the sentence of `new`: `new "sentence"` is a feature, `new bug "sentence"` names the kind."""
-    usage = ('Use: ./factory new "what you want", or ./factory new KIND "what you want" with KIND one of '
+    usage = (f'Use: {cli()} new "what you want", or {cli()} new KIND "what you want" with KIND one of '
              + ", ".join(sorted(KINDS)))
     require(len(words) <= 2 and (len(words) == 1 or words[0] in KINDS), usage)
     require(words[-1].strip() and not (len(words) == 1 and words[0] in KINDS), usage)
@@ -831,7 +832,7 @@ def worktree_command(flow, screen, args):
         print(f"Opened it in {VIEWERS[viewer]}." if screen.open_project(viewer, shown["path"])
               else f"Could not start {VIEWERS[viewer]}. Open the folder yourself.")
     elif args.open:
-        print("Open the folder in your editor, or choose one with ./factory config diff-viewer intellij|vscode.")
+        print(f"Open the folder in your editor, or choose one with {cli()} config diff-viewer intellij|vscode.")
     print(f"Remove it with {views.command(flow, 'worktree', '--remove')}")
     return 0
 
@@ -917,7 +918,7 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
         return 0
     args = build_parser().parse_args(argv)
     direct = typed is None
-    typed = typed or shlex.join(["./factory", *argv])
+    typed = typed or shlex.join([cli(), *argv])
     if args.command == "new":
         args.kind, args.description = new_request(args.words)
     wants_auto = getattr(args, "auto", False)
@@ -948,11 +949,18 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
         if args.command == "setup":
             return initialize.context_setup(root, ROOT, ask=input if interactive else None)
         cmd = initialize.command(root, ROOT)
+        if args.command == "doctor":  # reads the machine: what is installed counts before the project has checks
+            found = survey(root, initialize.context_report(root, ROOT), auth=args.auth)
+            emit(found) if args.json else print("\n".join([doctor_text(root, found, next_step=False), "", "Next",
+                                                            "  " + initialize.NO_CHECKS + f" Then: {cmd} doctor"]))
+            return 1
+        if args.command == "models":
+            code = show_models(root, initialize.context_report(root, ROOT), args)
+            print("\nThese are the engine's defaults. " + initialize.NO_CHECKS)
+            return code
         raise Blocked(f"Factory cannot run {args.command} in this repository yet: .ai-factory/factory.toml does not "
-                      "say how to build and test it. What works here now: "
-                      f"{cmd} init and {cmd} setup. To run tasks, replace that file with one that has [quality], "
-                      "[workspace] and [classification], as the Python example in Factory's .ai-factory/README.md "
-                      "shows.")
+                      f"say how to build and test it. What works here now: {cmd} init, {cmd} setup, {cmd} doctor and "
+                      f"{cmd} models. " + initialize.NO_CHECKS)
     cfg = load_config(root / ".ai-factory/factory.toml")
     load_tasks(root, cfg)
     command = args.command
@@ -1036,7 +1044,7 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
 
     if command == "status":
         if args.task and not find(args.task):
-            raise Blocked(f"Unknown task: {args.task}. See ./factory list.")
+            raise Blocked(f"Unknown task: {args.task}. See {cli()} list.")
         blocks = []
         order = {entry["id"]: index for index, entry in enumerate(views.task_list(root, cfg, local))}
         for task in ([find(args.task)] if args.task
@@ -1060,7 +1068,7 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
                 screen.markdown(section.strip())
                 return 0
     if not task:
-        raise Blocked(f"Unknown task: {args.task}. See ./factory list.")
+        raise Blocked(f"Unknown task: {args.task}. See {cli()} list.")
     if args.pipeline and args.pipeline not in cfg["pipelines"]:
         raise Blocked(f"Unknown pipeline: {args.pipeline}")
     directory = safe_path(local, task["id"])
@@ -1282,6 +1290,8 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
 
 
 if __name__ == "__main__":
+    if os.environ.get("FACTORY_STARTED_AS"):  # set by the launcher script: how the owner started it
+        use(started_as(os.environ["FACTORY_STARTED_AS"], ROOT))
     try:
         sys.exit(main())
     except KeyboardInterrupt:
