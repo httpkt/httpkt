@@ -16,9 +16,17 @@ import unittest
 from unittest.mock import patch
 
 import init_support as support
-from init_support import FACTORY, INTERRUPT, ROOT, calls, converse, python_repository, tools
+from init_support import FACTORY, INTERRUPT, ROOT, calls, python_repository, tools
 from factory_engine import initialize, onboarding
 from factory_engine.core import Blocked, load_config
+
+
+def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None):
+    """These tests are about documents, settings and setup. Where init proposes build checks for the Python
+    project they use, the proposal is declined, which leaves the reading-only settings they are written for.
+    test_proposal.py covers the proposal."""
+    return support.converse(argv, cwd, environment, answers, timeout, interrupt_when,
+                            whenever=[("Write this to .ai-factory/factory.toml?", "n")])
 
 DRAFT_BOTH = [("Draft now or write yourself?", "d"), ("Model: ", "1"),
               ("Remember", "y"), ("Run this model call?", "y")]
@@ -718,7 +726,7 @@ class SignInTest(Repositories):
     def test_an_interrupted_sign_in_ends_init_and_writes_nothing(self):
         repo = python_repository(self.folder / "calc")
         (self.bin / "codex.state").write_text("signed-out")
-        answers = iter(["d", "y"])
+        answers = iter(["n", "d", "y"])  # first: the proposed build checks, declined
 
         def interrupted(argv, **options):
             raise KeyboardInterrupt
@@ -734,7 +742,7 @@ class SignInTest(Repositories):
 class ProviderChoiceTest(Repositories):
     def test_claude_lists_no_models_so_init_asks_for_an_explicit_model_id_and_says_what_the_yes_covers(self):
         repo = python_repository(self.folder / "calc")
-        answers = iter(["d", "claude-opus-5-5", "", "y", "y"])
+        answers = iter(["n", "d", "claude-opus-5-5", "", "y", "y"])
         sent = []
 
         def invoke(self_, role, model, prompt, cwd, schema):
@@ -760,7 +768,7 @@ class ProviderChoiceTest(Repositories):
 
     def test_with_several_providers_installed_the_owner_chooses_one(self):
         repo = python_repository(self.folder / "calc")
-        answers = iter(["d", "claude", "claude-opus-5-5", "", "y", "y"])
+        answers = iter(["n", "d", "claude", "claude-opus-5-5", "", "y", "y"])
         asked, sent = [], []
 
         def invoke(self_, role, model, prompt, cwd, schema):
@@ -772,7 +780,7 @@ class ProviderChoiceTest(Repositories):
                 patch.object(initialize.Providers, "invoke", invoke), redirect_stdout(StringIO()) as out:
             code = initialize.init(repo, ask=lambda question: asked.append(question) or next(answers))
         self.assertEqual((code, sent), (0, ["claude"]), out.getvalue())
-        self.assertEqual(asked[1], "Which provider should write the drafts? [codex, claude] (codex) ")
+        self.assertEqual(asked[2], "Which provider should write the drafts? [codex, claude] (codex) ")
         self.assertNotIn("the only supported CLI", out.getvalue())
 
     def test_agy_gets_the_guided_sign_in_that_names_the_command_to_run_again(self):

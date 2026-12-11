@@ -20,6 +20,7 @@ import tomllib
 
 from . import prompts
 from .cli import LOCAL, cli, started_as
+from .proposal import propose
 from .core import (SETTINGS, FactoryError, Blocked, atomic_write, init_choice, load_config, require, safe_path,
                    write_json)
 from .display import Display
@@ -255,6 +256,47 @@ def prepare_settings(root, engine, out):
         checked(root, engine, text)
         done[LOCAL_FILE] = "created" if create_only(local, text.encode(), 0o600) else "kept"
     return done
+
+
+def offer_checks(root, ask, out):
+    """Before the shared settings are written: propose the project's checks, workspace and classification.
+
+    The proposal names commands Factory would run in every task, so only a yes at a terminal makes it the
+    project's settings. It is offered where there are no shared settings yet, or only the ones init wrote for
+    reading. Nothing is run here. Returns True when the proposal was written."""
+    shared = safe_path(root, SHARED)
+    if shared.exists() and not context_only(root):
+        return False
+    found = propose(root, candidates(root), lambda name: text_of(root, name, LIMITS["document"]))
+    if isinstance(found, str):
+        out(f"No build and test checks are proposed for this repository: {found}.\n")
+        return False
+    with tempfile.TemporaryDirectory() as folder:  # the engine's own check of the settings, before anyone is asked
+        (Path(folder) / "factory.toml").write_text(found["text"])
+        load_config(Path(folder) / "factory.toml", include_local=False)
+    out(f"Proposed build and test checks · this looks like {found['shape']}")
+    out("\n".join(f"  because: {line}" for line in found["evidence"]))
+    out(f"Proposed {SHARED}, nothing written yet:\n")
+    out("\n".join("    " + line for line in found["text"].splitlines()))
+    unignored = [folder for folder in tomllib.loads(found["text"])["quality"]["build_directories"]
+                 if folder != "__pycache__" and not ignored(root, f"{folder}/x")]
+    if unignored:
+        out(f"\n  Note: Git does not ignore {', '.join(folder + '/' for folder in unignored)} here. Add "
+            f"{'it' if len(unignored) == 1 else 'them'} to .gitignore before the first task.")
+    if ask is None:
+        out(f"\nNot accepted: nobody can answer here. Run {command(root)} init in a terminal to accept it.\n")
+        return False
+    out("\nIn every task Factory would run these commands in a copy of the repository: "
+        + "; ".join(found["commands"]) + ", and the same for one test class or file.")
+    if ask(f"Write this to {SHARED}? [y/N] ").strip().lower() not in {"y", "yes"}:
+        out("Not accepted. The repository gets settings for reading and drafting only; run init again to be asked "
+            "again.\n")
+        return False
+    require(not shared.is_symlink() and not (root / ".ai-factory").is_symlink(),
+            "Symlink is outside factory scope: .ai-factory")
+    atomic_write(shared, found["text"].encode(), 0o644)
+    out(f"Written: {SHARED}. Read it through and commit it.\n")
+    return True
 
 
 # ---------------------------------------------------------------- discovery
@@ -733,7 +775,10 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
     found = discover(root)
     out(overview_text(found))
     out("")
+    proposed = offer_checks(root, ask, out)
     settings = prepare_settings(root, engine, out)
+    if proposed:
+        settings[SHARED] = "written from the proposal you accepted"
     cfg = load_project(root, engine)
     for name, state in found["documents"].items():
         if state == "present":
