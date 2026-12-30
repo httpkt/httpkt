@@ -20,18 +20,21 @@ This is a small Kotlin library/sample repository around the JDK's
 `java.net.http.HttpClient`. It has no Spring Boot application entry point, database,
 frontend or deployment setup.
 
-The root Maven reactor contains **two** modules:
+The root Maven reactor contains **three** modules:
 
 | Module | Purpose | Main package |
 | --- | --- | --- |
+| `httpkt-core` | Shared authorization factories and token lifecycle | `io.github.httpkt.core` |
 | `httpkt-dsl` | Receiver-lambda DSL for requests, headers and JSON/raw bodies | `io.github.httpkt.dsl` |
 | `httpkt-functions` | Function-based HTTP helpers on `RequestConfig` | `io.github.httpkt.functions` |
 
 The library is called httpkt and lives at `github.com/httpkt/httpkt` (a local checkout may
 still sit in a folder named `kotlin-httpclient-dsl`). The root project is `httpkt-parent` and the
 `groupId` is `io.github.httpkt`, which the owner can publish under on Maven Central because he
-holds the GitHub organization `httpkt`. Each module is meant to be used as one dependency. They must stay
-independent of each other.
+holds the GitHub organization `httpkt`. Each client is usable as a single declared Maven dependency
+and resolves `httpkt-core` transitively. Keep the two client modules independent of each other.
+Keep the signatures of core's `AuthorizationSupport` binary compatible because client jars call it
+across the Maven dependency boundary.
 
 ## Request paths through the code
 
@@ -65,9 +68,9 @@ independent of each other.
 - `Authorization` is a `fun interface` (`Authorization.kt`): `headerValue()` returns the
   full header value and is called in `exchange`, once per sent request, never when the
   request fails before sending. `onUnauthorized(rejectedHeaderValue)` defaults to `false`; returning `true`
-  makes `exchange` resend the request exactly once after a 401. `CachedAuthorization`
-  caches until a 401 and guards against recursive token fetches. `Authorization.Companion`
-  provides `basic(username, password)`, `bearer(token)`, `bearer(tokenProvider)` and `cachedBearer(fetchToken)`.
+  makes `exchange` resend the request exactly once after a 401. The built-in providers expose the
+  DSL's own `Authorization`, `CachedAuthorization` and `ExpiringToken` types and use `httpkt-core`
+  for header construction, caching, expiry, 401 invalidation and recursion protection.
   Set on `HttpClientDsl`, replaced with `RequestDsl.authorization` / `basicAuth` / `bearerToken`,
   dropped with `RequestDsl.withoutAuthorization`.
 - `HttpClientDsl` has two constructors: `(baseUrl, connectTimeout = 30s, authorization = null, ...)`
@@ -139,11 +142,11 @@ independent of each other.
   one `HttpKt` explicitly, as for `Authorization` and `defaultObjectMapper`.
 - `resolveUri` rejects an absolute URL as `path` (same `relativePath` rule as the DSL module, with
   its own copy of the helper) and leaves the base path untouched for an empty path.
-- `Authorization` (`Authorization.kt`) is this module's own `fun interface`, deliberately
-  not shared with the DSL module: `headerValue()` is called once per sent request, and
-  `onUnauthorized(rejectedHeaderValue)` (default `false`) decides whether `send` resends once
-  after a 401. `Authorization.basic`, `bearer(token)`, `bearer { }` never retry;
-  `cachedBearer { }` / `CachedAuthorization` caches until a 401 and guards against recursive fetches.
+- `Authorization` (`Authorization.kt`) is this module's own `fun interface`. The built-in providers
+  use `httpkt-core` for header construction and token lifecycle while exposing the functions module's
+  own `Authorization`, `CachedAuthorization` and `ExpiringToken` types. `headerValue()` is called
+  once per sent request, and `onUnauthorized(rejectedHeaderValue)` (default `false`) decides whether
+  `send` resends once after a 401. `Authorization.basic`, `bearer(token)` and `bearer { }` decline retries.
   An `Authorization` entry in the config's or the request's `headers` takes the place of
   `authorization`: it is then neither asked for a value nor told about a 401.
 - `path` may contain `{name}` placeholders, filled from `pathParams` by `expandPath` with
@@ -172,9 +175,9 @@ independent of each other.
   `HttpServerException`; other non-2xx statuses (including `3xx` when not followed) throw
   `HttpException`. All inherit from `HttpException(status, body, message)`.
 - `Foo` and `FooHttpClient` are examples and live in `src/test`, so they are not part of the jar.
-- Both modules are published as one dependency each and must stay independent of each other.
-  Runtime dependencies are limited to the Kotlin standard library and Jackson; do not add others
-  (logging, HTTP clients, XML) without the owner's decision.
+- Each client depends on `httpkt-core` for shared authorization. External runtime dependencies
+  are limited to the Kotlin standard library and Jackson. Core uses only the JDK and Kotlin
+  standard library. Do not add other dependencies without the owner's decision.
 - The public functions are `inline`: after changing a signature in `HttpFunctions.kt`, run
   `mvn clean test`, otherwise stale test classes fail with `NoSuchMethodError`.
 
@@ -201,7 +204,7 @@ Use an installed Maven (`mvn`); no Maven wrapper or repository toolchain file is
 checked in. Inspect `java -version` and `mvn -version` before diagnosing build errors.
 
 ```bash
-# Both modules in the root reactor
+# All modules in the root reactor
 mvn clean test
 
 # A single module and its reactor prerequisites
@@ -218,9 +221,11 @@ scripts/test-consumers.sh
 The tests are JUnit Jupiter tests executed by Surefire. Both HTTP modules start
 WireMock on dynamic local ports; they require no external API credentials or Docker.
 `DslTest` has 62 tests, `DslUsageExamplesTest` has 11, `FooHttpClientTest` has 36,
-`FunctionsUsageExamplesTest` has 10, and `RequestConfigTest` has 14. Each module also has an
+`FunctionsUsageExamplesTest` has 10, and `RequestConfigTest` has 14. Each client module also has an
 `examples` test package with `ShopExampleTest` (7 in the DSL module, 8 in the functions module)
-and `MaskinportenExampleTest` (2 each), and `KotlinMetadataTest` (1 each): 83 + 71 = 154 tests. The code between the `// README:`
+and `MaskinportenExampleTest` (2 each), and `KotlinMetadataTest` (1 each). The DSL and functions
+modules have 83 and 71 tests, respectively. Core runs `AuthorizationTest` and `CoreModuleTest`
+without an HTTP server. The code between the `// README:`
 markers in the `examples` packages is what the README's web shop and Maskinporten sections show,
 and the two `*UsageExamplesTest` classes are the source of its smaller reference examples. When
 one changes, change the other in the same commit. The examples live in their own package so they
@@ -264,10 +269,10 @@ All of it is additive; nothing published in 1.0.x changed signature.
 - `HttpKt` is a `typealias` for `HttpClientDsl` and the name used in the README and in new
   examples. The class keeps its name so 1.0.x callers stay binary compatible; making `HttpKt`
   the real class name is a 2.0.0 change.
-- `Authorization.expiringBearer(refreshMargin = 30s) { ExpiringToken(...) }` in both modules,
-  implemented by the internal `ExpiringAuthorization` (its `now` parameter is for tests). It
-  fetches again when the token is within the margin of its expiry and after a 401, under the same
-  lock and recursion guard as `CachedAuthorization`. `ExpiringToken.toString()` hides the token.
+- `Authorization.expiringBearer(refreshMargin = 30s) { ExpiringToken(...) }` in both clients.
+  Each client's internal `ExpiringAuthorization` delegates to core and accepts a clock for tests.
+  Core refreshes at the expiry margin or after a matching 401 and uses the same cache implementation
+  as `CachedAuthorization`. `ExpiringToken.toString()` hides the token.
 - `HttpResponse<String>.requireSuccess()` in the DSL module.
 - `formBody(vararg pairs)` and `FormBody` in the functions module; `buildRequest` gives it
   `application/x-www-form-urlencoded`. Values follow `queryValuesOf`.

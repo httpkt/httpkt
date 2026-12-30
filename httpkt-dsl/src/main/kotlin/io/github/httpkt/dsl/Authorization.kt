@@ -1,8 +1,13 @@
 package io.github.httpkt.dsl
 
+import io.github.httpkt.core.Authorization as CoreAuthorization
+import io.github.httpkt.core.AuthorizationSupport
+import io.github.httpkt.core.ExpiringToken as CoreExpiringToken
 import java.time.Duration
 import java.time.Instant
-import java.util.Base64
+
+private const val RECURSIVE_FETCH_MESSAGE =
+    "Recursive authorization detected while fetching token. Use withoutAuthorization() on the token request."
 
 /**
  * Produces the full `Authorization` header value, scheme included (e.g. `"Bearer $token"`).
@@ -28,25 +33,20 @@ fun interface Authorization {
 
     companion object {
         /** Static HTTP Basic authentication (`Basic <base64(username:password)>`). */
-        fun basic(username: String, password: String): Authorization {
-            val encoded = Base64.getEncoder().encodeToString("$username:$password".encodeToByteArray())
-            val header = "Basic $encoded"
-            return Authorization { header }
-        }
+        fun basic(username: String, password: String): Authorization =
+            Authorization(CoreAuthorization.basic(username, password)::headerValue)
 
         /** Static Bearer token (`Bearer <token>`). */
-        fun bearer(token: String): Authorization {
-            val header = "Bearer $token"
-            return Authorization { header }
-        }
+        fun bearer(token: String): Authorization =
+            Authorization(CoreAuthorization.bearer(token)::headerValue)
 
         /** Asks [tokenProvider] for a bare token before every request. Never retries. */
         fun bearer(tokenProvider: () -> String): Authorization =
-            Authorization { "Bearer ${tokenProvider()}" }
+            Authorization(CoreAuthorization.bearer(tokenProvider)::headerValue)
 
         /** Fetches a bare Bearer token once, caches `Bearer <token>`, and refreshes once on HTTP 401. */
         fun cachedBearer(fetchToken: () -> String): Authorization =
-            CachedAuthorization { "Bearer ${fetchToken()}" }
+            CachedAuthorization(CoreAuthorization.bearer(fetchToken)::headerValue)
 
         /**
          * For tokens that say when they expire, such as OAuth access tokens with `expires_in`.
@@ -67,7 +67,7 @@ fun interface Authorization {
          * leaves with a token that expires on the way. Must not be negative.
          */
         fun expiringBearer(
-            refreshMargin: Duration = Duration.ofSeconds(30),
+            refreshMargin: Duration = AuthorizationSupport.defaultRefreshMargin,
             fetchToken: () -> ExpiringToken,
         ): Authorization = ExpiringAuthorization(refreshMargin, Instant::now, fetchToken)
     }
@@ -80,46 +80,30 @@ fun interface Authorization {
 class ExpiringToken(val token: String, val expiresAt: Instant) {
 
     /** For a token response that gives a lifetime (`expires_in`) instead of a point in time. */
-    constructor(token: String, expiresIn: Duration) : this(token, Instant.now().plus(expiresIn))
+    constructor(token: String, expiresIn: Duration) : this(token, CoreExpiringToken(token, expiresIn).expiresAt)
 
-    override fun toString(): String = "ExpiringToken(expiresAt=$expiresAt)"
+    override fun toString(): String = toCoreToken().toString()
 }
+
+private fun ExpiringToken.toCoreToken(): CoreExpiringToken = CoreExpiringToken(token, expiresAt)
 
 /** The implementation behind [Authorization.expiringBearer]; [now] is replaceable for tests. */
 internal class ExpiringAuthorization(
-    private val refreshMargin: Duration,
-    private val now: () -> Instant,
-    private val fetchToken: () -> ExpiringToken,
+    refreshMargin: Duration,
+    now: () -> Instant,
+    fetchToken: () -> ExpiringToken,
 ) : Authorization {
+    private val delegate = AuthorizationSupport.expiringBearer(
+        refreshMargin = refreshMargin,
+        now = now,
+        fetchToken = { fetchToken().toCoreToken() },
+        recursiveFetchMessage = RECURSIVE_FETCH_MESSAGE,
+    )
 
-    private var current: ExpiringToken? = null
-    private var fetching: Boolean = false
+    override fun headerValue(): String = delegate.headerValue()
 
-    init {
-        require(!refreshMargin.isNegative) { "refreshMargin must not be negative, got $refreshMargin" }
-    }
-
-    @Synchronized
-    override fun headerValue(): String {
-        current?.takeIf { now() < it.expiresAt.minus(refreshMargin) }?.let { return "Bearer ${it.token}" }
-        check(!fetching) {
-            "Recursive authorization detected while fetching token. Use withoutAuthorization() on the token request."
-        }
-        fetching = true
-        return try {
-            "Bearer ${fetchToken().also { current = it }.token}"
-        } finally {
-            fetching = false
-        }
-    }
-
-    @Synchronized
-    override fun onUnauthorized(rejectedHeaderValue: String): Boolean {
-        if (current?.let { "Bearer ${it.token}" } == rejectedHeaderValue) {
-            current = null
-        }
-        return true
-    }
+    override fun onUnauthorized(rejectedHeaderValue: String): Boolean =
+        delegate.onUnauthorized(rejectedHeaderValue)
 }
 
 /**
@@ -134,30 +118,11 @@ internal class ExpiringAuthorization(
  * fetching one. [fetch] must therefore not hand the work to another thread that uses this same
  * authorization: that thread would wait for the lock forever.
  */
-class CachedAuthorization(private val fetch: () -> String) : Authorization {
+class CachedAuthorization(fetch: () -> String) : Authorization {
+    private val delegate = AuthorizationSupport.cachedAuthorization(fetch, RECURSIVE_FETCH_MESSAGE)
 
-    private var cached: String? = null
-    private var fetching: Boolean = false
+    override fun headerValue(): String = delegate.headerValue()
 
-    @Synchronized
-    override fun headerValue(): String {
-        cached?.let { return it }
-        check(!fetching) {
-            "Recursive authorization detected while fetching token. Use withoutAuthorization() on the token request."
-        }
-        fetching = true
-        return try {
-            fetch().also { cached = it }
-        } finally {
-            fetching = false
-        }
-    }
-
-    @Synchronized
-    override fun onUnauthorized(rejectedHeaderValue: String): Boolean {
-        if (cached == rejectedHeaderValue) {
-            cached = null
-        }
-        return true
-    }
+    override fun onUnauthorized(rejectedHeaderValue: String): Boolean =
+        delegate.onUnauthorized(rejectedHeaderValue)
 }
