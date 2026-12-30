@@ -1,0 +1,44 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.httpkt</groupId>
+        <artifactId>httpkt-parent</artifactId>
+        <version>1.2.1-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>httpkt-core</artifactId>
+    <name>httpkt-core</name>
+    <description>Shared core functionality for the httpkt libraries, including authentication and logging.</description>
+    <!-- Stated here because Maven would otherwise append the module name to the inherited values. -->
+    <url>https://github.com/httpkt/httpkt</url>
+    <scm>
+        <connection>scm:git:https://github.com/httpkt/httpkt.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/httpkt/httpkt.git</developerConnection>
+        <url>https://github.com/httpkt/httpkt</url>
+    </scm>
+
+    <properties>
+        <automatic.module.name>io.github.httpkt.core</automatic.module.name>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.jetbrains.kotlin</groupId>
+            <artifactId>kotlin-stdlib</artifactId>
+        </dependency>
+
+        <!-- test deps -->
+        <dependency>
+            <groupId>org.jetbrains.kotlin</groupId>
+            <artifactId>kotlin-test-junit5</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

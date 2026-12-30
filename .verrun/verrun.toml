@@ -149,7 +149,7 @@ worktree = "off"
 [quality]
 diff = ["git", "diff", "--check"]
 # The top folders a test file may be in. {module} in the RED command is the one the task's test is in.
-modules = ["httpkt-dsl", "httpkt-functions"]
+modules = ["httpkt-core", "httpkt-dsl", "httpkt-functions"]
 # Discover installed Java runtimes automatically. Missing required runtimes block completion.
 require_all_java_versions = true
 # The folders a check may write in, at any depth. A file a check leaves anywhere else stops the task.
@@ -158,7 +158,7 @@ build_directories = ["target"]
 cache_env = "HTTPKT_CONSUMER_CACHE"
 
 [quality.red]
-argv = ["mvn", "-B", "-ntp", "-pl", "{module}", "clean", "test", "-Dtest={class}"]
+argv = ["mvn", "-B", "-ntp", "-pl", "{module}", "-am", "-Dsurefire.failIfNoSpecifiedTests=false", "clean", "test", "-Dtest={class}"]
 reports = "{module}/target/surefire-reports/TEST-*.xml"
 java = 21
 uses = ["maven"]
@@ -175,7 +175,7 @@ name = "MAVEN-JAVA-21"
 argv = ["mvn", "-B", "-ntp", "clean", "verify"]
 java = 21
 uses = ["maven"]
-reports = { httpkt-dsl = "httpkt-dsl/target/surefire-reports/TEST-*.xml", httpkt-functions = "httpkt-functions/target/surefire-reports/TEST-*.xml" }
+reports = { httpkt-core = "httpkt-core/target/surefire-reports/TEST-*.xml", httpkt-dsl = "httpkt-dsl/target/surefire-reports/TEST-*.xml", httpkt-functions = "httpkt-functions/target/surefire-reports/TEST-*.xml" }
 
 # The packaged jars as a consumer gets them. needs: it uses the jars MAVEN-JAVA-21 has just built, so it starts
 # when that build passed, and the checks after it build a copy of the candidate meanwhile.
@@ -194,12 +194,12 @@ name = "MAVEN-JAVA-11"
 argv = ["mvn", "-B", "-ntp", "clean", "verify"]
 java = 11
 uses = ["maven"]
-reports = { httpkt-dsl = "httpkt-dsl/target/surefire-reports/TEST-*.xml", httpkt-functions = "httpkt-functions/target/surefire-reports/TEST-*.xml" }
+reports = { httpkt-core = "httpkt-core/target/surefire-reports/TEST-*.xml", httpkt-dsl = "httpkt-dsl/target/surefire-reports/TEST-*.xml", httpkt-functions = "httpkt-functions/target/surefire-reports/TEST-*.xml" }
 
 # The workspace allowlist defines the source files covered by the task baseline.
 [workspace]
-files = ["AGENTS.md", "README.md", "CHANGELOG.md", "LICENSE", "pom.xml", ".gitignore", "qodana.yaml", ".github/dependabot.yml", "scripts/release.sh", "scripts/test-consumers.sh", "httpkt-dsl/pom.xml", "httpkt-functions/pom.xml", "consumer-tests/pom.xml"]
-prefixes = ["docs/", ".github/workflows/", "httpkt-dsl/src/", "httpkt-functions/src/", "consumer-tests/src/"]
+files = ["AGENTS.md", "README.md", "CHANGELOG.md", "LICENSE", "pom.xml", ".gitignore", "qodana.yaml", ".github/dependabot.yml", "scripts/release.sh", "scripts/test-consumers.sh", "httpkt-core/pom.xml", "httpkt-dsl/pom.xml", "httpkt-functions/pom.xml", "consumer-tests/pom.xml"]
+prefixes = ["docs/", ".github/workflows/", "httpkt-core/src/", "httpkt-dsl/src/", "httpkt-functions/src/", "consumer-tests/src/"]
 
 # Which files are production code, tests and documentation. The controller knows no language or layout:
 # this section says it. Directories are paths from the repository root, and * stands for any one folder
