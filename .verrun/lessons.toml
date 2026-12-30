@@ -1,0 +1,14 @@
+# Repository lessons learned from completed tasks. Commit this file.
+schema_version = 1
+
+[[lessons]]
+id = "L001"
+task_id = "F001"
+title = "One RED assertion per regression test method"
+rule = "In FooHttpClientTest, put each required regression (200 text, download error, escaped quote) in its own test method so the RED run shows every acceptance assertion failing, not just the first in a shared method."
+roles = ["planner", "orchestrator", "developer", "architect", "tester", "test_writer", "code_reviewer", "security_reviewer", "refiner", "documentation"]
+paths = ["CHANGELOG.md", "httpkt-functions/src/main/kotlin/io/github/httpkt/functions/HttpFunctions.kt", "httpkt-functions/src/test/kotlin/io/github/httpkt/functions/FooHttpClientTest.kt"]
+status = "active"
+created_task = 1
+last_used_task = 1
+uses = 0
