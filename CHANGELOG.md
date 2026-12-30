@@ -11,6 +11,8 @@ patch release (the last number) never changes a public signature.
   [Verrun](https://github.com/verrun-dev/verrun), in a repository of its own, and its code is no longer
   here. This repository keeps its Verrun settings in `.verrun/`. The published jars never contained
   the tool and are not affected.
+- **Shared authorization implementation.** Header construction, token caching and refresh now live in
+  `httpkt-core`. Both clients keep their 1.x authorization API and bring in core transitively.
 
 ### Added
 
