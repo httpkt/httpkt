@@ -788,6 +788,63 @@ internal class FooHttpClientTest {
         assertEquals("Blåbær", config.get<String>("/api/unknown-charset"))
     }
 
+    @Test
+    internal fun `responses ignore charset inside quoted Content-Type parameters`(@TempDir tempDir: Path) {
+        val latin1 = java.nio.charset.StandardCharsets.ISO_8859_1
+        val headerWithQuotedNote = """text/plain; note="demo; charset=UTF-8"; ChArSeT="ISO-8859-1""""
+        val headerWithEscapedQuote = """text/plain; note="escaped \" quote; charset=UTF-8"; charset=ISO-8859-1"""
+        wiremock.stubFor(get(urlEqualTo("/api/quoted-note-latin1"))
+            .willReturn(aResponse().withStatus(200)
+                .withHeader("Content-Type", headerWithQuotedNote)
+                .withBody("Blåbær".toByteArray(latin1))))
+        wiremock.stubFor(get(urlEqualTo("/api/quoted-note-latin1-error"))
+            .willReturn(aResponse().withStatus(422)
+                .withHeader("Content-Type", headerWithQuotedNote)
+                .withBody("Blåbær".toByteArray(latin1))))
+        wiremock.stubFor(get(urlEqualTo("/api/escaped-quote-latin1"))
+            .willReturn(aResponse().withStatus(200)
+                .withHeader("Content-Type", headerWithEscapedQuote)
+                .withBody("Blåbær".toByteArray(latin1))))
+
+        val config = RequestConfig(url = "http://localhost:${wiremock.port()}")
+
+        assertEquals(
+            "Blåbær",
+            config.get<String>("/api/quoted-note-latin1"),
+            "[F001 regression] should ignore charset inside quoted parameter on 200 text response",
+        )
+        val downloadError = assertThrows(HttpClientException::class.java) {
+            config.downloadFile("/api/quoted-note-latin1-error", tempDir.resolve("out.bin"))
+        }
+        assertEquals(
+            "Blåbær",
+            downloadError.body,
+            "[F001 regression] should ignore charset inside quoted parameter on 422 download error",
+        )
+        assertEquals(
+            "Blåbær",
+            config.get<String>("/api/escaped-quote-latin1"),
+            "[F001 regression] should respect escaped quotes when skipping quoted parameters",
+        )
+    }
+
+    @Test
+    internal fun `responses fall back to UTF-8 when charset only appears inside quoted parameter`() {
+        val utf8 = java.nio.charset.StandardCharsets.UTF_8
+        wiremock.stubFor(get(urlEqualTo("/api/quoted-only-charset"))
+            .willReturn(aResponse().withStatus(200)
+                .withHeader("Content-Type", """text/plain; note="demo; charset=ISO-8859-1"""")
+                .withBody("Blåbær".toByteArray(utf8))))
+
+        val config = RequestConfig(url = "http://localhost:${wiremock.port()}")
+
+        assertEquals(
+            "Blåbær",
+            config.get<String>("/api/quoted-only-charset"),
+            "[F001 regression] should fall back to UTF-8 when charset only appears inside a quoted parameter",
+        )
+    }
+
     /** Runs [block] with DEBUG switched on for [loggerName] and returns the lines it logged. */
     private fun debugLinesOf(loggerName: String, block: () -> Unit): List<String> {
         val lines = java.util.Collections.synchronizedList(mutableListOf<String>())

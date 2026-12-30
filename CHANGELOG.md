@@ -31,6 +31,11 @@ patch release (the last number) never changes a public signature.
   against 1.2.0 or earlier to get headers from the inline `bodyAs` and `bodyAsOrNull`; until
   then their exceptions have empty headers.
 
+### Fixed
+
+- `httpkt-functions` ignores charset declarations embedded in other quoted `Content-Type`
+  parameters when decoding text responses and download error bodies.
+
 ## 1.2.0 (2026-12-08)
 
 Additions and one fix. Code written against 1.1.x compiles and runs unchanged, except for the

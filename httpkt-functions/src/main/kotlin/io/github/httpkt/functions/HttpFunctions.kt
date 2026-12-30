@@ -304,14 +304,29 @@ internal inline fun <reified T> HttpResponse<ByteArray>.bodyAs(objectMapper: Obj
     return String(body(), responseCharset()).asType(objectMapper)
 }
 
-private val charsetPattern = Regex("""(?i)(?:^|;)\s*charset\s*=\s*"?([^";\s]+)"?""")
+private val charsetPattern = Regex("""(?i);\s*charset\s*=\s*(?:"([^"]*)"|([^";\s]+))\s*(?=;|$)""")
 private const val MAX_DOWNLOAD_ERROR_BYTES = 64 * 1024
 
 @PublishedApi
 internal fun HttpResponse<*>.responseCharset(): Charset {
     val contentType = headers().firstValue("Content-Type").orElse(null) ?: return StandardCharsets.UTF_8
-    val name = charsetPattern.find(contentType)?.groupValues?.get(1) ?: return StandardCharsets.UTF_8
-    return runCatching { Charset.forName(name) }.getOrDefault(StandardCharsets.UTF_8)
+    var quoted = false
+    var index = 0
+    while (index < contentType.length) {
+        when (contentType[index]) {
+            '\\' -> if (quoted) index++
+            '"' -> quoted = !quoted
+            ';' -> if (!quoted) {
+                val match = charsetPattern.matchAt(contentType, index)
+                if (match != null) {
+                    val name = match.groups[1]?.value ?: match.groupValues[2]
+                    return runCatching { Charset.forName(name) }.getOrDefault(StandardCharsets.UTF_8)
+                }
+            }
+        }
+        index++
+    }
+    return StandardCharsets.UTF_8
 }
 
 private fun readErrorBody(file: Path, charset: Charset): String = runCatching {
