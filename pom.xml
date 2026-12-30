@@ -33,6 +33,7 @@
    </scm>
 
    <modules>
+      <module>httpkt-core</module>
       <module>httpkt-dsl</module>
       <module>httpkt-functions</module>
    </modules>

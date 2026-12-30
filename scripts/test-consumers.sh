@@ -19,7 +19,7 @@ if [[ -n "$cache" && -d "$cache" ]]; then
 fi
 
 # Use a private Maven repository so a previous local install cannot mask a regression.
-for artifact in httpkt-parent httpkt-dsl httpkt-functions; do
+for artifact in httpkt-parent httpkt-core httpkt-dsl httpkt-functions; do
     destination="$repository/io/github/httpkt/$artifact/$version"
     mkdir -p "$destination"
     if [[ "$artifact" == httpkt-parent ]]; then
