@@ -3,7 +3,7 @@
 All notable changes to httpkt. Versions follow [semantic versioning](https://semver.org/): a
 patch release (the last number) never changes a public signature.
 
-## Unreleased
+## 1.3.0 (not released yet)
 
 ### Changed
 
@@ -44,6 +44,7 @@ patch release (the last number) never changes a public signature.
 - `httpkt-functions` decodes escapes in quoted `charset` values when reading text responses
   and download error bodies.
 - Restore consumer-cache test coverage by including `httpkt-core` in the fixture.
+- The release script now restores the core POM after a dry run and waits for both core artifacts on Maven Central.
 
 ## 1.2.0 (2026-12-08)
 

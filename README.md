@@ -1,5 +1,7 @@
 # httpkt
 
+> **This README describes 1.3.0, which is not released yet.** The installation examples use the current Maven Central release.
+
 [![Maven Tests](https://github.com/httpkt/httpkt/actions/workflows/maven-test.yml/badge.svg)](https://github.com/httpkt/httpkt/actions/workflows/maven-test.yml)
 [![Java 11+](https://img.shields.io/badge/Java-11%2B-blue)](#installation)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
@@ -115,17 +117,18 @@ implementation("io.github.httpkt:httpkt-dsl:1.2.0")
 <details>
 <summary>What it adds to your classpath (runtime dependencies)</summary>
 
-Both modules share the exact same runtime dependency tree (`mvn dependency:tree -Dscope=runtime`):
+Both clients bring in `httpkt-core` automatically from 1.3.0. Declare only the client you use.
 
 | Dependency | Why |
 | --- | --- |
+| `httpkt-core` | Shared authorization and token caching |
 | `kotlin-stdlib` (with `org.jetbrains:annotations`) | Library written in Kotlin |
 | `jackson-databind` (`jackson-core`, `jackson-annotations`) | JSON serialization |
 | `jackson-module-kotlin` (with `kotlin-reflect`) | Kotlin data classes |
 | `jackson-datatype-jsr310` | `java.time` types as ISO strings |
 
 If your build manages Jackson or Kotlin versions (for example through Spring Boot's BOM), check
-the versions resolved by your application. The 1.2.0 release uses Jackson 2.23.0 and Kotlin compiler
+the versions resolved by your application. The 1.3.0 release uses Jackson 2.23.0 and Kotlin compiler
 2.1.10 with Kotlin 1.9 metadata. The packaged jars are tested with separate Kotlin 1.9.25 and
 2.1.10 consumers. Published versions through 1.1.0 carry Kotlin 2.1 metadata and fail to compile
 in a Kotlin 1.9 project.
@@ -499,7 +502,7 @@ response.statusCode()                                          // 200, or 404 wi
 response.header("ETag")                                        // "\"v7\""
 ```
 
-**On the development branch:** `options` asks which methods a resource allows. This method and the `headerValues` helper below are listed under [Unreleased](CHANGELOG.md#unreleased).
+From 1.3.0, `options` asks which methods a resource allows. Use `headerValues` to read repeated headers.
 
 ```kotlin
 val response = http.options("/orders/{id}", 42)
@@ -641,7 +644,7 @@ For low-level wire diagnostics from the JDK itself, pass `-Djdk.httpclient.HttpC
 - Inside `Authorization.cachedBearer` and `expiringBearer`, the token fetch runs while holding a lock so concurrent requests share one refresh — do not dispatch the fetch to another thread that uses the same `Authorization`.
 - Each client or config gets its own copy of the default `ObjectMapper`, so reconfiguring it never affects other clients.
 - `requestTimeout` must be positive and applies to each send. Token acquisition and an authentication replay can extend the total call duration. With the tested JDK 17, 21 and 25 builds, a body could continue arriving after the timeout if headers arrived in time. JDK 26's built-in client applies the timeout through body consumption. Apply an application-level deadline when the whole operation must finish within a fixed time.
-- On the Java module path the modules are named `io.github.httpkt.dsl` and `io.github.httpkt.functions` (`Automatic-Module-Name`, from 1.0.1).
+- On the Java module path, the clients are named `io.github.httpkt.dsl` and `io.github.httpkt.functions`. From 1.3.0, both also require `io.github.httpkt.core`.
 - The API documentation (KDoc) ships in the `-javadoc` jar from 1.0.1, and your IDE shows it from the `-sources` jar.
 
 ---
@@ -650,18 +653,20 @@ For low-level wire diagnostics from the JDK itself, pass `-Djdk.httpclient.HttpC
 
 [Verrun](https://github.com/verrun-dev/verrun) is a command-line tool that takes a change request, proposes a scope, and coordinates AI agents that write the tests and the code. The project's own build verifies the candidate, here Maven on Java 11 and 21, an independent reviewer examines the diff and the build results, and the owner approves before a local commit is made. It was developed in this repository as "AI Software Factory" and moved to a repository of its own in December 2026.
 
-These changes to httpkt were developed that way from request to commit: tests, implementation, documentation and changelog entry. Each commit carries a `Factory-Task` trailer and the hash of the exact candidate that was verified and approved.
+The commits below record the task ID and the hash of the verified candidate. Look for `Verrun-Task` or the earlier `Factory-Task` trailer.
 
 | Change | Module | Version | Commit |
 | --- | --- | --- | --- |
 | `HttpKt` as the name for `RequestConfig` | `httpkt-functions` | 1.2.0 | [`ea88a01`](https://github.com/httpkt/httpkt/commit/ea88a01) |
 | `head()` | `httpkt-dsl` | 1.2.0 | [`f3c5e3f`](https://github.com/httpkt/httpkt/commit/f3c5e3f) |
 | Response headers on `HttpException`, kept binary compatible | `httpkt-functions` | 1.2.0 | [`ba283f0`](https://github.com/httpkt/httpkt/commit/ba283f0), [`7d874ec`](https://github.com/httpkt/httpkt/commit/7d874ec) |
-| `options()` | `httpkt-dsl` | next | [`37631f5`](https://github.com/httpkt/httpkt/commit/37631f5) |
-| `headerValues(name)` | `httpkt-dsl` | next | [`18ce92c`](https://github.com/httpkt/httpkt/commit/18ce92c) |
-| Response headers on `HttpStatusException` | `httpkt-dsl` | next | [`81ca81a`](https://github.com/httpkt/httpkt/commit/81ca81a) |
+| `options()` | `httpkt-dsl` | 1.3.0 | [`37631f5`](https://github.com/httpkt/httpkt/commit/37631f5) |
+| `headerValues(name)` | `httpkt-dsl` | 1.3.0 | [`18ce92c`](https://github.com/httpkt/httpkt/commit/18ce92c) |
+| Response headers on `HttpStatusException` | `httpkt-dsl` | 1.3.0 | [`81ca81a`](https://github.com/httpkt/httpkt/commit/81ca81a) |
+| Long download filenames and quoted response charsets | `httpkt-functions` | 1.3.0 | [`ccbc076`](https://github.com/httpkt/httpkt/commit/ccbc076) |
+| Refactor request bodies, multipart framing and bounded error reads | Both clients | 1.3.0 | [`ed45608`](https://github.com/httpkt/httpkt/commit/ed45608) |
 
-The last one is the largest: 65 lines of production code and a test class of 308 lines, with the public constructors' JVM signatures kept.
+The `HttpStatusException` change kept the JVM signatures of its public constructors.
 
 To work on httpkt the same way, install Verrun as [its README](https://github.com/verrun-dev/verrun#install) describes and run `verrun doctor` in a clone of this repository. The settings are in [`.verrun/`](.verrun/verrun.toml). The [architecture](docs/architecture/AI-FACTORY-ARCHITECTURE.md) and [extraction plan](docs/architecture/AI-FACTORY-EXTRACTION-PLAN.md) here are history from before the move.
 

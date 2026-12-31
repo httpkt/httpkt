@@ -56,6 +56,7 @@ central_has() {
 
 on_central() {
     central_has httpkt-parent pom &&
+        central_has httpkt-core pom && central_has httpkt-core jar &&
         central_has httpkt-dsl pom && central_has httpkt-dsl jar &&
         central_has httpkt-functions pom && central_has httpkt-functions jar
 }
@@ -114,7 +115,7 @@ if [[ -z "$dry_run" ]]; then
 fi
 
 # Until the release commit exists, any failure puts the files back as they were.
-restore() { git restore pom.xml httpkt-dsl/pom.xml httpkt-functions/pom.xml README.md CHANGELOG.md; }
+restore() { git restore pom.xml httpkt-core/pom.xml httpkt-dsl/pom.xml httpkt-functions/pom.xml README.md CHANGELOG.md; }
 trap restore EXIT
 
 set_version() {
