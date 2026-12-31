@@ -43,6 +43,7 @@ patch release (the last number) never changes a public signature.
   fixed prefix for the temporary file.
 - `httpkt-functions` decodes escapes in quoted `charset` values when reading text responses
   and download error bodies.
+- Restore consumer-cache test coverage by including `httpkt-core` in the fixture.
 
 ## 1.2.0 (2026-12-08)
 

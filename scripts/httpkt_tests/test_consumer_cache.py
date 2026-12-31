@@ -61,7 +61,7 @@ class ConsumerCacheTest(unittest.TestCase):
         (self.root / "scripts").mkdir(parents=True)
         shutil.copy(SCRIPT, self.root / "scripts")
         (self.root / "pom.xml").write_text("<project/>\n")
-        for module in ("httpkt-dsl", "httpkt-functions"):
+        for module in ("httpkt-core", "httpkt-dsl", "httpkt-functions"):
             (self.root / module / "target").mkdir(parents=True)
             (self.root / module / "pom.xml").write_text("<project/>\n")
             (self.root / module / "target" / f"{module}-{VERSION}.jar").write_text("built now\n")
