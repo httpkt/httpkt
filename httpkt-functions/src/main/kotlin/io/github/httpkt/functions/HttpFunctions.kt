@@ -334,14 +334,7 @@ internal fun HttpResponse<*>.responseCharset(): Charset {
 
 private fun readErrorBody(file: Path, charset: Charset): String = runCatching {
     Files.newInputStream(file).use { input ->
-        val buffer = ByteArray(MAX_DOWNLOAD_ERROR_BYTES)
-        var total = 0
-        while (total < buffer.size) {
-            val read = input.read(buffer, total, buffer.size - total)
-            if (read == -1) break
-            total += read
-        }
-        String(buffer, 0, total, charset)
+        String(input.readNBytes(MAX_DOWNLOAD_ERROR_BYTES), charset)
     }
 }.getOrDefault("")
 

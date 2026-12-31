@@ -13,6 +13,8 @@ patch release (the last number) never changes a public signature.
   the tool and are not affected.
 - **Shared authorization implementation.** Header construction, token caching and refresh now live in
   `httpkt-core`. Both clients keep their 1.x authorization API and bring in core transitively.
+- **HTTP client internals.** Simplified bounded reads of download errors, DSL body assignment and
+  multipart framing while preserving error text, request bodies, media types and multipart wire bytes.
 
 ### Added
 

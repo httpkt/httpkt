@@ -1,7 +1,12 @@
 package io.github.httpkt.dsl
 
+import com.fasterxml.jackson.core.JsonGenerator
 import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.databind.JsonMappingException
+import com.fasterxml.jackson.databind.JsonSerializer
 import com.fasterxml.jackson.databind.PropertyNamingStrategies
+import com.fasterxml.jackson.databind.SerializerProvider
+import com.fasterxml.jackson.databind.module.SimpleModule
 import com.github.tomakehurst.wiremock.WireMockServer
 import com.github.tomakehurst.wiremock.client.WireMock.*
 import com.github.tomakehurst.wiremock.common.ConsoleNotifier
@@ -1572,6 +1577,147 @@ class DslTest {
         override fun uri(): java.net.URI? = responseUri
         override fun version(): HttpClient.Version = HttpClient.Version.HTTP_1_1
         override fun toString(): String = delegateToString
+    }
+
+    @Test
+    fun getRejectsJsonBeforeSerialization(): Unit {
+        val calls = AtomicInteger(0)
+        val mapper = defaultObjectMapper().registerModule(
+            SimpleModule().addSerializer(
+                PersonDto::class.java,
+                object : JsonSerializer<PersonDto>() {
+                    override fun serialize(
+                        value: PersonDto,
+                        gen: JsonGenerator,
+                        serializers: SerializerProvider,
+                    ) {
+                        calls.incrementAndGet()
+                        gen.writeStartObject()
+                        gen.writeStringField("custom", "${value.firstname}-${value.lastname}")
+                        gen.writeEndObject()
+                    }
+                },
+            ),
+        )
+        val http = HttpClientDsl(
+            baseUrl = "http://localhost:${wiremock.port()}",
+            objectMapper = mapper,
+        )
+        val person = PersonDto(firstname = "Ada", lastname = "Lovelace")
+
+        val error = assertFailsWith<IllegalStateException> {
+            http.get("/f004-get-rejects-json") {
+                json(person)
+            }
+        }
+
+        assertEquals("GET requests cannot have a body", error.message)
+        assertEquals(0, calls.get())
+        wiremock.verify(0, anyRequestedFor(urlEqualTo("/f004-get-rejects-json")))
+
+        wiremock.stubFor(post(urlEqualTo("/f004-get-rejects-json-control"))
+            .willReturn(aResponse().withStatus(204)))
+
+        val response = http.post("/f004-get-rejects-json-control") {
+            json(person)
+        }
+
+        assertEquals(204, response.statusCode())
+        assertEquals(1, calls.get())
+        wiremock.verify(
+            1,
+            postRequestedFor(urlEqualTo("/f004-get-rejects-json-control"))
+                .withHeader("Content-Type", equalTo("application/json"))
+                .withRequestBody(equalTo("{\"custom\":\"Ada-Lovelace\"}")),
+        )
+    }
+
+    @Test
+    fun failedBodyProducersPreserveLastSuccessfulBodyAndType(): Unit {
+        wiremock.stubFor(post(urlEqualTo("/f004-failed-form-preserves-body"))
+            .willReturn(aResponse().withStatus(204)))
+        wiremock.stubFor(post(urlEqualTo("/f004-failed-json-preserves-body"))
+            .willReturn(aResponse().withStatus(204)))
+
+        val events = mutableListOf<String>()
+        val sentinel = IllegalStateException("form iterator boom")
+        val firstField = object {
+            override fun toString(): String {
+                events += "first"
+                return "v1"
+            }
+        }
+        val failingField = object : Iterable<String> {
+            override fun iterator(): Iterator<String> {
+                events += "second"
+                throw sentinel
+            }
+        }
+        val thirdField = object {
+            override fun toString(): String {
+                events += "third"
+                return "v3"
+            }
+        }
+
+        val formHttp = HttpClientDsl("http://localhost:${wiremock.port()}")
+        val formResponse = formHttp.post("/f004-failed-form-preserves-body") {
+            body("initial-form-fallback", "text/plain")
+            val caught = assertFailsWith<IllegalStateException> {
+                form(
+                    "a" to firstField,
+                    "b" to failingField,
+                    "c" to thirdField,
+                )
+            }
+            assertSame(sentinel, caught)
+        }
+
+        assertEquals(204, formResponse.statusCode())
+        assertEquals(listOf("first", "second"), events)
+        wiremock.verify(
+            1,
+            postRequestedFor(urlEqualTo("/f004-failed-form-preserves-body"))
+                .withHeader("Content-Type", equalTo("text/plain"))
+                .withRequestBody(equalTo("initial-form-fallback")),
+        )
+
+        val jsonCalls = AtomicInteger(0)
+        val failingMapper = defaultObjectMapper().registerModule(
+            SimpleModule().addSerializer(
+                PersonDto::class.java,
+                object : JsonSerializer<PersonDto>() {
+                    override fun serialize(
+                        value: PersonDto,
+                        gen: JsonGenerator,
+                        serializers: SerializerProvider,
+                    ) {
+                        jsonCalls.incrementAndGet()
+                        throw JsonMappingException.from(gen, "json serializer boom")
+                    }
+                },
+            ),
+        )
+        val jsonHttp = HttpClientDsl(
+            baseUrl = "http://localhost:${wiremock.port()}",
+            objectMapper = failingMapper,
+        )
+        val jsonResponse = jsonHttp.post("/f004-failed-json-preserves-body") {
+            body("initial-json-fallback", "text/plain")
+            val caught = assertFailsWith<JsonMappingException> {
+                json(PersonDto(firstname = "Grace", lastname = "Hopper"))
+            }
+            assertEquals("json serializer boom", caught.originalMessage)
+        }
+
+        assertEquals(204, jsonResponse.statusCode())
+        assertEquals(1, jsonCalls.get())
+        wiremock.verify(
+            1,
+            postRequestedFor(urlEqualTo("/f004-failed-json-preserves-body"))
+                .withHeader("Content-Type", equalTo("text/plain"))
+                .withRequestBody(equalTo("initial-json-fallback")),
+        )
     }
 
     companion object {

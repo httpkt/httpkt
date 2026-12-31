@@ -111,15 +111,12 @@ class RequestDsl internal constructor(
 
     /** Sets a raw request body and default `Content-Type` (unless overridden by [contentType]). */
     fun body(content: String, contentType: String) {
-        checkBodyAllowed()
-        body = content
-        defaultContentType = contentType
+        setBody(contentType) { content }
     }
 
     /** Serializes [value] with the client's `ObjectMapper` and sets `Content-Type: application/json`. */
     fun json(value: Any) {
-        checkBodyAllowed() // before serializing, so a GET fails for the right reason
-        body(objectMapper.writeValueAsString(value), "application/json")
+        setBody("application/json") { objectMapper.writeValueAsString(value) }
     }
 
     /**
@@ -127,15 +124,18 @@ class RequestDsl internal constructor(
      * expanded as in [queryParam]: null is skipped, an `Iterable` or any array repeats the field.
      */
     fun form(vararg fields: Pair<String, Any?>) {
-        checkBodyAllowed() // before expanding fields, so a GET never iterates or stringifies values
-        val encoded = fields
-            .flatMap { (name, value) -> valuesOf(value).map { name to it } }
-            .joinToString("&") { (name, value) -> "${formEncode(name)}=${formEncode(value)}" }
-        body(encoded, "application/x-www-form-urlencoded")
+        setBody("application/x-www-form-urlencoded") {
+            fields
+                .flatMap { (name, value) -> valuesOf(value).map { name to it } }
+                .joinToString("&") { (name, value) -> "${formEncode(name)}=${formEncode(value)}" }
+        }
     }
 
-    private fun checkBodyAllowed() {
+    private fun setBody(contentType: String, produce: () -> String): Unit {
         check(method.allowsBody) { "${method.name} requests cannot have a body" }
+        val content = produce()
+        body = content
+        defaultContentType = contentType
     }
 
     internal fun exchange(uri: URI): HttpResponse<String> {

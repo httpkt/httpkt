@@ -976,6 +976,76 @@ internal class FooHttpClientTest {
             .willReturn(aResponse().withStatus(204)))
     }
 
+    @Test
+    fun downloadErrorPreservesExactBytePrefixAndCleansUp(@TempDir tempDir: Path): Unit {
+        val prefix = "é".repeat(32_767)
+        val payload = (prefix + "\uD83D\uDE00tail").toByteArray(java.nio.charset.StandardCharsets.UTF_16LE)
+        wiremock.stubFor(get(urlEqualTo("/api/download-error-utf16le"))
+            .willReturn(aResponse()
+                .withStatus(500)
+                .withHeader("Content-Type", "text/plain; charset=UTF-16LE")
+                .withBody(payload)))
+
+        val destination = tempDir.resolve("existing.bin")
+        val existingBytes = byteArrayOf(0x10, 0x20, 0x30, 0x40)
+        Files.write(destination, existingBytes)
+
+        val config = RequestConfig(url = "http://localhost:${wiremock.port()}")
+        val error = assertThrows(HttpServerException::class.java) {
+            config.downloadFile("/api/download-error-utf16le", destination)
+        }
+
+        assertEquals(500, error.status)
+        assertEquals(prefix + "\uFFFD", error.body)
+        assertArrayEquals(existingBytes, Files.readAllBytes(destination))
+        assertEquals(listOf("existing.bin"), tempDir.toFile().list()!!.toList())
+        wiremock.verify(1, getRequestedFor(urlEqualTo("/api/download-error-utf16le")))
+    }
+
+    @Test
+    fun multipartUploadPreservesExactWireBytes(): Unit {
+        val fileBytes = byteArrayOf(0x00, 0x80.toByte(), 0xFF.toByte())
+        val expectedWireBytes = (
+            "--demo-boundary\r\n" +
+                "Content-Disposition: form-data; name=\"note\\\"1\"\r\n" +
+                "\r\n" +
+                "café\r\n" +
+                "--demo-boundary\r\n" +
+                "Content-Disposition: form-data; name=\"upload\"; filename=\"dir\\\\bin.dat\"\r\n" +
+                "Content-Type: application/octet-stream\r\n" +
+                "\r\n"
+            ).toByteArray(Charsets.UTF_8) +
+            fileBytes +
+            "\r\n--demo-boundary--\r\n".toByteArray(Charsets.UTF_8)
+
+        wiremock.stubFor(post(urlEqualTo("/api/multipart-exact"))
+            .withHeader("Content-Type", equalTo("multipart/form-data; boundary=demo-boundary"))
+            .withRequestBody(binaryEqualTo(expectedWireBytes))
+            .willReturn(aResponse().withStatus(204)))
+
+        val config = RequestConfig(
+            url = "http://localhost:${wiremock.port()}",
+            headers = mapOf("Content-Type" to "text/plain"),
+        )
+        val multipartBody = MultipartBody("demo-boundary")
+            .field("note\"1", "café")
+            .file("upload", "dir\\bin.dat", fileBytes, "application/octet-stream")
+
+        config.post<Unit>(
+            path = "/api/multipart-exact",
+            body = multipartBody,
+            headers = mapOf("Content-Type" to "application/xml"),
+            contentType = "application/json",
+        )
+
+        wiremock.verify(
+            1,
+            postRequestedFor(urlEqualTo("/api/multipart-exact"))
+                .withHeader("Content-Type", equalTo("multipart/form-data; boundary=demo-boundary"))
+                .withRequestBody(binaryEqualTo(expectedWireBytes)),
+        )
+    }
+
     companion object {
         // One server for the whole class. Restarting it per test let the shared HttpClient reuse
         // a pooled connection to a server that had just been stopped.
