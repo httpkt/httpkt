@@ -165,11 +165,11 @@ fun RequestConfig.downloadFile(
     // Download next to the destination and move it into place only after a 2xx, so an error
     // response never replaces an existing file or is left behind as the "downloaded" file.
     val target = destination.toAbsolutePath().normalize()
-    val fileName = requireNotNull(target.fileName) { "destination '$destination' has no file name" }
+    requireNotNull(target.fileName) { "destination '$destination' has no file name" }
     // Checked before the request is sent, so a mistake in the path does not cost a download.
     require(!Files.isDirectory(target)) { "destination '$destination' is a directory, not a file" }
     require(Files.isDirectory(target.parent)) { "destination directory '${target.parent}' does not exist" }
-    val partial = target.resolveSibling("$fileName.${UUID.randomUUID()}.part")
+    val partial = target.resolveSibling("download-${UUID.randomUUID()}.part")
     try {
         // TRUNCATE_EXISTING matters: after a 401 the request is sent again into the same file, and
         // without it the tail of a longer error body would survive behind the downloaded content.
@@ -304,7 +304,8 @@ internal inline fun <reified T> HttpResponse<ByteArray>.bodyAs(objectMapper: Obj
     return String(body(), responseCharset()).asType(objectMapper)
 }
 
-private val charsetPattern = Regex("""(?i);\s*charset\s*=\s*(?:"([^"]*)"|([^";\s]+))\s*(?=;|$)""")
+private val charsetPattern = Regex("""(?i);\s*charset\s*=\s*(?:"((?:\\[\s\S]|[^"\\])*+)"|([^";\s]+))\s*(?=;|$)""")
+private val quotedPairPattern = Regex("""\\([\s\S])""")
 private const val MAX_DOWNLOAD_ERROR_BYTES = 64 * 1024
 
 @PublishedApi
@@ -319,7 +320,9 @@ internal fun HttpResponse<*>.responseCharset(): Charset {
             ';' -> if (!quoted) {
                 val match = charsetPattern.matchAt(contentType, index)
                 if (match != null) {
-                    val name = match.groups[1]?.value ?: match.groupValues[2]
+                    val name = match.groups[1]?.value?.let { value ->
+                        quotedPairPattern.replace(value) { it.groupValues[1] }
+                    } ?: match.groupValues[2]
                     return runCatching { Charset.forName(name) }.getOrDefault(StandardCharsets.UTF_8)
                 }
             }

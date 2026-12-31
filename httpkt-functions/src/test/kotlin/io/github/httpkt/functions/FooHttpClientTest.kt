@@ -845,6 +845,94 @@ internal class FooHttpClientTest {
         )
     }
 
+    @Test
+    internal fun `downloadFile replaces an existing file with a 240-character basename`(@TempDir tempDir: Path) {
+        val fileName = "a".repeat(240)
+        val destination = tempDir.resolve(fileName)
+        Files.writeString(destination, "previous content")
+        assertTrue(Files.isRegularFile(destination))
+
+        val payload = byteArrayOf(0x00, 0x01, 0x7f, 0x80.toByte(), 0xff.toByte())
+        wiremock.stubFor(get(urlEqualTo("/api/long-download"))
+            .willReturn(aResponse().withStatus(200).withBody(payload)))
+
+        val config = RequestConfig(url = "http://localhost:${wiremock.port()}")
+        val result = runCatching { config.downloadFile("/api/long-download", destination) }
+
+        assertTrue(
+            result.isSuccess,
+            "[F001 regression] downloadFile should succeed for a 240-character basename: ${result.exceptionOrNull()}",
+        )
+        assertEquals(destination, result.getOrThrow())
+        assertArrayEquals(payload, Files.readAllBytes(destination))
+        assertEquals(listOf(fileName), tempDir.toFile().list()!!.toList())
+    }
+
+    @Test
+    internal fun `get decodes an escaped quoted response charset`() {
+        val latin1 = java.nio.charset.StandardCharsets.ISO_8859_1
+        wiremock.stubFor(get(urlEqualTo("/api/quoted-charset-text"))
+            .willReturn(aResponse().withStatus(200)
+                .withHeader("Content-Type", """text/plain; charset="ISO\-8859-1"""")
+                .withBody("café".toByteArray(latin1))))
+
+        val config = RequestConfig(url = "http://localhost:${wiremock.port()}")
+
+        assertEquals(
+            "café",
+            config.get<String>("/api/quoted-charset-text"),
+            "[F001 regression] should decode escaped quoted charset on 200 text response",
+        )
+    }
+
+    @Test
+    internal fun `downloadFile decodes an escaped quoted charset in an error response`(@TempDir tempDir: Path) {
+        val latin1 = java.nio.charset.StandardCharsets.ISO_8859_1
+        wiremock.stubFor(get(urlEqualTo("/api/quoted-charset-error"))
+            .willReturn(aResponse().withStatus(422)
+                .withHeader("Content-Type", """text/plain; charset="ISO\-8859-1"""")
+                .withBody("café".toByteArray(latin1))))
+
+        val config = RequestConfig(url = "http://localhost:${wiremock.port()}")
+        val error = assertThrows(HttpClientException::class.java) {
+            config.downloadFile("/api/quoted-charset-error", tempDir.resolve("out.bin"))
+        }
+
+        assertEquals(422, error.status)
+        assertEquals(
+            "café",
+            error.body,
+            "[F001 regression] should decode escaped quoted charset on 422 download error",
+        )
+    }
+
+    @Test
+    internal fun `response charset fallback preserves malformed and unsupported values`() {
+        val utf8Bytes = "café".toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+        val cases = listOf(
+            "absent Content-Type" to null,
+            "unquoted escaped charset" to """text/plain; charset=ISO\-8859-1""",
+            "missing closing quote" to """text/plain; charset="ISO-8859-1""",
+            "escaped final quote without closing delimiter" to """text/plain; charset="ISO-8859-1\"""",
+            "complete value with escaped quote" to """text/plain; charset="a\"b"""",
+            "doubled backslash before hyphen" to """text/plain; charset="ISO\\-8859-1"""",
+            "long closed value" to ("text/plain; charset=\"" + "a".repeat(4096) + "\""),
+            "long unclosed escaped value" to ("text/plain; charset=\"" + "\\a".repeat(2048)),
+        )
+
+        val config = RequestConfig(url = "http://localhost:${wiremock.port()}")
+
+        cases.forEachIndexed { index, (label, contentType) ->
+            val path = "/api/charset-control-$index"
+            val response = aResponse().withStatus(200).withBody(utf8Bytes)
+            if (contentType != null) {
+                response.withHeader("Content-Type", contentType)
+            }
+            wiremock.stubFor(get(urlEqualTo(path)).willReturn(response))
+            assertEquals("café", config.get<String>(path), "UTF-8 fallback should hold for $label")
+        }
+    }
+
     /** Runs [block] with DEBUG switched on for [loggerName] and returns the lines it logged. */
     private fun debugLinesOf(loggerName: String, block: () -> Unit): List<String> {
         val lines = java.util.Collections.synchronizedList(mutableListOf<String>())

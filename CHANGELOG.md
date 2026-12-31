@@ -37,6 +37,10 @@ patch release (the last number) never changes a public signature.
 
 - `httpkt-functions` ignores charset declarations embedded in other quoted `Content-Type`
   parameters when decoding text responses and download error bodies.
+- `downloadFile` in `httpkt-functions` supports long destination filenames by using a short,
+  fixed prefix for the temporary file.
+- `httpkt-functions` decodes escapes in quoted `charset` values when reading text responses
+  and download error bodies.
 
 ## 1.2.0 (2026-12-08)
 
